@@ -104,6 +104,8 @@ With `publish: "merge-request"`, the evaluator's `roundhouse merge` only submits
 
 Records from before `autoMerge` existed (no such field) are followed as auto-merge on.
 
+An issue with verification records ([Verification manifests](agent-plans.md#verification-manifests-shipped)) is also read against its stored pass each round. When its requirements, its criteria or the findings the pass rests on change while the pull request waits, the approval is stale: the feed, the notify hook and a comment on the issue say so once per reason, and the record keeps it as `stale`. Roundhouse can't take back a pull request it submitted; if it merges anyway, `main` takes it as it is, but nothing is closed as verified: the issue is `blocked` with `work.attention` `needs-human`, saying it merged with a stale approval, and the record becomes `push: "merged"` with `outcome: "stale"`.
+
 A sent-back or closed pull request's record becomes `push: "returned"`. Nothing of this lives only in the loop: an `approved` issue and its branch's submitted record are all a restarted loop needs, and an issue in `review` or `rejected` whose branch head has a submitted record (an evaluator ended before it handed off, or you ran `roundhouse merge` yourself) goes to `approved` without another evaluator. `roundhouse status` lists each `approved` issue with its pull request's state, and `--dry-run` reports them as skipped with their pull request. A `gh` or `git` failure while following one is said once in the feed and tried again the next round.
 
 ### Epics
@@ -140,7 +142,7 @@ The loop runs no check and makes no `.main-check`: it reads the CI status of the
 
 ### Published work
 
-`roundhouse merge` on a commit `main` already contains says `Already published` and exits 0 at once: no check, no wait for the verification lock. An evaluator that publishes closes its issue in the same session. An issue in `review` whose branch `main` already contains, with a `published/<sha>.json` naming that branch, gets no further evaluator: the loop closes it with that commit when every acceptance entry is closed, otherwise blocks it with `work.attention` `needs-human` naming the open entries.
+`roundhouse merge` on a commit `main` already contains says `Already published` and exits 0 at once: no check, no wait for the verification lock. An evaluator that publishes closes its issue in the same session. An issue in `review` whose branch `main` already contains, with a `published/<sha>.json` naming that branch, gets no further evaluator: the loop closes it with that commit when every acceptance entry is closed, otherwise blocks it with `work.attention` `needs-human` naming the open entries. An issue with verification records whose stored pass still holds for what was published (that commit, or the one the merge train rebased it from) first gets each criterion the pass vouches for closed, with the publication as evidence, then is closed itself: an evaluator that published and ended before closing them is recovered without publishing again, and a close that fails is finished on the next try. A pass that no longer holds closes nothing and the hold says why.
 
 ### After a landing
 

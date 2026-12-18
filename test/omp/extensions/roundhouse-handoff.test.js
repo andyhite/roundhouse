@@ -7,6 +7,7 @@ import { GUARDED } from "../../../src/publish/guarded.ts";
 import { git } from "../../support/git.js";
 import { exitOf, isolatedEnv } from "../../support/loop-fixture.js";
 import { identify } from "../../support/identity.js";
+import { passRecords } from "../../support/verification-fixture.js";
 
 // The handoff tool (omp/extensions/roundhouse.ts) end to end: the real extension, a real git repo, a fake `kata` on PATH that
 // serves `show` from show.json, records every other call, and applies work.status writes to show.json as kata would.
@@ -26,7 +27,7 @@ async function fixture({ role, status = role === "generator" ? "building" : "rev
 	writeFileSync(join(repo, `.evidence/${id}/run.txt`), "ok");
 	mkdirSync(join(dir, "bin"));
 	const store = (h) => writeFileSync(join(dir, "show.json"), JSON.stringify({
-		issue: { owner: role, status: closed ? "closed" : "open", labels: [], metadata: { "work.run": RUN, "intake.done": "done", ...(status && { "work.status": status }), ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
+		issue: { uid: `uid-${id}`, short_id: id, owner: role, status: closed ? "closed" : "open", labels: [], metadata: { "work.run": RUN, "intake.done": "done", ...(status && { "work.status": status }), ...(branch && { "work.branch": branch }), ...(h && { "work.handoff": h }) } },
 		labels: [],
 		children: children.map((short_id) => ({ short_id, status: "open" })),
 		comments: [],
@@ -90,7 +91,10 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
 	const bash = (command, cwd = repo) => handlers.tool_call[0]({ toolName: "bash", input: { command } }, { cwd });
-	return { run, calls, statusNow, head, tip, repo, state, fire, failShow, store, bash, git: (...args) => git(repo, ...args) };
+	// what show.json holds now, and a change to its issue's metadata (as another writer's)
+	const shown = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8"));
+	const setMeta = (m) => { const s = shown(); Object.assign(s.issue.metadata, m); writeFileSync(join(dir, "show.json"), JSON.stringify(s)); };
+	return { run, calls, statusNow, head, tip, repo, state, fire, failShow, store, bash, shown, setMeta, git: (...args) => git(repo, ...args) };
 }
 
 describe("the handoff tool", () => {
@@ -126,6 +130,19 @@ describe("the handoff tool", () => {
 		await fx.run({ commit: fx.tip, verdict: "fail", blocker: "criterion c1 fails" });
 		expect(fx.calls().slice(1)).toEqual(["meta set h1 work.attention stuck", "meta set h1 work.attention_msg -- done", "meta set h1 work.status rejected --if-value reviewing", "meta set h1 work.status_by -- evaluator", "meta set h1 work.status_reason -- review"]);
 		expect(fx.statusNow()).toBe("rejected");
+	});
+
+	test("an evaluator's pass on an issue with verification records is refused, writing nothing, unless they cover this candidate; then the manifest is written first", async () => {
+		const fx = await fixture({ role: "evaluator", children: [] });
+		// the findings an evaluator recorded (no manifest yet): a pass of the earlier commit
+		const findings = (candidate) => ({ "roundhouse.findings": passRecords(fx.shown(), { candidate, attempt: RUN }).issue["roundhouse.findings"] });
+		fx.setMeta(findings(fx.head));
+		await expect(fx.run({ commit: fx.tip, acceptance: [], verdict: "pass" })).rejects.toThrow(/issue h1's round 1 can't support a pass: it reviewed [0-9a-f]{12}, not the candidate/);
+		expect(fx.calls()).toEqual([]);
+		fx.setMeta(findings(fx.tip));
+		await fx.run({ commit: fx.tip, acceptance: [], verdict: "pass" });
+		expect(fx.calls()[0]).toStartWith(`meta set h1 work.verification {"version":1,"issue":"uid-h1","issueId":"h1","candidate":"${fx.tip}"`);
+		expect(fx.statusNow()).toBe("approved");
 	});
 
 	// r83s: sessions pass the word for "no blocker"; it must not make finished work stuck

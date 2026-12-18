@@ -2,6 +2,7 @@
 import { isObject } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
 import { discrepancyOf } from "../issues/criteria.ts";
+import { closable, verificationRequired } from "../issues/verification.ts";
 import { classify, edgeName, kindWhy } from "../issues/kind.ts";
 import { issueStatus, sourceWhy, waitsOnYou } from "../issues/status.ts";
 import type { KataIssue } from "../issues/status.ts";
@@ -371,8 +372,12 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 	// An issue for review whose work.branch main already contains and that roundhouse merge published from that
 	// branch (published/<sha>.json) has nothing left for an evaluator to check: another one would only re-verify
 	// code on main. It's finalized here instead: closed when every acceptance entry is, else held (blocked) naming
-	// the open ones. One whose branch head roundhouse merge submitted as a pull request goes to merging instead
-	// (followPulls). Returns whether it was settled (the claim then goes back through unreserve).
+	// the open ones. An issue with verification records whose stored pass still holds for what was published (the
+	// commit, or the one the train rebased it from: src/issues/verification.ts) gets the Criteria it vouches for closed
+	// first, with the publication as evidence: a session that published and died before closing them is recovered
+	// here, never by publishing again, and a closure that fails part way is finished on the next try. One whose branch
+	// head roundhouse merge submitted as a pull request goes to merging instead (followPulls). Returns whether it was
+	// settled (the claim then goes back through unreserve).
 	async function settlePublished(id: string) {
 		const shown = await showIssue(id);
 		const meta = shown.issue.metadata?.["work.branch"], branch = typeof meta === "string" ? meta : "";
@@ -384,14 +389,21 @@ export function makeAdmission({ config, env, platform, features, statusDir, logF
 			void followPulls();
 			return true;
 		}
+		const { was } = pub;
+		let stale = "";
+		if (verificationRequired(shown)) {
+			const vouched = closable(shown, [pub.verified, pub.sha]);
+			if ("problems" in vouched) stale = `; its verification doesn't vouch for it: ${vouched.problems.join("; ")}`;
+			else for (const cid of vouched.ids) await kataDo(["close", cid, "--done", "--commit", pub.sha, "-m", `roundhouse: the evaluator's pass verified this at ${pub.verified.slice(0, 12)}, and ${was}.`], "roundhouse");
+		}
 		// kata closes no issue with an open child, so every open one holds it; a Task (or malformed record) is named as a step
 		// of the plan, never as acceptance
-		const open = shown.children.filter((c) => c.status !== "closed"), step = (c: KataIssue) => ["task", "malformed"].includes(classify(c, { parent: id }).kind);
+		const after = stale || !verificationRequired(shown) ? shown : await showIssue(id);
+		const open = after.children.filter((c) => c.status !== "closed"), step = (c: KataIssue) => ["task", "malformed"].includes(classify(c, { parent: id }).kind);
 		const crit = open.filter((c) => !step(c)), rest = open.filter(step);
-		const { was } = pub;
 		if (open.length) {
 			const held = [crit.length ? `acceptance ${crit.map((c) => c.short_id).join(", ")}` : "", rest.length ? `plan step ${rest.map((c) => c.short_id).join(", ")}` : ""];
-			const why = `${was}, but ${held.filter(Boolean).join(" and ")} ${open.length === 1 ? "is" : "are"} still open`;
+			const why = `${was}, but ${held.filter(Boolean).join(" and ")} ${open.length === 1 ? "is" : "are"} still open${stale}`;
 			await escalate(id, `roundhouse: ${why}. No evaluator is launched to re-verify a commit main already has. Close what is met and then the issue, or reply with what is missing: it goes back to the generator.`, { before: "rejected", returned: "review" });
 			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${why}: needs you`);
 		} else {

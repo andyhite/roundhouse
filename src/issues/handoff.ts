@@ -1,5 +1,7 @@
 // Handoffs: what a session leaves (snapshot, work.handoff), and what the handoff tool checks and writes.
 import { activeCriteria, criteriaView } from "./criteria.ts";
+import { buildManifest, manifestWrites, verificationRequired } from "./verification.ts";
+import type { Manifest } from "./verification.ts";
 import { classify } from "./kind.ts";
 import { isQuestion, questionProblems, questionWrites } from "./questions.ts";
 import { CAUSES, issueStatus, statusWrites } from "./status.ts";
@@ -174,20 +176,35 @@ export function handoffPlan(role: string, id: string, input: HandoffInput, { sho
 	if (proposal?.error) bad.push(`proposal ${input.proposal}: ${proposal.error}`);
 	else if (proposal && !proposal.files.length) bad.push(`proposal ${input.proposal} changes nothing`);
 	for (const f of proposal?.files.filter((f) => !guardedPath(f)) ?? []) bad.push(`proposal ${input.proposal} changes ${f}: a proposal may change only the guarded files (${GUARDED.join(", ")}, each with what is under it); commit other changes on the branch`);
+	let manifest: Manifest | null = null;
 	if (role === "evaluator" && verdict === "pass") {
 		// the active Criteria (criteriaView: a retired one is no requirement); none: the issue's own text is the contract
-		const view = criteriaView({ issue: shown.issue ?? {}, children: shown.children ?? [], links: [], comments: [], labels: [] });
+		const full = { issue: shown.issue ?? {}, children: shown.children ?? [], links: [], comments: [], labels: [] };
+		const view = criteriaView(full);
 		const required = activeCriteria(view).map((c) => c.id ?? c.title);
 		const missing = required.filter((c) => !acceptance.some((a) => bare(a) === bare(c)));
 		if (missing.length) bad.push(`a passing evaluator must list every active acceptance criterion; missing: ${missing.join(", ")}`);
 		if (view.discrepancy) bad.push(`a pass is held: ${view.discrepancy}. Finish with verdict fail and a \`blocker\` naming it, so a person resolves it before anything is published`);
+		// an issue with verification records passes only on a complete, current manifest of them (src/issues/verification.ts)
+		else if (verificationRequired(full)) {
+			const twice = acceptance.filter((a, n) => acceptance.findIndex((b) => bare(b) === bare(a)) !== n);
+			if (twice.length) bad.push(`acceptance lists ${twice.join(", ")} more than once`);
+			const retired = view.criteria.filter((c) => c.state !== "active" && acceptance.some((a) => bare(a) === bare(c.id ?? "")));
+			if (retired.length) bad.push(`acceptance ${retired.map((c) => `${c.id} is ${c.state}`).join(", ")}: only an active criterion can pass`);
+			const run = shown.issue?.metadata?.["work.run"];
+			const built = commit ? buildManifest(full, { candidate: commit, attempt: typeof run === "string" ? run : "" }) : null;
+			if (built && "problems" in built) bad.push(`a pass needs a current verification finding with evidence for every requirement (roundhouse issue ${id} finding):\n  ${built.problems.join("\n  ")}`);
+			else if (built) manifest = built.manifest;
+		}
 	}
 	if (bad.length) return { error: `handoff refused, nothing was written:\n- ${bad.join("\n- ")}` };
-	const writes: string[][] = [
+	// the manifest before the verdict: a write that fails part way leaves no approval for merge to act on
+	const writes: string[][] = manifest ? manifestWrites(id, shown.issue?.metadata ?? {}, manifest) : [];
+	writes.push(
 		["meta", "set", id, "work.handoff", JSON.stringify({ commit, acceptance, evidence, blocker }), "--json-value"],
 		["meta", "set", id, "work.attention", attention],
 		["meta", "set", id, "work.attention_msg", "--", message ?? ""], // `--`: kata reads a message starting with "-" as flags
-	];
+	);
 	if (cur === null) return { writes };
 	if (isQuestion(question)) writes.push(...questionWrites(role, id, question, shown, now, { before: target, returned: cause }));
 	else writes.push(...(cur === "blocked" ? statusWrites(id, shown, undefined, "blocked", { before: target, returned: cause }) : statusWrites(id, shown, cur, target, { by: role, cause })));

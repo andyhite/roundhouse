@@ -123,7 +123,7 @@ Today `src/loop/evidence.ts` retains cited paths after landing. A manifest must 
 
 ### Findings and evidence (shipped, writers off)
 
-P07 persists findings and their evidence; nothing reads them for a verdict yet (P08 builds the manifest on them). `src/issues/findings.ts` holds the read and the write; `roundhouse issue <id> findings --json` reads them and `roundhouse issue <id> finding …` records one ([CLI](cli.md)). Writes share the Task writers' gate: `ROUNDHOUSE_PLAN_WRITES=isolated`, never in a managed session, and only the Issue's evaluator (kata owner `evaluator`, `work.run` the caller's `--attempt`).
+P07 persists findings and their evidence; P08 builds the verification manifest on them ([below](#verification-manifests-shipped)). `src/issues/findings.ts` holds the read and the write; `roundhouse issue <id> findings --json` reads them and `roundhouse issue <id> finding …` records one ([CLI](cli.md)). Writes share the Task writers' gate: `ROUNDHOUSE_PLAN_WRITES=isolated`, never in a managed session, and only the Issue's evaluator (kata owner `evaluator`, `work.run` the caller's `--attempt`).
 
 | Data | Where |
 | --- | --- |
@@ -132,6 +132,18 @@ P07 persists findings and their evidence; nothing reads them for a verdict yet (
 | Ledger | The Issue's metadata `roundhouse.evidence` (`{ version, receipts, pending }`): one receipt per uploaded content (sha256), and the operation whose uploads are outstanding. |
 
 A round is never replaced: a later round takes a higher number, and a retried `--op` answers what it wrote. The read marks a round `stale` once its owner's digest has moved on, and keeps retired Criteria's rounds. An artifact must be a regular file under the checkout's `.evidence/` by its real path (a link never leads out), and text holding a credential's shape is refused; the reason and command text are redacted. Before uploading, the write sets the ledger's `pending`, then uploads to the owner with `--reuse-existing` (K11), so a retry after a crash gets the first attachment ids back. It records the receipts, then the finding, then clears `pending`. Bytes the ledger already holds, from any owner, are referenced and never uploaded again: the full check's log, attached to the Issue, can back every Criterion's finding. Without Docbank an artifact is refused with nothing written and command evidence still records. While `pending` is set the loop keeps the worktree after landing. `roundhouse evidence prune` never removes an attachment a receipt names, nor any file of an Issue whose ledger can't be read.
+
+### Verification manifests (shipped)
+
+P08 makes the findings the ground of a pass. `src/issues/verification.ts` holds the rules; the shared handoff (`handoffPlan`, behind both the native `handoff` tool and `roundhouse handoff`), `roundhouse merge`, the pull follower and the loop's closure recovery all call it. It is in force once an Issue carries verification records (a finding on it or a Criterion, or a manifest): an Issue nobody recorded findings for keeps the handoff's existing contract, so nothing changes while the writers are off.
+
+| Step | What happens |
+| --- | --- |
+| Pass at handoff | Every active Criterion (none active: the Issue itself) needs its latest round passed, by this evaluator's attempt (`work.run`), on the candidate commit, against its current digest and the Issue's current requirements digest, with evidence. An Issue-level round on the candidate must pass too. Outstanding evidence uploads, an unreadable ledger, a duplicate, retired or foreign id and a checklist discrepancy refuse it. Every reason is listed and nothing is written. A generator's acceptance claim never enters a manifest: only an evaluator records findings. |
+| Manifest | `work.verification`: `{ version, issue (UID), issueId, candidate, requirementsDigest, round, attempt, verdict, criteria: [{ id (UID), short, digest, round, op, evidence }], issueFinding }`. It holds no time, so a retried handoff writes nothing twice. It is written before `work.handoff` and the move to `approved`, compare-and-swapped on what was read; a replaced one is first appended to `roundhouse.verifications` (`{ version, manifests }`). A write that fails part way leaves no approval. |
+| Publication | A managed `roundhouse merge` rebuilds the manifest from live kata and publishes only while it is the same bytes, for exactly the sha, by the run that holds the Issue, with the Issue still approved: before the publish lock, under it before the check, again just before `main` or the epic's branch moves (each managed member of a train too), and just before a merge-request push. The signed check, exact-tree and train protections are unchanged; a rebased train member's record keeps `verified`, the commit the evaluator checked. |
+| Deferred publication | The pull follower reads the stored pass each round; a change while the request waits flags the approval stale. A request that merges anyway lands `main` as it is and holds the Issue for a person: it is never reported as prevented, and nothing closes as verified. |
+| Closure | Passing verification still doesn't close anything. After a confirmed publication the loop closes the Criteria a still-valid pass vouches for, with the publication as evidence, then the Issue (a merged pull request, or an Issue in `review` whose branch `main` has). A failed close is finished on the next try; nothing is merged, pushed or uploaded again. Unexpected open children still hold the Issue. |
 
 ### Publication order
 

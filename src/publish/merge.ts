@@ -94,6 +94,10 @@
 // run record (<project state dir>/runs/) whose role is evaluator and whose issue is the approved issue `kata list` shows (the
 // evaluator hands off with verdict pass before it merges) and whose description holds no checklist intake never imported
 // (discrepancyOf in src/issues/criteria.ts)
+// and, once the issue carries verification records, whose stored work.verification manifest still holds (manifestProblems in
+// src/issues/verification.ts: rebuilt from live kata, for this exact sha, by the run that holds the issue, with the issue
+// still approved): read before the lock, under it before the check, again just before main or the epic's branch moves (for
+// each managed member a train lands: its queue file names its issue), and just before a merge-request push,
 // with work.branch <branch>, and refuses a branch whose diff from main touches any guarded path (GUARDED in src/publish/guarded.ts, any
 // case); a human's run has none of these checks and refuses only a change to .roundhouse/config.json (any case).
 // Env: ROUNDHOUSE_MERGE_LOCK_TIMEOUT seconds to wait for the publish lock (default: max(1800, 1.5 × checks.timeout) plus
@@ -127,6 +131,7 @@ import { freezePlan, isRootPlan, issueChain, resolvePlan, type ChainEntry, type 
 import { epicState, type EpicState } from "./epic.ts";
 import { sessionRunId } from "../integrations/session-guard.ts";
 import { discrepancyOf } from "../issues/criteria.ts";
+import { manifestProblems, verificationRequired } from "../issues/verification.ts";
 import { issueOf, issueStatus, normalizeShow, type KataIssue, type KataShow } from "../issues/status.ts";
 import { messageOf } from "../issues/failure.ts";
 import { PROJECT_DIR, requireState } from "../runtime/project-state.ts";
@@ -148,12 +153,13 @@ export type PushStart = (cmd: string[], opts: PushOptions) => PushProc;
 // runPush's outcome: pushed, or why not (why: the remote's own words, text: all of git's output).
 export type PushOutcome = { ok: true; out: string } | { ok: false; why: string; text: string };
 // An epic's issue's record in integrated/<sha>.json (src/publish/epic.ts reads them); a publication's is PublishedRecord.
-export interface IntegratedRecord { sha: string; branch: string; at: string; remote?: string; target: string; epic?: string; issue: string; onto?: string; main: string; push: "integrated" }
+export interface IntegratedRecord { sha: string; branch: string; at: string; remote?: string; verified?: string; target: string; epic?: string; issue: string; onto?: string; main: string; push: "integrated" }
 // An issue found by its branch in kata's list: its id is known.
 interface OwnedIssue extends KataIssue { short_id: string }
 // A merge in a train: this one, or a waiting one the holder claimed (its queue file names it). run: the Run it publishes for (a
-// queue file's is untrusted: runWhy reads it); at: when it queued; done, code and lines: its outcome; landAs: the commit it lands as.
-interface Member { pid: number; branch: string; sha: string; wt: string; run: unknown; self?: true; at?: number; lines: string[]; done?: boolean; code?: number; conflict?: string | null }
+// queue file's is untrusted: runWhy reads it); vet: a managed merge's issue, whose verification is read again before it lands
+// (verifyWhy); at: when it queued; done, code and lines: its outcome; landAs: the commit it lands as.
+interface Member { pid: number; branch: string; sha: string; wt: string; run: unknown; vet?: string | null; self?: true; at?: number; lines: string[]; done?: boolean; code?: number; conflict?: string | null }
 interface Built extends Member { landAs: string }
 interface Landed extends Built { landedAt: string }
 
@@ -344,6 +350,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	try { stateDir = (await requireState(run, start, { env })).dir; } catch (e) { stderr(`Stopping: ${messageOf(e)} Main untouched.`); quit(1); }
 	let listed: string | null = null; // kata list --json's output, once read
 	let bound: { issue: string; scope: string } | null = null; // the Run this publication belongs to: a managed session's run record names it
+	let vetted: string | null = null; // a managed session's issue: its verification is read again before anything moves
 	if (env.ROUNDHOUSE_MANAGED === "1") {
 		const author = env.KATA_AUTHOR ?? "";
 		if (author !== "evaluator") { stderr(`Stopping: roundhouse merge publishes only as the evaluator (KATA_AUTHOR is '${author}'); main untouched. Finish instead: commit, then call the handoff tool, which hands the issue over for review.`); quit(1); }
@@ -364,6 +371,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		const changed = discrepancyOf(rowsOf(issues.out)?.find((i) => i.short_id === owner) ?? {});
 		if (changed) { stderr(`Stopping: ${changed}. main untouched.`); quit(1); }
 		if (rec.scope != null) bound = { issue: owner, scope: String(rec.scope) }; // owner is rec.id: checked above
+		vetted = owner;
 	}
 
 	const git = async (dir: string, ...args: string[]) => up(await run(["git", "-C", dir, ...args], { cwd: start, env }));
@@ -523,11 +531,29 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		return null;
 	};
 	const runGate = async () => { const why = await runWhy(me); if (why) fail(why); };
+	// Why member m's issue's verification no longer authorizes publishing m.sha, or null (no managed issue, or one with no
+	// verification records: the legacy contract). Read live each time: approval, attempt, candidate, requirements, membership.
+	const verifyWhy = async (m: Member) => {
+		const id = m.vet;
+		if (!id) return null;
+		const keep = `nothing published; ${target} untouched and ${m.branch} kept at ${m.sha}`;
+		let shown: KataShow;
+		try { shown = await show(id); } catch (e) {
+			if (e === STOPPED) throw e;
+			return `can't read ${id} to check its verification: ${messageOf(e)}; ${keep}. Merge again once kata answers.`;
+		}
+		if (!verificationRequired(shown)) return null;
+		const status = issueStatus(shown.issue), run = shown.issue.metadata?.["work.run"];
+		if (status !== "approved") return `${id} is ${status ?? "not approved"} now, not approved; ${keep}.`;
+		const why = manifestProblems(shown, { candidates: [m.sha], attempt: typeof run === "string" ? run : "" });
+		return why.length ? `${id}'s verification doesn't hold for ${m.sha}: ${why.join("; ")}; ${keep}. Verify it again and hand off a new pass.` : null;
+	};
+	const vetGate = async () => { const why = await verifyWhy(me); if (why) fail(why); };
 
 	// Fail closed: each probe that fails is a refusal. The snapshot must be exactly the attested commit on the attested
 	// branch, clean, so the check runs against what is being published. Returns why not, or null. A waiting merge the
 	// holder takes into its train is snapshotted the same way, by its own branch, sha and worktree.
-	const me: Member = { pid, branch, sha, wt, run: bound, self: true, lines: [] };
+	const me: Member = { pid, branch, sha, wt, run: bound, vet: vetted, self: true, lines: [] };
 	const snapshot = async ({ branch, sha, wt }: Pick<Member, "branch" | "sha" | "wt"> = me) => {
 		const ref = await git(wt, "symbolic-ref", "-q", "HEAD");
 		if (ref.code) return `${wt} HEAD is not on a branch.`;
@@ -573,6 +599,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 
 	await current(); // stale already: stop before waiting for the lock
 	await runGate();
+	await vetGate();
 	// From here a signal ends it: at once, or (during the check) once verify has stopped the check.
 	let step: { check?: Handle; push?: PushProc } | null = null; // the long step a signal stops: the check or the push
 	let stopping = false;
@@ -648,6 +675,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		let pr: { number: number; url: string } | null = ours.find((p) => p.isCrossRepository === false && p.baseRefName === plan.base) ?? null;
 		if (epicRoot) await epicGate(sha); // the preflight took time: membership read again at the last point before the push
 		await runGate();
+		await vetGate();
 		const sent = await sendPush(["git", "-C", wt, "push", "--quiet", `--force-with-lease=${ref}:${theirs}`, remote, `${sha}:${ref}`], join(pubs, `${sha}.push.${pid}`));
 		if (!sent.ok) fail(`couldn't push ${branch} to ${rname}: ${sent.why}; no pull request opened, main untouched.`);
 		if (pr) stdout(`Reusing pull request #${pr.number} for ${branch}: ${pr.url}`);
@@ -719,7 +747,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		// An epic's issue or root waits unlisted: no holder for another target or without the epic's gate may stack it, and it stacks nothing of theirs.
 		if (!child && !epicRoot) try {
 			mkdirSync(queue, { recursive: true, mode: 0o700 });
-			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, run: bound, at: clock.now() })}\n`);
+			writeFileSync(qfile(pid), `${JSON.stringify({ pid, branch, sha, wt, run: bound, vet: vetted, at: clock.now() })}\n`);
 		} catch {} // unlisted, it still publishes, only on its own
 		// A blocking lock (lockf -t, flock -w) would block where no signal or fake clock reaches it: asked again every 200 ms until the deadline.
 		const deadline = clock.now() + Number(timeout) * 1000;
@@ -747,6 +775,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	await current(true);
 	const policy = await policyAt("refs/heads/main");
 	await runGate();
+	await vetGate();
 	await scopeGate(sha);
 
 	// The train: this candidate, then each waiting merge it claims, in arrival order. A member's lines are its own
@@ -768,12 +797,12 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 		try { e = JSON.parse(readFileSync(join(queue, n), "utf8")); } catch {}
 		if (!isRecord(e) || e.pid !== p || typeof e.branch !== "string" || typeof e.sha !== "string" || typeof e.wt !== "string") continue;
 		if (!q[2]) try { renameSync(qfile(p), qfile(p, ".claimed")); } catch { continue; } // it gave up meanwhile
-		waiters.push({ pid: p, branch: e.branch, sha: e.sha, wt: e.wt, run: e.run ?? null, at: Number(e.at) || 0, lines: [] });
+		waiters.push({ pid: p, branch: e.branch, sha: e.sha, wt: e.wt, run: e.run ?? null, vet: typeof e.vet === "string" ? e.vet : null, at: Number(e.at) || 0, lines: [] });
 	}
 	waiters.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.pid - b.pid);
 	const members: Member[] = [me];
 	for (const m of waiters) {
-		const why = (await snapshot(m)) ?? (await runWhy(m));
+		const why = (await snapshot(m)) ?? (await runWhy(m)) ?? (await verifyWhy(m));
 		if (why) refuse(m, why);
 		else if (!(await git(root, "merge-base", "--is-ancestor", m.sha, base)).code) {
 			say(m, `Already published: main (${base.slice(0, 7)}) contains ${m.sha}. Nothing to check or merge.`);
@@ -844,7 +873,7 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 	let halted = false;
 	const halt = (why: (m: Member) => string) => { for (const m of members) if (!m.done) refuse(m, why(m)); halted = true; };
 	const landed: Landed[] = [];
-	const rec = (m: Landed): PublishedRecord => ({ sha: m.landAs, branch: m.branch, at: m.landedAt, remote: rname, ...(m.self && epicRoot ? { epic: epicRoot } : {}) });
+	const rec = (m: Landed): PublishedRecord => ({ sha: m.landAs, branch: m.branch, at: m.landedAt, remote: rname, ...(m.landAs !== m.sha ? { verified: m.sha } : {}), ...(m.self && epicRoot ? { epic: epicRoot } : {}) });
 	// One check on built's tip, then main fast-forwards to exactly that tip. Returns whether it landed; a group whose
 	// check failed is left unsettled for the one-at-a-time pass, a single member is refused.
 	const checkLand = async (built: Built[]) => {
@@ -873,9 +902,9 @@ async function merge({ argv, cwd: start, env, run, flock, verify, push, clock, p
 			if (why) { refuse(m, why, `${m.branch} HEAD, branch or working state changed during the check; main untouched.`); changed = true; }
 		}
 		if (changed) return false;
-		// The check took time: an issue that left its Run meanwhile is refused alone, before main moves.
+		// The check took time: an issue that left its Run, or whose verification moved, meanwhile is refused alone, before main moves.
 		for (const m of built) {
-			const why = await runWhy(m);
+			const why = (await runWhy(m)) ?? (await verifyWhy(m));
 			if (why) { refuse(m, why); changed = true; }
 		}
 		if (changed) return false;

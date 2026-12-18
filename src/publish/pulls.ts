@@ -15,6 +15,7 @@ import type { KataDo, Must, Paint, Run, Say, ShowIssue } from "../loop/types.ts"
 import { atomicWrite, isRecord } from "../runtime/files.ts";
 import { PR_FIELDS, prState, type PrState } from "./github.ts";
 import { isCriterion } from "../issues/kind.ts";
+import { closable, verificationRequired, type Closable } from "../issues/verification.ts";
 import { submittedWork, type SubmittedWork } from "./published.ts";
 
 // What the board shows of a followed issue (merging: its text, wait "approval" or "merge" while it waits on a person, and kind and
@@ -67,6 +68,10 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 	// (blocked, back to ready once answered); awaiting approval (a required approval not given) and awaiting merge
 	// (autoMerge false: approved, its checks done, nobody has merged it) stay approved and file nothing, the feed and
 	// notify hook told once per wait (the record's notified). Only a merge closes the issue, never an approval.
+	// An issue with verification records is read each round against its stored pass (src/issues/verification.ts): a
+	// change while the request waits (requirements, Criteria, findings) flags the approval stale, once per reason (the
+	// feed, the notify hook, a comment and the record's stale); a request that merged anyway lands main as it is, but
+	// nothing is closed on the stale pass: the issue is held for you (blocked) saying it merged unverified.
 	// An issue for review that isn't claimed and whose branch head is a submitted record's is
 	// moved to approved here and before an evaluator would be planned (settlePublished), so a restart needs only kata and
 	// the records. A failure to read or act is said once per issue and tried again the next round; the board shows each
@@ -132,9 +137,20 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 	}
 	async function followPull(id: string, i: KataIssue, pub: SubmittedWork) {
 		const n = pub.pr.number;
+		const shown = await showIssue(id), vouched = verificationRequired(shown) ? closable(shown, [pub.sha]) : null;
+		const stale = vouched && "problems" in vouched ? vouched.problems.join("; ") : null;
 		const out = await must(["gh", "pr", "view", String(n), "--json", PR_FIELDS], { env: { ...env, GH_PROMPT_DISABLED: "1" } });
 		let st: PrState;
 		try { st = prState(JSON.parse(out), pub.autoMerge !== false); } catch { throw new Error(`gh pr view ${n} printed no JSON: ${clip(out, 200)}`); }
+		if (st.kind === "merged") return landPull(id, pub, vouched);
+		if (stale && pub.stale !== stale) {
+			const text = `${id}'s approval of ${prWords(pub)} is stale: ${stale}. It hasn't merged; close it, or let ${id} be verified again before it merges.`;
+			await kataDo(["comment", id, "-m", `roundhouse: ${text}`], "roundhouse");
+			say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${text}`);
+			notify(text);
+			saveRecord(pub, { stale });
+			pub = { ...pub, stale };
+		}
 		const wait = st.kind === "review" ? "approval" : st.kind === "merge" ? "merge" : null;
 		const approvers = st.kind === "review" ? st.approvers : null;
 		merging.set(id, { id, title: i.title ?? id, pr: { number: n, url: pub.pr.url ?? null }, state: st.text, wait, kind: st.kind, checking: st.kind === "pending" ? st.checking : false, approvers, since: Date.parse(pub.at) || null });
@@ -147,7 +163,6 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 			notify(`${id} ${wait === "merge" ? "waits for someone to merge it" : "waits for review"}: ${prWords(pub)}; ${who} ${next}.`);
 			return saveRecord(pub, { notified: st.kind });
 		}
-		if (st.kind === "merged") return landPull(id, pub);
 		// back to work, the record last, so a retry finds it again. Closed unmerged is held (blocked), back to ready once answered.
 		const back = async (to: string, why: string, cause: string | null = null) => {
 			await moveStatus(kataDo, id, i, "approved", to, { comment: why, as: "roundhouse", cause, ...(to === "blocked" ? { before: "ready", attention: "needs-human", reason: holdReason(why) } : {}) });
@@ -173,16 +188,27 @@ export function makePulls({ env, statusDir, wtDir, running, pending, counters, l
 		say(`${clock()}  ${magenta("↺")} ${bold(id)}  ${prWords(pub)}: ${st.checks.map((c) => c.name).join(", ")} failed: needs work`);
 	}
 	// A merged pull request lands as a local publish does: main fetched and fast-forwarded, the acceptance entries (the
-	// evaluator verified each) and the issue closed with the pull request as evidence, the worktree and branch removed
-	// once main has them and what its handoffs cite of .evidence/ is the issue's attachments (src/loop/evidence.ts: a failed
-	// upload keeps the worktree), and the landing's tied issues checked (checkLandings).
-	async function landPull(id: string, pub: SubmittedWork) {
+	// evaluator verified each; with verification records, those its still-valid pass vouches for) and the issue closed with
+	// the pull request as evidence, the worktree and branch removed once main has them and what its handoffs cite of
+	// .evidence/ is the issue's attachments (src/loop/evidence.ts: a failed upload keeps the worktree), and the landing's tied
+	// issues checked (checkLandings). One whose pass went stale while it waited merged all the same: main takes it, the
+	// issue is held for you naming why, and nothing is closed as verified.
+	async function landPull(id: string, pub: SubmittedWork, vouched: Closable | null) {
 		const url = pub.pr.url ? ["--pr", pub.pr.url] : [];
 		const { remote, tip } = await fetchMain();
 		if ((await run(["git", "merge-base", "--is-ancestor", pub.sha, tip])).code !== 0) throw new Error(`${prWords(pub)} merged, but ${remote}'s main (${tip.slice(0, 8)}) doesn't contain ${pub.sha.slice(0, 8)}`);
 		await fastForward(tip);
 		const shown = await showIssue(id);
-		for (const cid of shown.children.flatMap((c) => (c.status !== "closed" && isCriterion(c) && c.short_id ? [c.short_id] : [])))
+		if (vouched && "problems" in vouched) {
+			const why = `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), but its approval was stale: ${vouched.problems.join("; ")}. Nothing is closed as verified. Verify what main now has against ${id}'s requirements, then close its criteria and ${id}, or reply with what is missing.`;
+			await moveStatus(kataDo, id, shown.issue, "approved", "blocked", { comment: why, as: "roundhouse", before: "review", attention: "needs-human", reason: holdReason(why) });
+			saveRecord(pub, { push: "merged", merged: tip, outcome: "stale" });
+			merging.delete(id);
+			if (landings.add(id, pub.sha)) void checkLandings();
+			return say(`${clock()}  ${yellow("⚑")} ${bold(id)}  ${prWords(pub)} merged with a stale approval: main is at ${tip.slice(0, 8)}, needs you`);
+		}
+		const ids = vouched ? vouched.ids : shown.children.flatMap((c) => (c.status !== "closed" && isCriterion(c) && c.short_id ? [c.short_id] : []));
+		for (const cid of ids)
 			await kataDo(["close", cid, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: the evaluator verified this at ${pub.sha}, and ${prWords(pub)} merged it into main.`], "roundhouse");
 		await kataDo(["close", id, "--done", "--commit", pub.sha, ...url, "-m", `roundhouse: ${prWords(pub)} merged ${pub.branch} at ${pub.sha} into main (${tip.slice(0, 12)}), so it's closed.`], "roundhouse");
 		saveRecord(pub, { push: "merged", merged: tip });
