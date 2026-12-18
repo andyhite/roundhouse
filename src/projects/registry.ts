@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { atomicWrite, isRecord, readJson } from "../runtime/files.ts";
+import { LOOPS_FILE, loopHeld, readLoops, validHost, type Host } from "../daemon/loops-store.ts";
 import { fileLock } from "../runtime/file-lock.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
@@ -26,9 +27,6 @@ import { readScopes } from "../loop/scopes.ts";
 
 export const REGISTRY_FILE = "registry.json";
 export const REGISTRY_LOCK = "registry.lock";
-export const LOOPS_FILE = "loops.json"; // the daemon's desired loops (src/daemon/supervisor.ts); removal reads it
-export const HOSTS = ["tern", "headless"] as const;
-export type Host = (typeof HOSTS)[number];
 
 export interface Member { id: string; name: string | null; slots: number | null; host: Host | null; added: string }
 // run: whether the loop should run; source: who said so (an import's is unconfirmed until a person confirms it).
@@ -59,7 +57,7 @@ const files = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => {
 const NAME = /^[^\x00-\x1f\x7f]{1,64}$/;
 export const validName = (v: unknown): v is string => typeof v === "string" && v === v.trim() && NAME.test(v);
 export const validSlots = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v <= 1000;
-export const validHost = (v: unknown): v is Host => typeof v === "string" && (HOSTS as readonly string[]).includes(v);
+
 const nullOr = <T>(ok: (v: unknown) => v is T) => (v: unknown): v is T | null => v === null || ok(v);
 
 const empty = (): Registry => ({ version: 1, revision: 0, projects: [], intents: {}, imports: [] });
@@ -210,34 +208,26 @@ export function addProject(deps: RegistryDeps, req: AddRequest): Promise<{ membe
 }
 
 // Unlists id. Its state dir and history stay; refused while that state holds live or unresolved work, or while the
-// daemon still wants its loop or hasn't resolved its launch (a backoff's next launch included): unlisted, its intent
-// would be stranded.
+// daemon still wants its loop, hasn't resolved its launch (a backoff's next launch included) or still owes it an
+// effect: unlisted, its intent would be stranded. Only no loops.json, or a valid one whose entry for id is absent or
+// stopped with nothing outstanding, lets it go: a loops.json the supervisor can't read can't tell whether a launch is
+// pending, so it refuses.
 export function removeProject(deps: RegistryDeps, req: { id: string; revision?: number }): Promise<{ removed: string }> {
 	return update(deps, req.revision, async (reg) => {
 		const { i } = member(reg, req.id);
 		const st = join(projectsDir(deps.env, deps.platform), req.id);
 		const work = existsSync(st) ? unresolvedWork(st) : null;
 		if (work) throw new RegistryError("refused", `${req.id} has ${work.why}`, work.next);
-		const wanted = loopWanted(req.id, deps.env, deps.platform);
-		if (wanted) throw new RegistryError("refused", `${req.id} ${wanted}`, "Drain its loop (loops.drain) and let it exit, then remove it.");
+		const file = join(stateDir(deps.env, deps.platform), LOOPS_FILE);
+		let held: string | null;
+		try { held = loopHeld(readLoops(file).loops[req.id]); } catch (e) {
+			throw new RegistryError("refused", `${req.id} may have a loop the daemon can't account for: ${e instanceof Error ? e.message : String(e)}`, `Restore ${file} from a backup, or move it aside (the daemon can't read it either and treats a missing one as no loops), then remove it again.`);
+		}
+		if (held) throw new RegistryError("refused", `${req.id} ${held}`, "Drain its loop (loops.drain) and let it exit, then remove it.");
 		reg.projects.splice(i, 1);
 		delete reg.intents[req.id];
 		return { result: { removed: req.id }, changed: true };
 	});
-}
-
-// Why the daemon's loops.json still holds id's loop (wanted, or a launch or signal not yet resolved), or null. A file
-// that can't be read counts: what it holds can't be told.
-function loopWanted(id: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
-	const file = join(stateDir(env, platform), LOOPS_FILE);
-	let v: unknown;
-	try { v = readJson(file, null); } catch { return `has a loop the daemon can't account for (${file} can't be read)`; }
-	if (v === null) return null;
-	if (!isRecord(v) || !isRecord(v.loops)) return `has a loop the daemon can't account for (${file} isn't a loops file)`;
-	const d = v.loops[id];
-	if (!isRecord(d)) return null;
-	if (d.run === true) return "has a loop the daemon keeps running";
-	return d.launch != null || d.pending != null ? "has a loop launch the daemon hasn't resolved yet" : null;
 }
 
 // Moves id to the 0-based place `to` (clamped).

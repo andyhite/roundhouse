@@ -1,5 +1,6 @@
 // The daemon's loop supervisor (docs/standalone/README.md#state-and-supervision): which registered checkouts' loops the
-// daemon keeps running, and how. Desired state is persisted per checkout UUID in <state home>/loops.json, apart from
+// daemon keeps running, and how. Desired state is persisted per checkout UUID in <state home>/loops.json (read and
+// validated by ./loops-store.ts, which project removal reads too), apart from
 // what is observed (liveness, a child's exit, backoff), which lives in memory and is reported beside it. The rules of
 // exit classification and backoff are supervise's (supervision() and bookkeeping() in src/projects/supervise.ts), unchanged.
 // - Every action on a checkout runs in its own queue: one at a time per checkout, never waiting on another checkout's
@@ -36,7 +37,7 @@ import { randomUUID } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { basename, join } from "node:path";
-import { atomicWrite, isRecord, readJson, readJsonSafe } from "../runtime/files.ts";
+import { atomicWrite, isRecord, readJsonSafe } from "../runtime/files.ts";
 import { fileLock } from "../runtime/file-lock.ts";
 import { lockOwner, ownerAlive, type LockOwner } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
@@ -46,7 +47,8 @@ import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { TOOL } from "../runtime/tool-root.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
 import { bookkeeping, supervision, type PluginProject } from "../projects/supervise.ts";
-import { LOOPS_FILE, readRegistry, unresolvedWork, validHost, type Host } from "../projects/registry.ts";
+import { readRegistry, unresolvedWork } from "../projects/registry.ts";
+import { LOOPS_FILE, readLoops, validHost, type Desired, type Effect, type EffectKind, type Host, type Launch, type Mode, type OpKind, type Receipt, type Signal, type Store } from "./loops-store.ts";
 import { MethodError, rpcError, type Hello, type RpcError } from "./protocol.ts";
 import type { Method } from "./server.ts";
 
@@ -55,34 +57,6 @@ export const LAUNCH_GRACE = 30_000; // a loop takes its lock in its first second
 export const OPS_KEEP = 256; // op receipts kept, oldest dropped first
 const BACKSTOP = 10_000; // a round for every wanted loop, as the Tern plugin's: catches a loop this daemon didn't start ending
 const STDERR_KEEP = 4000;
-
-export type Mode = "continuous" | "runs";
-export type OpKind = "start" | "pause" | "resume" | "drain" | "detach" | "restart";
-type Signal = "SIGTERM" | "SIGUSR1";
-export type EffectKind = Exclude<OpKind, "start">;
-// A launch: when, its wrapper's pid once spawned, and the id its loop names in its lock (none: an older daemon's record).
-export interface Launch { at: number; pid: number | null; id?: string }
-// token: the lock owner's it is for; null: the owner launch brings up.
-export interface Effect { kind: EffectKind; token: string | null; launch: Launch | null }
-
-export interface Desired {
-	revision: number; // one on with every accepted action and every change of run
-	run: boolean; // the daemon keeps this checkout's loop running
-	mode: Mode;
-	paused: boolean;
-	host: Host;
-	slots: number;
-	session: string;
-	since: number | null; // supervision's since: when its loop was last launched or first adopted
-	launch: Launch | null; // a launch published before its spawn, until its loop holds the lock or it ends
-	restart: number | null; // the pid of the loop a restart detached, until it's gone
-	effects: Effect[]; // what actions owe a loop and haven't delivered yet, oldest first
-	stop: "drain" | "detach" | "stopped" | "failed" | null; // why run is false
-	error: string | null; // a failed start's
-	at: number;
-}
-interface Receipt { op: string; key: string; result: unknown; at: number }
-interface Store { version: 1; loops: Record<string, Desired>; ops: Receipt[] }
 
 export interface Exit { status: number | null; ms: number; stderr: string; timedOut: boolean }
 export interface Observed { reconciled: boolean; alive: boolean; pid: number | null; act: string | null; error: string | null; at: number | null; child: number | null; exit: Exit | null; keep: Record<string, number> }
@@ -106,33 +80,7 @@ export interface SupervisorDeps {
 	log?: (line: string) => void;
 }
 
-const MODES: readonly string[] = ["continuous", "runs"];
-const KINDS: readonly string[] = ["start", "pause", "resume", "drain", "detach", "restart"];
-const STOPS: readonly unknown[] = ["drain", "detach", "stopped", "failed", null];
 const int = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
-const intOrNull = (v: unknown) => v === null || int(v);
-const strOrNull = (v: unknown) => v === null || typeof v === "string";
-const launchOk = (v: unknown) => v === null || (isRecord(v) && int(v.at) && intOrNull(v.pid) && (v.id === undefined || typeof v.id === "string"));
-
-class Unreadable extends Error {}
-function parseDesired(v: unknown): Desired {
-	// loops.json from before effects: a drain or detach that was waiting on its launch
-	if (isRecord(v) && !("effects" in v) && "pending" in v) {
-		const { pending, ...rest } = v;
-		v = { ...rest, effects: pending === "SIGTERM" || pending === "SIGUSR1" ? [{ kind: pending === "SIGTERM" ? "drain" : "detach", token: null, launch: v.launch ?? null }] : [] };
-	}
-	// an earlier release's single receipt, bound to its verb alone: dropped (its retry meets its revision check)
-	if (isRecord(v)) delete v.op;
-	const ok = isRecord(v) && int(v.revision) && typeof v.run === "boolean" && MODES.includes(String(v.mode)) && typeof v.paused === "boolean" && validHost(v.host)
-		&& int(v.slots) && typeof v.session === "string" && intOrNull(v.since) && intOrNull(v.restart) && STOPS.includes(v.stop) && strOrNull(v.error) && int(v.at) && launchOk(v.launch)
-		&& Array.isArray(v.effects) && v.effects.every((e) => isRecord(e) && KINDS.includes(String(e.kind)) && e.kind !== "start" && strOrNull(e.token) && launchOk(e.launch))
-	if (!ok || !isRecord(v)) throw new Unreadable("a loop entry is malformed");
-	return v as unknown as Desired; // every field checked above
-}
-const parseReceipt = (v: unknown): Receipt => {
-	if (!isRecord(v) || typeof v.op !== "string" || typeof v.key !== "string" || !int(v.at) || !("result" in v)) throw new Unreadable("an op receipt is malformed");
-	return { op: v.op, key: v.key, result: v.result, at: v.at };
-};
 
 // The supervisor: start() reconciles every checkout in loops.json and keeps the backstop round; methods are loops.*;
 // refuseStop is the daemon's daemon.stop guard; close() stops its timers and leaves every loop running.
@@ -150,15 +98,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	const home = stateDir(env, platform), file = join(home, LOOPS_FILE), lockFile = join(home, LOOPS_LOCK);
 	const stateOf = (id: string) => join(projectsDir(env, platform), id);
 
-	const read = (): Store => {
-		let v: unknown;
-		try { v = readJson(file, { version: 1, loops: {} }); } catch (e) { throw new Unreadable(`can't read ${file}: ${e instanceof Error ? e.message : String(e)}`); }
-		const ops: unknown = isRecord(v) ? v.ops ?? [] : null;
-		if (!isRecord(v) || v.version !== 1 || !isRecord(v.loops) || !Array.isArray(ops)) throw new Unreadable(`${file} isn't a version 1 loops file`);
-		const loops: Record<string, Desired> = {};
-		for (const [id, d] of Object.entries(v.loops)) { if (!isUuid(id)) throw new Unreadable("a loop entry isn't a checkout's uuid"); loops[id] = parseDesired(d); }
-		return { version: 1, loops, ops: ops.map(parseReceipt) };
-	};
+	const read = (): Store => readLoops(file);
 	// Changes the store under loops.lock (the file reread under it, replaced whole).
 	const update = async <T>(fn: (s: Store) => T): Promise<T> => {
 		mkdirSync(home, { recursive: true, mode: 0o700 });

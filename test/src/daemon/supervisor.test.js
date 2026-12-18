@@ -605,14 +605,18 @@ describe("the checkout a launch runs in", () => {
 		expect(filesOf(b.st)).toEqual(["project.json"]);
 	});
 
+	// removeProject against this world's state home; the error, or null when it removed the project
+	const remove = (w, id) => removeProject({ env: w.env, run: async () => ({ code: 1, out: "", err: "" }), flock: w.deps.flock }, { id }).then(() => null, (e) => e);
+	const bytes = (w) => ["registry.json", "loops.json"].map((f) => { try { return readFileSync(join(w.home, f), "utf8"); } catch { return null; } });
+
 	test("removal is refused while a backoff's launch is still wanted; a member gone from the registry by its retry is never launched", async () => {
 		const w = world(), a = w.project("alpha"), s = w.sup();
 		await crashed(w, s, a);
-		const deps = { env: w.env, run: async () => ({ code: 1, out: "", err: "" }), flock: w.deps.flock };
-		const refused = await removeProject(deps, { id: a.id }).then(() => null, (e) => e);
+		const before = bytes(w);
+		const refused = await remove(w, a.id);
 		expect(refused).toMatchObject({ kind: "refused", next: "Drain its loop (loops.drain) and let it exit, then remove it." });
 		expect(refused.message).toContain("has a loop the daemon keeps running");
-		expect(JSON.parse(readFileSync(join(w.home, "registry.json"), "utf8")).projects.map((m) => m.id)).toEqual([a.id]);
+		expect(bytes(w)).toEqual(before);
 		// a registry rewritten without it anyway (by hand, or an older client) before the retry
 		writeFileSync(join(w.home, "registry.json"), JSON.stringify({ version: 1, revision: 9, projects: [], intents: {}, imports: [] }));
 		await w.advance(s, 1000, a.id);
@@ -626,8 +630,64 @@ describe("the checkout a launch runs in", () => {
 		await crashed(w, s, a);
 		await s.act("drain", { id: a.id, ...w.client() });
 		await s.reconcile(a.id);
-		const deps = { env: w.env, run: async () => ({ code: 1, out: "", err: "" }), flock: w.deps.flock };
-		expect(await removeProject(deps, { id: a.id })).toEqual({ removed: a.id });
+		expect(await remove(w, a.id)).toBeNull();
+	});
+
+	test("with no loops.json at all a project can be removed", async () => {
+		const w = world(), a = w.project("alpha");
+		expect(bytes(w)[1]).toBeNull();
+		expect(await remove(w, a.id)).toBeNull();
+		expect(JSON.parse(readFileSync(join(w.home, "registry.json"), "utf8")).projects).toEqual([]);
+	});
+
+	// Each a loops.json the supervisor refuses too: removal can't tell whether a launch is pending, so it refuses with
+	// the repair step (not a drain the daemon can't do) and leaves both files byte for byte.
+	const stopped = { revision: 2, run: false, mode: "continuous", paused: false, host: "tern", slots: 2, session: "alpha", since: null, launch: null, restart: null, effects: [], stop: "drain", error: null, op: null, at: 1 };
+	test.each([
+		["torn", () => "{torn"],
+		["literal null", () => "null"],
+		["an unsupported version", (id) => JSON.stringify({ version: 2, loops: { [id]: stopped } })],
+		["a null entry for the project", (id) => JSON.stringify({ version: 1, loops: { [id]: null } })],
+		["a malformed entry for the project", (id) => JSON.stringify({ version: 1, loops: { [id]: { ...stopped, run: "no" } } })],
+		["no run or launch fields for the project", (id) => JSON.stringify({ version: 1, loops: { [id]: { stop: "drain" } } })],
+		["a malformed effect for the project", (id) => JSON.stringify({ version: 1, loops: { [id]: { ...stopped, effects: [{ kind: "start", token: null, launch: null }] } } })],
+		["a malformed entry for another project", (id) => JSON.stringify({ version: 1, loops: { [id]: stopped, [crypto.randomUUID()]: { run: true } } })],
+		["a malformed op receipt", (id) => JSON.stringify({ version: 1, loops: { [id]: stopped }, ops: [{ op: "o1" }] })],
+		["a launch id that isn't a string", (id) => JSON.stringify({ version: 1, loops: { [id]: { ...stopped, launch: { at: 1, pid: null, id: 7 } } } })],
+	])("a loops.json with %s refuses removal with the repair step and changes nothing", async (_, text) => {
+		const w = world(), a = w.project("alpha");
+		writeFileSync(join(w.home, "loops.json"), text(a.id));
+		await expect(w.sup().list()).rejects.toThrow(); // the supervisor can't read it either
+		const before = bytes(w);
+		const refused = await remove(w, a.id);
+		expect(refused).toMatchObject({ kind: "refused" });
+		expect(refused.message).toContain("may have a loop the daemon can't account for");
+		expect(refused.next).toBe(`Restore ${join(w.home, "loops.json")} from a backup, or move it aside (the daemon can't read it either and treats a missing one as no loops), then remove it again.`);
+		expect(bytes(w)).toEqual(before);
+		// moved aside, as the step says: removal goes ahead
+		renameSync(join(w.home, "loops.json"), join(w.home, "loops.json.bad"));
+		expect(await remove(w, a.id)).toBeNull();
+	});
+
+	test("a valid stopped entry with a launch or an outstanding effect refuses removal; one with neither is removed", async () => {
+		const w = world(), a = w.project("alpha");
+		const { effects: _, ...legacy } = stopped;
+		for (const [entry, why] of [
+			[{ ...stopped, launch: { at: 1, pid: null } }, "has a loop launch the daemon hasn't resolved yet"], // an older daemon's, with no launch id
+			[{ ...stopped, launch: { at: 1, pid: 42, id: "l1" } }, "has a loop launch the daemon hasn't resolved yet"],
+			[{ ...stopped, effects: [{ kind: "drain", token: null, launch: { at: 1, pid: null, id: "l1" } }] }, "has a loop action the daemon hasn't delivered yet"],
+			[{ ...stopped, effects: [{ kind: "drain", token: "t1", launch: null }] }, "has a loop action the daemon hasn't delivered yet"],
+			[{ ...legacy, pending: "SIGTERM" }, "has a loop action the daemon hasn't delivered yet"], // from before effects: read as one
+		]) {
+			writeFileSync(join(w.home, "loops.json"), JSON.stringify({ version: 1, loops: { [a.id]: entry } }));
+			const before = bytes(w);
+			const refused = await remove(w, a.id);
+			expect(refused).toMatchObject({ kind: "refused", next: "Drain its loop (loops.drain) and let it exit, then remove it." });
+			expect(refused.message).toContain(why);
+			expect(bytes(w)).toEqual(before);
+		}
+		writeFileSync(join(w.home, "loops.json"), JSON.stringify({ version: 1, loops: { [a.id]: stopped } }));
+		expect(await remove(w, a.id)).toBeNull();
 	});
 
 	test("a checkout moved and pointed at its new path (as projects.relocate leaves its record) relaunches there", async () => {

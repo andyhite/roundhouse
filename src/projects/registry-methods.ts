@@ -12,7 +12,8 @@ import { isAbsolute } from "node:path";
 import type { Method } from "../daemon/server.ts";
 import { MethodError, rpcError } from "../daemon/protocol.ts";
 import { isUuid } from "../runtime/project-state.ts";
-import { RegistryError, addProject, applyImport, listProjects, moveProject, relocateProject, removeProject, setProject, validHost, validName, validSlots, type Host, type RegistryDeps } from "./registry.ts";
+import { RegistryError, addProject, applyImport, listProjects, moveProject, relocateProject, removeProject, setProject, validName, validSlots, type RegistryDeps } from "./registry.ts";
+import { validHost, type Host } from "../daemon/loops-store.ts";
 
 const bad = (why: string) => new MethodError(rpcError("params", why));
 const opt = <T>(p: Record<string, unknown>, key: string, ok: (v: unknown) => v is T, what: string): T | null | undefined => {
