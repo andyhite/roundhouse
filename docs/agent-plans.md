@@ -267,6 +267,18 @@ P11 gives every client one read of an Issue's plans and proof. `plansView` in `s
 
 Lists stay about deliverables: the tower lists no Task as a row (the block's Tree, List, Board and Graph), and a parent's or an Epic's child counts leave out Criteria, Tasks and malformed records. `test/support/plan-fixtures.js` runs the [example](#example) through the real writers for the later clients to reuse.
 
+#### Native Tern checklists (shipped)
+
+P14 draws the projection in the Project pane's [inspector](block.md#the-inspector). `checklistsOf` in `src/issues/checklists.ts` cuts `plansView` to what a person reads, and `roundhouse issue <id> --json` carries it as `checklists` ([CLI](cli.md)), so the Luau only draws and a pane with no live session shows everything persisted.
+
+| Section | What it shows |
+| --- | --- |
+| Criteria | Passed of the active Criteria, and the recorded pass (current, or why it is stale). Each row's state comes from its latest finding round (stale once the Criterion changed); with no finding, from the loop's log as before. Opened: every round newest first (finding, commit, evaluator, evidence, time), then the Tasks that cover it. Retired and malformed ones are listed and never counted. |
+| Generator tasks, Evaluator tasks | Done of the Tasks not retired, per role. The current round first; an earlier review round's rows say which round. Opened: phase, round, the Criteria covered, delegate and attempt. |
+| Records to repair | Children whose Task markers don't hold together. |
+
+Children lists only deliverables, Tasks are no rows of the Tree, List, Board or Graph, Criteria stay inspector-only, and a parent's counts leave both out, so the Dashboard and Project lists are unchanged. Opening a row changes nothing in Kata: no approval, no dispatch. The smoke test inspects the example mid-revision (a failed Criterion, a delegated Task) at an ordinary and a narrow width.
+
 ### OMP integration
 
 Use the consolidated `omp/extensions/roundhouse.ts` and focused internals, or their relocated equivalents. Register a Roundhouse backend through OMP's native `registerTodoBackend` API for managed sessions only. Preserve the familiar todo tool, HUD and reminders. Bind the Issue and role from the validated run, never a guessed claim or optional global plugin. Do not install `kata-plugin`, change global settings, create projects or enable a second writer. The optional standalone contract hook remains independent and skips managed sessions.

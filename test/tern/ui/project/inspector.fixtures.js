@@ -12,6 +12,8 @@
 //                  open issue, a question that needs you, an implementation whose session runs the check (Verifying:
 //                  only the loop knows), publishing no session holds, a source mirror (nothing says), an acceptance
 //                  criterion and closed ones by each reason (Done, Won't fix, Duplicate, Superseded, none given)
+//   det-plan:      the docs' example mid-revision (plan-fixtures.js, upTo "delegated"): c2 failed in round 1, the
+//                  generator's Atomic redemption delegated to delegate-2, the evaluator's review round 1 done
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +22,7 @@ import { identify } from "../../../support/identity.js";
 import { issueTree } from "../../../../src/tower/issues.ts";
 import { towerView } from "../../../../src/tower/tower-view.ts";
 import { kite2, NOW } from "./project.fixtures.js";
+import { logged as planLog, planScenario } from "../../../support/plan-fixtures.js";
 
 const T0 = Date.parse("2026-12-10T09:00:00Z"), MIN = 60_000;
 const at = (m) => new Date(T0 + m * MIN).toISOString();
@@ -124,6 +127,11 @@ export async function fixtures() {
 		"det-k1": await read("kite", "k1", []),
 		"det-k1-2": await read("kite-2", "k1", []),
 		"det-mix": await read("kite", "mix", []),
+		"det-plan": await (async () => {
+			const { w } = await planScenario({ upTo: "delegated" });
+			SHOWN.kite.a1 = await w.kata("show", "a1");
+			return read("kite", "a1", planLog.slice(0, 2));
+		})(),
 		"proj-mix": JSON.stringify(towerView([mixRepo, kite2], NOW, { 7: "working", 8: "working" }, {})),
 	};
 }

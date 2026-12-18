@@ -1,7 +1,8 @@
 --!strict
 -- The Project block's inspector (tern/ui/project/inspector.luau, drawn by browser.luau, its events run by tern/host/project.luau
 -- and dashboard.luau's issueEvent) on the fake SDK: an issue and a parent inspected (head, criteria, relations that
--- navigate), from the Tree and from the Board; comments with kata's threaded replies, the hold note, one post at a time,
+-- navigate), a plan's checklists (a failed criterion and a delegated task opened in place, through a refresh),
+-- from the Tree and from the Board; comments with kata's threaded replies, the hold note, one post at a time,
 -- a failed reply that keeps its draft and target, a refresh while typing, a stale reply target refused, a post refused
 -- before it ran (on its way across a new model; on a closed or unlisted issue) giving its draft back; History with
 -- several attempts and with none; the same id in two projects; keys between the tabs and back to the row. FIXTURES:
@@ -135,7 +136,7 @@ case("an issue: its head stays across the tabs, its criteria, the issue it block
 	lacks(issue, "Retry limit", "no intervention chrome before R4c")
 	same({ textOf(m, Q .. "/issue/criteria/ac1"), textOf(m, Q .. "/issue/criteria/ac2"), textOf(m, Q .. "/issue/criteria/ac3") }, {
 		"Restore all windows after a forced quit. Passed", "Open the last active window exactly once. Needs work", "Preserve the selected document. Passed" }, "criterion-level state")
-	eq(m.node(Q .. "/issue/criteria/ac2/sym").icon, "wrench", "Needs work has its own symbol")
+	eq(m.node(Q .. "/issue/criteria/ac2/head/sym").icon, "wrench", "Needs work has its own symbol")
 	eq(m.node(Q .. "/issue/children"), nil, "criteria aren't listed again as children")
 	has(textOf(m, Q .. "/issue/blocks"), "Blocks Retain split ratios across display changes Open", "what it blocks")
 	has(textOf(m, Q .. "/issue/more"), "restore.png", "its attachment kept")
@@ -228,6 +229,54 @@ case("children the list doesn't have say what kata alone says, Unknown where tha
 	eq(textOf(m, Q .. "/issue/children/h"), "Children 5/12", "closed/total from the detail")
 	same(childRows(m), mixWant({ [5] = "Sign the build Implementing [code accent]" }), "no loop facts: its check isn't known, and nothing is invented")
 	eq(m.node(Q .. "/issue/children/2").attrs.disabled, "true", "not in this list: no press")
+end)
+
+case("a plan: a failed Criterion and a delegated Task open in place on their findings and delegate, kept through a refresh; counts per kind, no child listed twice, Back to the row", function(w)
+	scene(w, { details = { [`{KITE} n601`] = "det-plan" } })
+	local m = project(w, 11, KITE).mount
+	inspect(w, m, "n601")
+	local C, G, E = Q .. "/issue/criteria", Q .. "/issue/plan-generator", Q .. "/issue/plan-evaluator"
+	eq(textOf(m, C .. "/h"), "Criteria 1/2", "passed of the active criteria")
+	same({ textOf(m, C .. "/c1"), textOf(m, C .. "/c2") }, { "A valid link signs the user in Passed in round 1",
+		"A previously redeemed link cannot sign the user in again Failed in round 1" }, "each criterion's latest round, folded")
+	eq(m.node(C .. "/c2/head/sym").icon, "warn", "a failure in the warning tone")
+	eq(m.node(C .. "/c2/head/sym").attrs["data-tone"], "warning", "and its tone")
+	eq(m.node(C .. "/c2/head").attrs["aria-expanded"], "false", "folded")
+	-- the failed criterion: a native button (↵ and Space press it), focus kept on it through the redraw
+	m.focus(C .. "/c2/head")
+	m.click(C .. "/c2/head")
+	eq(m.node(C .. "/c2/head").attrs["aria-expanded"], "true", "a press opens it")
+	eq(m.focused, C .. "/c2/head", "focus stays on it")
+	local c2 = textOf(m, C .. "/c2/body")
+	has(c2, "Round 1 · Failed", "its round and result")
+	has(c2, "Finding two sessions redeemed one link", "the evaluator's finding")
+	has(c2, "Commit 111111111111", "the reviewed commit")
+	has(c2, "Evaluator e1", "by which attempt")
+	has(c2, "Evidence bun test auth (exit 1)", "its evidence")
+	has(c2, "Tasks k005, k006, k008, k007", "the Tasks that cover it")
+	-- the generator's plan: three done, one delegated
+	eq(textOf(m, G .. "/h"), "Generator tasks 3/4", "done of the tasks not retired")
+	eq(textOf(m, G .. "/k008"), "Atomic redemption Delegated to delegate-2", "the delegated task")
+	eq(m.node(G .. "/k008/head/sym").icon, "activity", "in progress")
+	m.click(G .. "/k008/head")
+	local t = textOf(m, G .. "/k008/body")
+	for _, want in { "Phase build", "Round Plan", "Covers c2", "Delegate delegate-2", "Attempt g2", "Task k008" } do
+		has(t, want, want)
+	end
+	eq(textOf(m, E .. "/h"), "Evaluator tasks 1/1", "the evaluator's own plan apart")
+	has(textOf(m, E), "Reproduce reuse with two sessions Done", "its review round's task")
+	eq(m.node(Q .. "/issue/children"), nil, "no criterion or task listed again as a child")
+	-- a refresh keeps both open
+	w.say(w.children[1], FIXTURES["proj-rich-moved"])
+	w.flush()
+	eq(m.node(C .. "/c2/head").attrs["aria-expanded"], "true", "the criterion open through a refresh")
+	yes(m.node(G .. "/k008/body"), "the task too")
+	-- folded again, then Back to its row
+	m.click(C .. "/c2/head")
+	eq(m.node(C .. "/c2/body"), nil, "folded")
+	m.click(Q .. "/head/nav/back")
+	eq(m.node(SHEET), nil, "Back closes the inspector")
+	eq(m.focused, at(m, "n601"), "focus back on its row")
 end)
 
 case("the Board's card opens the same inspector, beside the lanes", function(w)

@@ -6,9 +6,9 @@
 //     (work.status), attention ({ state, message } while work.attention isn't ok, else null), owner, priority, labels, created,
 //     updated, closed ({ at, reason } once closed, else null), branch (work.branch or null), kind (src/issues/kind.ts's), parent ({ id, title } or null),
 //     context (a Task's, Criterion's or malformed child's place in its parent's plans: plansView's focus; else null),
-//     children (childOf's: [{ id, title, and the fields the Issues list draws a status from }]), criteria (the children
-//     labelled acceptance: [{ id, title,
-//     state, label }], criteriaOf), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's
+//     children (childOf's: [{ id, title, and the fields the Issues list draws a status from }], deliverables only: never a
+//     Criterion, Task or malformed record), checklists (src/issues/checklists.ts's checklistsOf over plansView: the Criteria
+//     with their finding rounds and each role's Tasks by round, criteriaOf's log states where no finding exists), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's
 //     order; [] where kata has no Docbank), body, comments ([{ id (kata's uid), ref (its c:<handle>, what --reply takes),
 //     author, at, body, reply ({ id, ref, kind, author, body (its first QUOTE characters) } when it answers another comment,
 //     in one line), history (attemptsOf: null when the loop's records can't be found), publication (publicationOf in
@@ -89,6 +89,7 @@ import type { DepartedRead } from "./criteria.ts";
 import { findingsView, recordFinding } from "./findings.ts";
 import { plansView } from "./projection.ts";
 import type { Focus } from "./projection.ts";
+import { checklistsOf } from "./checklists.ts";
 
 // the kinds a direct lookup opens in their parent's context: never deliverables of their own
 const CHILD_KINDS: readonly Kind[] = ["task", "criterion", "malformed"];
@@ -486,8 +487,8 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		created: i.created_at ?? null, updated: i.updated_at ?? null, closed: closed ? { at: i.closed_at ?? null, reason: i.closed_reason ?? null } : null,
 		branch: m["work.branch"] ?? null,
 		parent: i.parent ? { id: i.parent.short_id, title: titleOf(i.parent.short_id) } : null, context,
-		children: shown.children.map(childOf),
-		criteria: criteriaOf(shown.children, records?.logged ?? []),
+		children: shown.children.filter((c) => !CHILD_KINDS.includes(classify(c, { parent: i.short_id }).kind)).map(childOf),
+		checklists: checklistsOf(plansView(shown), criteriaOf(shown.children, records?.logged ?? [])),
 		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,
 		body: i.body ?? "",
 		comments: shown.comments.toSorted((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "")).map((c) => ({

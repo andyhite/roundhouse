@@ -26,7 +26,8 @@ export const logged = [
 	log("e2", "evaluator", 31, 40, "approved", { handoff: { message: "Both criteria verified on the new candidate" } }),
 ];
 
-export async function planScenario() {
+// upTo "delegated": stop once g2's delegate runs atomic redemption, before its completion: c2's latest round failed.
+export async function planScenario({ upTo = null } = {}) {
 	const w = planKata();
 	w.add({ short_id: "a1", title: "Support passwordless login", owner: "generator", metadata: { "work.run": "g1" } });
 	w.add({ short_id: "c1", title: "A valid link signs the user in", parent: "a1", labels: ["acceptance"] });
@@ -54,6 +55,7 @@ export async function planScenario() {
 	lead("generator", "g2");
 	const atomic = await write("generator", "g2", "g2-1", { kind: "append", title: "Atomic redemption", phase: "build", criteria: ["c2"] });
 	await write("generator", "g2", "g2-2", { kind: "start", task: atomic, worker: "delegate-2" });
+	if (upTo === "delegated") return { w, tasks: { store, redeem, race, repro, atomic } };
 	await done("generator", "g2", "g2-3", atomic);
 	// evaluator e2, review round 2: passes on SHA2
 	lead("evaluator", "e2");

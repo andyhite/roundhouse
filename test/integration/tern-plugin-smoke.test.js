@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { board, clickUntil, ctl, data, ends, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
 import { BOARD } from "../../src/config/load.ts";
 import { issueTree, issueView } from "../../src/tower/issues.ts";
+import { planScenario } from "../support/plan-fixtures.js";
 
 beforeAll(start);
 afterEach(ends);
@@ -687,12 +688,15 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 // copy: from a terminal in a listed project whose loop is stopped, it splits a Project pane beside the terminal in the same
 // tab (the terminal stays, focused), which draws the project's issue tree from its tracker, then the selected issue's sheet
 // (its narrow layout: the sheet in the list's place, with Back), at an ordinary and a narrow window width and in the
-// dark theme (a shot each, `project-*.png`), with no button outside the pane. A second Project pane on the same checkout
+// dark theme (a shot each, `project-*.png`), with no button outside the pane. At each width an issue with a plan (the docs'
+// example mid-revision) opens its failed Criterion and its delegated Task in place (`project-*-plan.png`), with each kind's
+// count, and Back finds no Criterion or Task among the list's rows or counted as a child. A second Project pane on the same checkout
 // keeps its own filter while the first keeps a typed draft, both back after the plugin reloads; Open overview still opens
 // the dashboard in a tab of its own.
 test("Open Project Beside splits Project panes beside a terminal on a stopped project's issues, each its own through a reload, and the dashboard still opens in a tab of its own", async () => {
 	install();
 	const a = await project("kiteproj");
+	const { w: plan } = await planScenario({ upTo: "delegated" });
 	const at = new Date().toISOString();
 	const issue = (id, title, extra = {}) => ({ short_id: id, title, status: "open", labels: [], priority: 2, created_at: at, updated_at: at, child_counts: { open: 0, total: 0 },
 		metadata: { "work.status": "ready" }, comments: [], ...extra });
@@ -701,6 +705,9 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 		k1: issue("k1", "Reopen each window exactly once", { parent: { short_id: "e1", status: "open" }, body: "Reopen each project window exactly once." }),
 		k2: issue("k2", "Keep the split positions of every pane across a restart, including the ones in background tabs", { parent: { short_id: "e1", status: "open" } }),
 		k3: issue("k3", "Publish the Homebrew formula", { priority: 3, metadata: { "work.status": "triage" } }),
+		// the docs' example mid-revision: c2 failed in round 1, Atomic redemption delegated (test/support/plan-fixtures.js)
+		...Object.fromEntries(Object.values(plan.issues).map((i) => [i.short_id, issue(i.short_id, i.title, { ...i, priority: 2, parent: i.parent ? { short_id: i.parent, status: "open" } : undefined,
+			metadata: i.short_id === "a1" ? { ...i.metadata, "work.status": "ready" } : i.metadata, child_counts: i.short_id === "a1" ? { open: 3, total: 7 } : { open: 0, total: 0 } })])),
 	} }));
 	setProjects(a.dir);
 	ctl("plugins", "fixtures");
@@ -767,6 +774,45 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 		if (under(".rhp-back").length !== (narrow ? 1 : 0)) seen.push(`${width}: Back ${narrow ? "missing over the sheet in a narrow pane" : "shown beside the list"}`);
 		shot(`project-${width}-sheet`);
 		if (narrow) await clickUntil(() => press(under(".rhp-back")[0]), "Back to the list", () => under(".rhp-row").length >= 4, 10_000, { why: pwhy });
+		// a1's checklists: its failed Criterion and its delegated Task open in place, then Back to the list, where neither
+		// they nor any other Criterion or Task is a row and a1 counts no child
+		await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Support passwordless login"))), `a1's inspector at the ${width} width`,
+			() => under(".rhq-attempt-head").some((n) => n.text.includes("A previously redeemed link")), 30_000, { why: pwhy });
+		const heads = () => under(".rhq-h").map((n) => n.text.replace(/\s+/g, ""));
+		for (const want of ["Criteria1/2", "Generatortasks3/4", "Evaluatortasks1/1"]) if (!heads().includes(want)) seen.push(`${width}: no "${want}" heading in ${JSON.stringify(heads())}`);
+		if (heads().some((h) => h.startsWith("Children"))) seen.push(`${width}: a1 lists its Criteria or Tasks as children`);
+		// a row's head by title, scrolled into the pane first: the pointer over the inspector, the wheel turned until it shows
+		const opened = (title) => {
+			for (let i = 0; i < 10; i++) {
+				const n = under(".rhq-attempt-head").find((x) => x.text.includes(title)), p = panes()[0]?.rect, q = under(".rhq")[0]?.rect;
+				if (!n || !p || !q || n.rect[1] + n.rect[3] <= p[1] + p[3]) return n;
+				ctl("move", String(q[0] + q[2] / 2), String(p[1] + p[3] / 2));
+				ctl("wheel", "0", "150");
+				settle();
+			}
+			return null;
+		};
+		// the inspector scrolls, so a long one only keeps every button within its pane's sides
+		const sides = (what) => {
+			for (const p of panes()) for (const n of inPane(p, "button")) if (n.rect[0] + n.rect[2] > p.rect[0] + p.rect[2] + 0.5) seen.push(`${what}: ${n.text} at ${n.rect} past its pane's side ${p.rect}`);
+		};
+		await clickUntil(() => press(opened("A previously redeemed link")), "c2's findings", () => under(".rhq-attempt-body").some((n) => n.text.includes("two sessions redeemed one link")), 10_000, { why: pwhy });
+		settle();
+		sides(`${width} criterion`);
+		shot(`project-${width}-criterion`);
+		await clickUntil(() => press(opened("Atomic redemption")), "the delegated Task", () => under(".rhq-attempt-body").some((n) => n.text.includes("delegate-2")), 10_000, { why: pwhy });
+		settle();
+		sides(`${width} task`);
+		shot(`project-${width}-task`);
+		// folded again (the pane remembers an opened row), then back to the list
+		await clickUntil(() => press(opened("Atomic redemption")), "the Task folded", () => !under(".rhq-attempt-body").some((n) => n.text.includes("delegate-2")), 10_000, { why: pwhy });
+		await clickUntil(() => press(opened("A previously redeemed link")), "c2 folded", () => !under(".rhq-attempt-body").some((n) => n.text.includes("two sessions")), 10_000, { why: pwhy });
+		// Escape from the folded row (its focus) returns to the list at either width, as Back does
+		await clickUntil(() => ctl("key", "Escape"), "Escape to the list from a1", () => under(".rhq").length === 0 && under(".rhp-row").length >= 4, 10_000, { why: pwhy });
+		const rows = under(".rhp-row");
+		for (const step of ["A valid link signs", "A previously redeemed link", "Store tokens", "Atomic redemption", "Reproduce reuse"]) if (rows.some((n) => n.text.includes(step))) seen.push(`${width}: "${step}" listed as a row`);
+		if (rows.filter((n) => n.text.includes("Support passwordless login")).length !== 1) seen.push(`${width}: a1 isn't one row`);
+		if (under(".rhp-row .rhp-pill").some((n) => rows.find((r) => r.text.includes("Support passwordless login") && inside(n.rect, r.rect)))) seen.push(`${width}: a1 counts its Criteria or Tasks as children`);
 	}
 	// the dark theme, the list at both widths
 	const dark = ctl("state").theme_dark;
@@ -1158,7 +1204,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			await closeSheet();
 			const tab = (label) => under(".rhq-tab").find((n) => n.text.startsWith(label));
 			await clickUntil(() => press(under(".rhp-row").find((n) => n.text.includes("Restore windows after a crash"))), `n601's inspector at the ${width} width`,
-				() => under(".rhq-crit").length === 3 && under(".rhq-tab").some((n) => n.text.includes("History") && n.text.includes("6")), 30_000, { why: pwhy });
+				() => under("[aria-label='Criteria'] .rhq-attempt-head").length === 3 && under(".rhq-tab").some((n) => n.text.includes("History") && n.text.includes("6")), 30_000, { why: pwhy });
 			settle();
 			whole(name("inspector"));
 			shot(name("inspector"));
@@ -1184,7 +1230,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			if (!under(".rhq-sum").some((n) => n.text.includes("+ 1 unknown"))) seen.push(`${name("history")}: the unknown cost isn't said apart`);
 			whole(name("history"));
 			shot(name("history"));
-			await clickUntil(() => press(tab("Issue")), `n601's Issue again at the ${width} width`, () => under(".rhq-crit").length === 3, 10_000, { why: pwhy });
+			await clickUntil(() => press(tab("Issue")), `n601's Issue again at the ${width} width`, () => under("[aria-label='Criteria'] .rhq-attempt-head").length === 3, 10_000, { why: pwhy });
 		}
 		ctl("prefs", "close");
 		ctl("wait", "400");
