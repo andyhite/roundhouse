@@ -2,7 +2,7 @@
 
 Target design, not shipped · Kata epic `roundhouse#k1av` · [Implementation backlog](backlog.md) · [Interface parity](parity.md)
 
-A user can install Roundhouse on a machine without Tern, manage Kata issues with Kata, and operate the entire workflow from the CLI. Another user can spend the day in Tern, open a parked worker in the native OMP interface, steer it, and return it to the background. The same user can do both at once against the same running project.
+A user can install Roundhouse on a machine without Tern, manage Kata issues with Kata, and operate the entire workflow from the CLI. Another user can spend the day in Tern, inspect a worker in its native OMP tab and steer it. The same user can do both at once against the same running project.
 
 ## Scope and prerequisites
 
@@ -21,11 +21,20 @@ S01 (`roundhouse#g665`) reconciled `main` through `13aaae56`. XDG landed in `80f
 
 **Shipped since the design:** preserve [Criterion verification](../loop.md#acceptance-and-verification) (`3aca53c5`) and the Markdown inspector (`59148e17` through `13aaae56`). Criteria are still `acceptance` children; with none active the Issue body is the contract. Markdown checkboxes are not individual verification records. Preserve evaluator-only findings, evidence receipts, stale results and `work.verification` revalidation at publication. Existing handoff rules still apply without verification records.
 
-**Not part of this baseline:** the native todo backend (`roundhouse#et2c`), persistent Task workflows and delegate attribution. Do not depend on unpublished branches, create Tasks or enable a todo writer. S02–S05 recommend approaches; [human review](backlog.md#activation) precedes implementation beyond S06.
+**Not part of this baseline:** the native todo backend (`roundhouse#et2c`), persistent Task workflows and delegate attribution. Do not depend on unpublished branches, create Tasks or enable a todo writer.
+
+### Approved decisions
+
+Andy approved these limits at `roundhouse#dwar`. They supersede conflicting recommendations in the reports. Approval selects a direction, not a claim that the implementation or every platform is proven.
+
+- **S02 → S07a, S08, S10:** [RPC-UI](transport.md), not ACP. OMP 19.8.2 preserved preassigned session identity and notified the host when an ask was superseded. Keep restoration, guards, compaction, native tools, idle and usage-limit decisions in-process. Keep inbox steering and answer receipts authoritative; never steer during a pending permission. Use RPC-UI for observation, typed dialogs, permission responses and cancellation without duplicating delivery. An offset is not a delivery receipt. [S07a](backlog.md#s07a--prove-rpc-ui-worker-safety) must pass before S08.
+- **S03 → S09, S18, S27:** [visible native Tern tabs](parking.md). Manual parking remains available through Tern. Do not automate it with a window sweep or substitute headless execution. Reconsider only after upstream fixes and a clean rerun of the isolated parking probe. Preserve the `cqgz` prompt-replay fix and prove it with a real isolated restart.
+- **S04 → S19–S23:** [OpenTUI core](opentui.md) pinned to `0.9.19`, lazy, no React or Solid. Use 80×24 as the minimum and S04's width classes. The nine PTY text captures reviewed on `wh5p` support the table/rails, stacked board, graph outline and scrollable Criterion evidence. They also show mid-word ellipses, a paste joining lines and multiple row markers. End-truncate by grapheme display width, preserve newlines in free text, separate lines with spaces in single-line fields, and distinguish active focus from retained selection without relying on color. Guard renderer creation and restore terminal modes on failure. Verify real terminals before release; xterm.js is not GUI coverage.
+- **S05 → S24–S28:** [versioned Bun releases](distribution.md), not a compiled CLI. Validate a signed release index against a trusted key before using its digests. Ship and test the pinned runtime. Resolve one immutable release per launch, including managed prompts, extension and CLI. A shared `current` prompt link cannot pin two concurrent versions. Prove rollback, collection of unused versions and platform-specific launchers in isolation; build-only targets remain unverified.
 
 ### Current commands and consumers
 
-`bin/roundhouse` dispatches through `src/cli/main.ts`. The [CLI reference](../cli.md) covers the public commands. These are the boundaries that move; the rest of this specification describes the target.
+`bin/roundhouse` dispatches through `apps/cli/main.ts` after S06. The [CLI reference](../cli.md) covers the public commands. These are the boundaries that move; the rest of this specification describes the target.
 
 | Surface today | Current consumer and contract | Cutover |
 | --- | --- | --- |
@@ -51,11 +60,9 @@ S02 compares transports against `runs/<run>` sidecars: `.config.yml` and `.env` 
 
 ### Release and recovery today
 
-The root `package.json` supplies `--version` (since S06; `plugin.toml` keeps the Tern package version) and Tern installs the whole repository. `tern/host/base.luau` constructs PATH and invokes Bun on `tern.plugin.dir/bin/roundhouse`. `src/runtime/tool-root.ts` resolves prompts and the managed extension, and hashes `bin`, `src` and `omp` for loop update notices, not the plugin UI. S06 must move version discovery and digest coverage with the code. S24–S25 replace plugin-relative launchers and shell links with one stable installation; export legacy KV **before** replacing the old plugin. Keep linked development installs untouched.
+The root `package.json` supplies `--version` (since S06; `plugin.toml` keeps the Tern package version) and Tern installs the whole repository. `tern/host/base.luau` constructs PATH and invokes Bun on `tern.plugin.dir/bin/roundhouse`. `src/runtime/tool-root.ts` resolves prompts and the managed extension, and hashes `bin`, `src`, `omp` and `apps` for loop update notices. Keep runtime package moves covered while excluding plugin-only assets. S24–S25 replace plugin-relative launchers and shell links with one stable installation; export legacy KV **before** replacing the old plugin. Keep linked development installs untouched.
 
 Today, follow [Update](../setup.md#update): replace the installed copy, restart outdated loops and reload the plugin or restart Tern if host and window disagree. There is no coordinated binary rollback. For a failed release, stop writers and restore the known-good compatible package. `upgrade` migrates **project state**, not binaries: retry an interrupted migration with the same command. Crossing back to a pre-XDG version requires the separate [state rollback procedure](../files.md#upgrading) with writers stopped. Never downgrade by switching the plugin alone across that boundary.
-
-S05's comparison, rehearsal and recommended layout are in [distribution.md](distribution.md), for review in `roundhouse#dwar`.
 
 ## One owner for each decision
 
@@ -115,7 +122,7 @@ Record a Roundhouse attempt ID before launch, distinct from a manual Run ID, hos
 4. Reattach to a live worker without resending its prompt. Restore a conversation only after ruling out the original process and verifying the harness supports safe continuation. A transcript is not proof that a turn can be replayed.
 5. Finalize once using the existing handoff and publication rules. An exit code or a completed model turn alone does not demonstrate a valid handoff.
 
-**Tern host:** use native coordination and parked OMP panes. Retain peek/reveal, native questions and approvals, steering, transcript access, re-parking and restoration. Distinguish a missing window from a dead worker. Persist the intended Tern instance/session without assuming the daemon inherited a window's environment. If parking cannot meet the lifecycle contract, record the failed case and gate release of that behavior; never substitute headless execution. Keep native layouts, Dojo and Discuss in Tern.
+**Tern host:** use native visible OMP tabs. Preserve native questions, approvals, steering, transcripts and restoration. Track manually parked workers; advertise reveal only where an appropriate window can move the pane to its own tab. Do not disturb Dojo. Distinguish a missing window from a dead worker. Persist the intended Tern instance/session without assuming the daemon inherited a window's environment.
 
 **Headless host:** the owner of OMP's stdio must outlive both a TUI and a project loop. Prove a durable per-session owner or a supported reconnectable harness transport. A saved PID cannot reconstruct a pipe. Retain bounded diagnostics and exit evidence. Verify cancellation and descendant cleanup without killing unrelated services. Distinguish loss of the transport from confirmed agent exit.
 
@@ -172,7 +179,7 @@ Compare [OMP RPC-UI and ACP](https://github.com/can1357/oh-my-pi) against the sa
 | Kill client, daemon, loop and transport owner separately | Identify surviving work, prove no replay, verify exit evidence, child cleanup and explicit recovery on uncertainty. |
 | Remove one extension responsibility at a time | Record which signals moved to transport and which still require in-process tools, guards or hooks. No duplicated events. |
 
-Select the simplest passing headless transport. If neither passes, identify the smallest missing mechanism and revise the decision before implementation. No permanent requirement for extension file channels; no removal of guards based on after-the-fact events.
+The [approved decisions](#approved-decisions) select RPC-UI conditionally. No permanent requirement for extension file channels; no removal of guards based on after-the-fact events.
 
 S02's measurements, responsibility table and recommendation: [OMP transport and hook ownership](transport.md).
 
@@ -194,7 +201,7 @@ Keep imports pointed inward: applications compose adapters, adapters implement c
 
 ### Installation and update contract
 
-Install Roundhouse first. `roundhouse tern install` installs the bundled plugin from its directory using Tern's supported commands; no repository-root manifest required. The plugin resolves a stable launcher, not an engine copied inside the plugin or a shell-specific PATH assumption. `tern status`, `tern doctor` and `tern uninstall` below the `roundhouse` command report versions, compatibility and ownership. Do not overwrite links or remove an unrelated install. Removing the plugin must not remove project data or strand active sessions.
+Install Roundhouse first. `roundhouse tern install` links the bundled plugin's immutable directory using Tern's supported commands. Record ownership and the actual target: Tern resolves symlinks, so switching `current` alone cannot upgrade the plugin. Relink on update and rollback only if the ownership record and live target agree. Never replace a developer link or foreign copy. The plugin resolves a stable launcher, not a shell-specific PATH assumption. `tern status`, `tern doctor` and `tern uninstall` below `roundhouse` report versions, compatibility and ownership. Removing the plugin must not remove project data or strand active sessions.
 
 `roundhouse update --check` is read-only. `roundhouse update` coordinates one verified release for CLI, daemon, internal packages, TUI, managed OMP assets and the installed managed Tern plugin only. Report installed vs running versions and any deferred work. Never update OMP, Tern, Kata or an independent global extension as a side effect.
 

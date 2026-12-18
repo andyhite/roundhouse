@@ -8,7 +8,7 @@
 
 1. The [cutover baseline](README.md#cutover-baseline) records the merged XDG and OMP prerequisites. The workstream epics are `e887`, `ccrv`, `vfjh`, `vctz` and `80sv`, in section order. They track delivery; parent links do not gate workers.
 2. S01 (`roundhouse#g665`) is the manual kickoff after redesign acceptance (`roundhouse#k7jz`, including `roundhouse#33ns`). Its closure releases S02–S06. S06 is a behavior-preserving workspace change, not approval of a transport, framework or installer.
-3. **Human review (`roundhouse#dwar`)** stays on Someday, blocked by S02–S05. Andy reviews the four recommendations and their evidence, resolves any gaps and updates affected Issues before closing it manually. S07 and S11 require both S06 and this review; all later Issues depend on at least one of those paths. The table lists numbered dependencies; this additional gate applies to both paths.
+3. Andy approved the [four decisions](README.md#approved-decisions) at `roundhouse#dwar`. S07 and S11 require both S06 and this manual gate. S07a (`roundhouse#j9wk`) adds a mandatory safety proof after S07, before S08. An unresolved safety gap keeps S07a open.
 
 ## Dependency table
 
@@ -21,7 +21,8 @@
 | S05 | Decide distribution and safe upgrade strategy | S01 |
 | S06 | Establish workspace and release identity | S01 |
 | S07 | Isolate workflow and host lifecycle boundaries | S06 |
-| S08 | Normalize OMP events and interaction identity | S02, S07 |
+| S07a | Prove RPC-UI worker safety | S07 |
+| S08 | Normalize OMP events and interaction identity | S02, S07, S07a |
 | S09 | Preserve native Tern execution behind the host contract | S03, S08 |
 | S10 | Run durable headless OMP sessions | S08 |
 | S11 | Start one local daemon and connect clients | S06 |
@@ -120,21 +121,27 @@ Separate `loop`, `runs`, `tabs`, `finalize` and recovery decisions from concrete
 
 **Accept:** a shared lifecycle suite covers timeout before/after creation, detached sessions, lost host, handle reuse, unknown launch, duplicate exit and interrupted finalization. No second claim, launch, cleanup or publication on ambiguity. Core imports neither Tern nor OMP.
 
+### S07a — Prove RPC-UI worker safety
+
+Resolve the [five S02 gaps](transport.md#missing-guarantees-block-s08) with an isolated process probe before S08. S10 owns the production headless host, not S11. Use a per-attempt stdio owner independent of the client, loop and daemon. Prove bounded exit after actual extension idle eligibility, including usage-limit recovery; `session_settled` alone is insufficient. Keep the inbox and its receipts authoritative.
+
+**Accept:** kill each participant independently during a real command. Reconnect to surviving work once. On loss of OMP or the owner, prove cleanup of owned descendants without harming intentional services, or refuse replacement on uncertainty. No automatic turn replay, repeated effects, double accounting or false delivery acknowledgment after an offset-only crash. Report failed guarantees as blockers, not a completed investigation.
+
 ### S08 — Implement the OMP harness and normalized interaction contract
 
 Move the landed managed extension, prompts, invocation, model probing, usage and transcript readers under the harness. Implement the selected transport and native mapping. Keep policy in core. Select one source per responsibility and request, including after reconnect.
 
 **Accept:** replay recorded native and headless cases through one event contract. Restored history does not inflate cost. A question, permission, steer and Kata hold cannot satisfy each other. Preserve managed guard behavior and native tools. No dependency on the optional global Kata extension.
 
-### S09 — Complete the Tern host with native parked workers
+### S09 — Complete the Tern host with native visible tabs
 
-Implement the proven S03 path in `host-tern`, including explicit instance targeting, event stream recovery, native restore and reveal/re-park. Retain session environment and release identity on restore. Do not require the Dashboard to be open.
+Implement the [S03 visible-tab path](parking.md) in `host-tern`, including instance targeting, event recovery and matching by attempt plus harness identity. Preserve manually parked workers, but never require a window sweep or automate parking. Retain environment and release identity without an open Dashboard.
 
-**Accept:** pass S07's suite and isolated native evidence for launch, peek, transcript, steer, answer, re-park, disconnect, restore and exit. An unrelated pane in the same directory is not adopted. No window does not imply a dead worker.
+**Accept:** pass S07's suite and isolated native evidence for launch, peek, transcript, steer, answer, manual parking, window-assisted reveal, disconnect, restart without prompt replay and exit. Distinguish a missing window, unavailable daemon and dead pane. Never adopt a different attempt in the same directory.
 
 ### S10 — Keep headless workers alive independently of clients and loops
 
-Implement the S02 transport with durable stdio ownership or proven reconnect support. Persist identity and exit evidence, bound diagnostic output, and isolate cancellation. Support the same generator/evaluator workflow without creating a terminal.
+Implement the S07a-proven RPC-UI lifecycle with durable stdio ownership. Persist identity and exit evidence, bound diagnostic output, and isolate cancellation. Support the same generator/evaluator workflow without creating a terminal.
 
 **Accept:** pass S07's suite with `tern` absent. Kill the client, loop and transport owner independently and demonstrate continued work or explicit recovery, never prompt replay. Confirm background child cleanup, retained intentional services and no orphan on failed launch.
 
@@ -192,7 +199,7 @@ Move the plugin client to a versioned CLI bridge. Import S12 data after quiescin
 
 ### S19 — Launch two lazy OpenTUI entry points
 
-Implement `roundhouse dashboard` and `roundhouse project [name]` using the command space freed by S15, with unique checkout resolution, focus history, resize behavior, key help, stale banners and terminal cleanup. Keep shell help and scripts noninteractive.
+Implement `roundhouse dashboard` and `roundhouse project [name]` using lazy `@opentui/core` 0.9.19, unique checkout resolution, focus history, responsive layouts down to 80×24, key help, stale banners and terminal cleanup. Guard renderer creation as well as import. Apply [the reviewed constraints](README.md#approved-decisions) across S19–S23. Keep shell help and scripts noninteractive.
 
 **Accept:** drive both entry points in a PTY. Open Project directly and through Dashboard, return with prior selection intact, and handle missing/ambiguous targets and non-TTY output. Quitting stops no work. No permanent sidebar or Dojo emulator.
 
@@ -224,19 +231,19 @@ Add project/user settings, configured automation, model routing, restart notices
 
 ### S24 — Stage one versioned standalone installation
 
-Implement S05's selected layout, release manifest, asset verification, stable launcher and pinned runtime assets. Include both TUI entries and native libraries lazily. Separate installed and running versions. Keep development checkout use possible.
+Implement immutable per-platform releases with bundled pinned Bun, signed manifest verification and a stable launcher. Pin managed prompts, extension, runtime and CLI to one version even across concurrent releases. Include both TUI entries and native libraries lazily. Separate installed and running versions. Keep development checkout use possible.
 
 **Accept:** isolated installation from outside the checkout works with no Tern. CLI and daemon tolerate missing optional UI bindings. Managed processes find the pinned CLI, prompts and extension after a launcher switch. Test symlink, spaces in paths and supported Windows behavior.
 
 ### S25 — Manage the Tern package from Roundhouse
 
-Move the manifest into `apps/tern`, update fixture roots, styles and entry paths, and resolve the stable CLI independently of the plugin directory. Implement `roundhouse tern install`, `status`, `doctor` and `uninstall`. Detect legacy copies and development links before replacement.
+Move the manifest into `apps/tern`, update fixture roots, styles and entry paths, and resolve the stable CLI independently of the plugin directory. Implement `roundhouse tern install`, `status`, `doctor` and `uninstall`. Link the immutable plugin directory and record the managed target. Detect legacy copies and development links before replacement.
 
 **Accept:** rehearse clean install, legacy export before replacement, repeated install, incompatible/absent Tern, linked install refusal and safe uninstall. Verify the plugin actually loaded. Never overwrite user-managed links, erase project history or strand a Tern worker. Exercise only an isolated Tern instance.
 
 ### S26 — Update the installed product as a unit
 
-Implement read-only `update --check`, `version` and coordinated `update`. Stage and verify the release, coordinate daemon restart and only refresh an installed managed plugin. Surface Tern reload effects. Keep recovery progress outside the release being replaced.
+Implement read-only `update --check`, `version` and coordinated `update`. Verify signed metadata before staging. Coordinate daemon restart and relink only a matching managed plugin on switch and rollback. Surface Tern reload effects. Keep recovery progress outside the release being replaced.
 
 **Accept:** interrupt every switch boundary, reject untrusted artifacts, handle stale clients, preserve active worker assets and recover a failed plugin reload. Demonstrate safe deferral where versions cannot coexist. Never install a previously absent integration or change unrelated tools.
 
@@ -244,10 +251,10 @@ Implement read-only `update --check`, `version` and coordinated `update`. Stage 
 
 Automate the [cross-client scenarios](parity.md#cross-client-acceptance-scenarios) with shared fixtures and add a CI lane with no Tern or TUI loaded. Keep native smoke coverage in the existing isolated Tern harness. Exercise two projects on different hosts under one daemon.
 
-**Accept:** one user starts a parked worker in Tern and a headless worker from CLI. Another client observes both, answers exactly once and closes. Restart the daemon and reconnect without duplicate claims, prompts, publication or history. Include a negative case for every unsupported capability and a no-Tern end-to-end path.
+**Accept:** one user starts a native visible worker in Tern and a headless worker from CLI. Another client observes both, answers exactly once and closes. Restart the daemon and reconnect without duplicate claims, prompts, publication or history. Include a negative case for every unsupported capability and a no-Tern end-to-end path.
 
 ### S28 — Rehearse release, migration and rollback
 
 From a populated post-prerequisite legacy install, export preferences, quiesce previous writers, stage the release, import, reconnect, verify a mixed-host workflow and rehearse rollback. Update installation, CLI, configuration, recovery, trust, development and user-facing Tern docs. Supply final guarded repository-map changes for human approval.
 
-**Accept:** record versions, screenshots, PTY transcripts, test results and operator recovery steps without private data. Verify no old supervisor remains, project identities and history match, stopped projects stay stopped, linked installs remain untouched and fresh standalone installation works. No public release or migration of the user's machine as part of this ticket.
+**Accept:** record versions, real terminal captures, PTY transcripts, platform results, test results and operator recovery steps without private data. Verify no old supervisor remains, project identities and history match, stopped projects stay stopped, developer links remain untouched and fresh standalone installation works. No public release or migration of the user's machine as part of this ticket.
