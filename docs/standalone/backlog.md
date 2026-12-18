@@ -98,6 +98,8 @@ Render the [reference states](../redesign/references/README.md) most likely to f
 
 **Accept:** provide real PTY captures, supported runtime/platform matrix and concrete narrow-layout rules. Show CLI-only use with native TUI bindings unavailable. Recommend the smallest viable OpenTUI binding; report any blocking fidelity gap before committing to it.
 
+Findings for review: [OpenTUI fidelity and terminal support](opentui.md).
+
 ### S05 — Choose one install and update mechanism
 
 Compare a versioned Bun distribution with a compiled launcher using actual lazy imports, OpenTUI native assets, OMP prompts and extensions, an installed Tern directory and a Windows launcher. Test resolution from a non-login shell. Specify release authenticity, version discovery, supported platforms and downgrade limitations.
