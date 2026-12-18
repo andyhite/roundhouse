@@ -493,13 +493,14 @@ test("the sidebar mounts in Tern's sidebar with roundhouse's summary, stays acro
 	// it (no Reload card), and the window leaves it off until the next toggle, by design. A person toggles it off and on
 	// again, so the wait does, after 3 s without it; a sidebar that really can't mount fails every time and still times out.
 	let shown = Date.now(), retoggled = 0;
+	let drew = null; // the last sidebar drawn: the one at the deadline can be the gap a Reload leaves
 	await until("the sidebar mounted with the session and the question", () => {
 		const s = sidebar();
-		if (s) shown = Date.now();
+		if (s) { shown = Date.now(); drew = s.text; }
 		else if (Date.now() - shown > 3_000) { command("toggle"); command("toggle"); retoggled++; shown = Date.now(); }
 		const t = s?.text ?? "";
 		return t.includes("Sidebar at work") && t.includes("Name the sidebar");
-	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}; toggled off and on again ${retoggled} times` });
+	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}; the last one drawn: ${JSON.stringify(drew)}; toggled off and on again ${retoggled} times` });
 	const tabs = ctl("state").tabs.length;
 	ctl("plugins", "run", "new_tab");
 	await until("a new tab", () => ctl("state").tabs.length === tabs + 1, 5_000);
