@@ -116,7 +116,7 @@ function kataWorld() {
 // A world the loops of one case share: its folder, kata, git, landings and clock, and the host world.
 function world(hostWorld) {
 	const dir = scratchDir("roundhouse-lifecycle-"), time = fakeTime(), kata = kataWorld(), git = [], landings = [];
-	let failRelease = 0;
+	let failRelease = 0, failSave = null;
 	const run = async (cmd) => {
 		if (cmd[0] === "git") {
 			git.push(cmd.slice(1).join(" "));
@@ -134,6 +134,7 @@ function world(hostWorld) {
 	const w = {
 		dir, time, kata, git, landings, hostWorld,
 		failNextRelease: () => { failRelease = 3; }, // every try of one finalization's release step
+		failSaveWhen: (pred) => { failSave = pred; }, // the first save of a record pred matches throws, as a full disk would
 		logged: () => { try { return readFileSync(join(dir, "log.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } },
 		claims: () => kata.log.filter((l) => l === "claim").length,
 		releases: () => kata.log.filter((l) => l === "unassign").length,
@@ -150,9 +151,11 @@ function world(hostWorld) {
 				invocation: (rec) => ({ argv: ["agent", rec.id], vars: { ROUNDHOUSE_SESSION: rec.session, [LAUNCH_VAR]: rec.attempt.launchToken }, envFile: "" }),
 			};
 			const paint = (t) => t;
+			const records = makeRecords(join(dir, "runs")), save = records.save.bind(records);
+			records.save = (rec) => { if (failSave?.(rec)) { failSave = null; throw new Error("ENOSPC: no space left on device"); } save(rec); };
 			const runs = makeRuns({
 				config: { lock: null, limits: { infra: 99 } }, env: {}, root: dir, statusDir: join(dir, "state"), wtDir: join(dir, "wt"),
-				host, harness, release: { version: "0.0.0-test", hash: "h" }, records: makeRecords(join(dir, "runs")), counters: makeCounters(join(dir, "counters.json")),
+				host, harness, release: { version: "0.0.0-test", hash: "h" }, records, counters: makeCounters(join(dir, "counters.json")),
 				landings: { add: (id, sha) => landings.push(`${id} ${sha}`) }, logFile: join(dir, "log.jsonl"), runStart: time.now(), running, pending, finished: [],
 				time, ms: (n) => n, after, run, must, kataDo: kata.kataDo, as: () => ({}), escalate: async () => {}, showIssue: kata.show, next: kata.next,
 				worktree: async (id) => { const wt = join(dir, "wt", id); mkdirSync(wt, { recursive: true }); return wt; },
@@ -335,6 +338,40 @@ export function lifecycleSuite(name, makeHostWorld) {
 			await w.until(() => w.logged().length === 1, "the session's finalization");
 			for (let i = 0; i < 5; i++) { w.time.advance(); await w.until(() => true, ""); }
 			expect([w.logged().length, w.releases(), w.hostWorld.closed().length, w.removals(), w.landings.length]).toEqual([1, 1, 1, 1, 1]);
+			expect(loop.records()).toEqual([]);
+			loop.stop();
+		});
+
+		test("an exit whose first save fails (a full disk) is saved again without another word from the host: finalized once, released, cleaned up and its slot freed, nothing launched again", async () => {
+			const w = world(makeHostWorld()), loop = w.loop();
+			await loop.start();
+			const { rec } = await claimAndLaunch(loop);
+			w.kata.handOff(true);
+			w.failSaveWhen((r) => r.exit !== undefined);
+			w.hostWorld.exit(rec.tab, 0);
+			await w.until(() => w.logged().length === 1, "the session's finalization");
+			for (let i = 0; i < 5; i++) { w.time.advance(); await w.until(() => true, ""); }
+			expect(loop.feed.some((l) => l.includes("its exit couldn't be saved"))).toBe(true);
+			expect(w.logged()[0]).toMatchObject({ exit: 0 });
+			expect([w.claims(), w.hostWorld.launches(), w.logged().length, w.releases(), w.hostWorld.closed(), w.removals(), w.landings.length]).toEqual([1, 1, 1, 1, [rec.tab], 1, 1]);
+			expect([loop.running.size, loop.pending.size, loop.runs.finalizing()]).toEqual([0, 0, 0]);
+			expect(loop.records()).toEqual([]);
+			loop.stop();
+		});
+
+		test("a failed finalization whose retry's save fails still retries: finalized once, released, its slot freed, nothing launched again", async () => {
+			const w = world(makeHostWorld()), loop = w.loop();
+			await loop.start();
+			const { rec } = await claimAndLaunch(loop);
+			w.kata.handOff(true);
+			w.failNextRelease();
+			w.failSaveWhen((r) => r.failures === 1);
+			w.hostWorld.exit(rec.tab, 0);
+			await w.until(() => w.logged().length === 1, "the retried finalization");
+			for (let i = 0; i < 5; i++) { w.time.advance(); await w.until(() => true, ""); }
+			expect(loop.feed.some((l) => l.includes("its finalizing record couldn't be saved"))).toBe(true);
+			expect([w.claims(), w.hostWorld.launches(), w.logged().length, w.releases(), w.hostWorld.closed(), w.removals(), w.landings.length]).toEqual([1, 1, 1, 1, [rec.tab], 1, 1]);
+			expect([loop.running.size, loop.pending.size, loop.runs.finalizing()]).toEqual([0, 0, 0]);
 			expect(loop.records()).toEqual([]);
 			loop.stop();
 		});

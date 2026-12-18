@@ -324,11 +324,20 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 		alert(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`);
 	}
 	async function ended(rec: RunRecord, code: number) {
-		if (rec.exit !== undefined) return; // an exit already recorded (a second word of it from the host) is acted on once
+		if (rec.exit !== undefined) return; // an exit already observed (a second word of it from the host) is acted on once
 		rec.exit = code;
-		rec.state = "finalizing";
-		records.save(rec);
 		if (code > 0) rec.notes.push(`exited ${code}`);
+		await toFinalizing(rec);
+	}
+	// The observed exit made durable, then finalized. A failed save retries itself on a timer, keeping the exit it observed:
+	// the host reports an exit once, so waiting for another word of it would leave the run holding its slot and claim.
+	async function toFinalizing(rec: RunRecord) {
+		rec.state = "finalizing";
+		try { records.save(rec); } catch (e) {
+			say(red(`${clock()}  ${rec.id}: its exit couldn't be saved (${messageOf(e)}); trying again`));
+			after(() => void toFinalizing(rec), ms(5000));
+			return;
+		}
 		await finalizeRun(rec);
 	}
 	async function finalizeRun(rec: RunRecord, retrying = false): Promise<void> {
@@ -358,7 +367,12 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 			if (flagOf(e, "ambiguous")) block(rec, `a command timed out and may have taken effect, so finalizing stopped instead of repeating it: ${message}`);
 			else if (lost) block(rec, `${rec.id} is gone from kata or can't be read (${message}), so it can't be finalized`);
 			else if (draining() && failures >= 3) block(rec, `finalizing failed ${failures} times: ${message}`);
-			else { rec.state = "finalizing"; records.save(rec); retries.add(rec.runId); after(() => finalizeRun(rec, true), ms(Math.min(60, 5 * failures) * 1000)); }
+			else {
+				// the retry is scheduled whether or not this save lands: the next finalize saves the record again
+				rec.state = "finalizing";
+				try { records.save(rec); } catch (s) { say(red(`${clock()}  ${rec.id}: its finalizing record couldn't be saved (${messageOf(s)})`)); }
+				retries.add(rec.runId); after(() => finalizeRun(rec, true), ms(Math.min(60, 5 * failures) * 1000));
+			}
 		} finally {
 			finalizing.delete(rec.runId);
 		}

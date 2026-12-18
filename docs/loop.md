@@ -208,7 +208,7 @@ Sessions run in visible tabs; the loop never parks them. Tern can't launch a tab
 - **Unparking it by hand** (Tern's deck) deals it into the tab you're looking at, beside what's there, and parking it again from there puts it in that session's deck, not the loop's (Tern 0.9.58).
 - **Closing it from the command line** (`tern close`) can leave its card in the window's deck after the pane is gone (Tern 0.9.58): the card does nothing; close it in the window.
 
-A finalize that fails is tried again, after 5 s, 10 s and so on up to once a minute (while draining, the run is blocked after 3 failures). One that fails because kata can't find or read the issue (kata exits 2, 3 or 4: it was deleted while its session ran) is blocked at once instead, with one alert saying the issue is gone, and its slot goes to the next issue.
+A finalize that fails is tried again, after 5 s, 10 s and so on up to once a minute (while draining, the run is blocked after 3 failures); a retry whose run record can't be saved (a full disk) is still made. One that fails because kata can't find or read the issue (kata exits 2, 3 or 4: it was deleted while its session ran) is blocked at once instead, with one alert saying the issue is gone, and its slot goes to the next issue. A session's exit whose run record can't be saved is saved again every 5 s, keeping the exit status the host reported, until it lands and the run is finalized: it never waits for the host to report the exit again, and nothing is launched again meanwhile.
 
 ### Worktrees
 
