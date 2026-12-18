@@ -187,6 +187,20 @@ roundhouse issue <id> criteria --json
 
 Support both roles, prior rounds, direct child lookup, current and stale results, delegation history and evidence references. Define a typed mutation surface under `issue <id>` for authorized plan edits, assignment, settlement and evaluation. Specify input, expected revision, conflict errors, exit codes and recovery before wiring native tools. No CLI path may bypass managed-session role or subagent guards. Keep `roundhouse handoff` and the managed native handoff on the same validation path.
 
+#### Task operations (shipped, writers off)
+
+P09 ships the writer, off for every shared project. `src/issues/plans.ts` holds the operations; `roundhouse issue <id> tasks --json` reads a plan and `roundhouse issue <id> task <op>` writes it ([CLI](cli.md)). A write needs `ROUNDHOUSE_PLAN_WRITES=isolated` and is refused in a managed session, so nothing in a live project writes Tasks yet.
+
+| Data | Where |
+| --- | --- |
+| Task | A child created in one `kata create` with the P02 markers plus `roundhouse.lineage`, `roundhouse.order`, `roundhouse.criteria` (a JSON array of Criterion UIDs), `roundhouse.op` (the creating operation) and optionally `roundhouse.phase`. `start` adds `roundhouse.attempt` and `roundhouse.worker`. Its kata id and UID never change. |
+| Plan record | One metadata value per role on the Issue, `roundhouse.plan.generator` or `roundhouse.plan.evaluator`: `{ version, lineage, rev, writer, pending, last }`. |
+| State | Pending (open), active (open and started), completed (closed done), retired (closed any other way). |
+
+The writer is the role's lead: the Issue's kata owner is the role, and its `work.run` is the caller's `--attempt`. Each write names the expected plan revision (`--rev`) and an operation id (`--op`). It compare-and-swaps the record to hold the pending operation (a new attempt takes the plan over here), performs one kata effect, then compare-and-swaps the record to `rev + 1` with a receipt. Every effect replays safely, so the next write finishes an interrupted one first. A retried `--op` answers its receipt, or for an append the Task it created. A stale revision or a lost compare-and-swap is a conflict (exit 3) with nothing written. Kata refusing an effect outright abandons the pending operation and leaves the plan unchanged. An unreadable record stops writes. There is no replace or delete: a Task leaves a plan only by `retire`, with a reason. Both roles start at lineage 1; separate evaluator rounds are P10's.
+
+A person's edits in Kata stay authoritative: each write targets one Task and re-reads it, so a hand rename or close is kept, a correctly marked Task added by hand joins the plan, and a Task whose markers were broken is listed under `problems` and never written. A stale worker can still land an unconditional kata write late (K6), but it cannot advance the plan. `bun test/probes/plans.js` proves these guarantees on the real Kata from two checkouts.
+
 ### OMP integration
 
 Use the consolidated `omp/extensions/roundhouse.ts` and focused internals, or their relocated equivalents. Register a Roundhouse backend through OMP's native `registerTodoBackend` API for managed sessions only. Preserve the familiar todo tool, HUD and reminders. Bind the Issue and role from the validated run, never a guessed claim or optional global plugin. Do not install `kata-plugin`, change global settings, create projects or enable a second writer. The optional standalone contract hook remains independent and skips managed sessions.

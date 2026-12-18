@@ -36,6 +36,12 @@
 //   issue <id> criteria --json   read-only: the issue's requirements as src/issues/criteria.ts's criteriaView types them (its
 //     source, digests, revisions, each acceptance child's state, the departed records its handoffs once named). A failed read
 //     of the issue or its children exits 1 with nothing on stdout: never an empty list.
+//   issue <id> tasks [--role generator|evaluator] --json   read-only: the issue's agent plans (src/issues/plans.ts readPlans):
+//     { issue, plans ({ generator, evaluator }: each role's fencing record, null before its first write, { error } when
+//     unreadable), tasks ([{ id, uid, title, role, lineage, phase, order, criteria [{ uid, id }], state (pending, active,
+//     completed, retired), closedReason, attempt, worker, op }]), problems ([{ id, problem }]: children with broken Task markers) }.
+//   issue <id> task <op> … the plan writes (writePlan; taskUsage below): the role's lead, at the expected revision, under an
+//     operation id. Exit 1 refused or interrupted (the same --op finishes it), 3 a conflict (reload), nothing else written.
 //   issue --labels               the project's label names, a JSON array.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. The writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
@@ -58,14 +64,72 @@ import { publicationEdit, publicationOf } from "../publish/publication.ts";
 import { isObject, readConfig } from "../config/load.ts";
 import type { Config } from "../config/load.ts";
 import { errCode } from "../runtime/files.ts";
+import { PlanError, readPlans, writePlan } from "./plans.ts";
+import type { Kata, Request } from "./plans.ts";
 import { messageOf, statusOf } from "./failure.ts";
 import { criteriaView, departedOf, namedIds } from "./criteria.ts";
 import type { DepartedRead } from "./criteria.ts";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue --labels";
-// labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror
-const LOCKED_LABELS: Record<string, string> = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it" };
+const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> tasks [--role <role>] --json | issue <id> task <op> … (roundhouse issue <id> task --help) | issue --labels";
+const taskUsage = `usage: roundhouse issue <id> task <op> [<task>] --role generator|evaluator --attempt <run> --rev <n> --op <id> [--json], where <op> is
+  append --title <text> [--body <text>] [--phase <name>] [--order <n>] [--criterion <criterion>]...
+  start <task> [--worker <name>]
+  rename <task> --title <text>
+  reorder <task> [--order <n>] [--phase <name>]
+  complete <task> -m <findings> --evidence <kind:value>...
+  retire <task> -m <reason> [--superseded-by <ref>]
+  reopen <task> -m <why>
+Exit 0 written (or already written by this --op), 1 refused or interrupted (retry the same --op), 2 usage, 3 conflict (reload with tasks --json).`;
+// labels roundhouse itself sets: planning marks an acceptance criterion, the sync a tracker ticket's mirror, a plan write a task
+const LOCKED_LABELS: Record<string, string> = { acceptance: "acceptance marks an acceptance criterion of its parent: planning sets it", source: "source marks a tracker ticket's mirror: the sync sets it", task: "task marks a step of its parent's plan: a plan write sets it" };
 const QUOTE = 200;
+
+// roundhouse issue <id> tasks|task: src/issues/plans.ts's read and writes, its PlanError codes as exit codes.
+const FLAG_KEYS: Record<string, string> = { "--role": "role", "--attempt": "attempt", "--rev": "rev", "--op": "op", "--title": "title", "--body": "body", "--phase": "phase",
+	"--order": "order", "--worker": "worker", "-m": "message", "--superseded-by": "supersededBy", "--criterion": "criterion", "--evidence": "evidence" };
+const MANY: Record<string, true> = { criterion: true, evidence: true };
+async function planCommand(kata: Kata, id: string, verb: string, rest: string[], env: NodeJS.ProcessEnv, stdout: (t: string) => void, stderr: (t: string) => void, line: (e: unknown) => string): Promise<number> {
+	const json = rest.includes("--json"), words = rest.filter((w) => w !== "--json");
+	const pos: string[] = [], one: Record<string, string> = {}, many: Record<string, string[]> = { criterion: [], evidence: [] };
+	for (let k = 0; k < words.length; k++) {
+		const f = FLAG_KEYS[words[k]];
+		if (!f) { if (words[k].startsWith("-")) { stderr(taskUsage); return 2; } pos.push(words[k]); continue; }
+		const v = words[++k];
+		if (v === undefined || (!MANY[f] && f in one)) { stderr(taskUsage); return 2; }
+		if (MANY[f]) many[f].push(v); else one[f] = v;
+	}
+	const role = one.role;
+	if (role !== undefined && role !== "generator" && role !== "evaluator") { stderr(taskUsage); return 2; }
+	if (verb === "tasks") {
+		if (pos.length || !json || Object.keys(one).some((k) => k !== "role") || many.criterion.length || many.evidence.length) { stderr(usage); return 2; }
+		try { stdout(JSON.stringify(await readPlans(kata, id, role))); return 0; } catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
+	}
+	const [op, task, ...extra] = pos;
+	const int = (v: string | undefined) => (v !== undefined && /^-?\d+$/.test(v) ? Number(v) : undefined);
+	const rev = int(one.rev), order = int(one.order);
+	if (!role || !one.attempt || rev === undefined || !one.op || extra.length || (one.order !== undefined && order === undefined) || (op === "append") !== (task === undefined)) { stderr(taskUsage); return 2; }
+	const t = task ?? "", m = one.message ?? "";
+	const requests: Record<string, () => Request | null> = {
+		append: () => (one.title === undefined ? null : { kind: "append", title: one.title, body: one.body, phase: one.phase, order, criteria: many.criterion }),
+		start: () => ({ kind: "start", task: t, worker: one.worker ?? "" }),
+		rename: () => (one.title === undefined ? null : { kind: "rename", task: t, title: one.title }),
+		reorder: () => ({ kind: "reorder", task: t, order: order ?? null, phase: one.phase ?? null }),
+		complete: () => ({ kind: "complete", task: t, message: m, evidence: many.evidence }),
+		retire: () => ({ kind: "retire", task: t, message: m, supersededBy: one.supersededBy ?? null }),
+		reopen: () => ({ kind: "reopen", task: t, message: m }),
+	};
+	const request = Object.hasOwn(requests, op ?? "") ? requests[op]() : null;
+	if (!request) { stderr(taskUsage); return 2; }
+	try {
+		const r = await writePlan(kata, id, { role, attempt: one.attempt, rev, op: one.op, request }, env);
+		stdout(json ? JSON.stringify(r) : `${r.applied ? "Wrote" : "Already wrote"} ${one.op} (${op} ${r.task}) to ${id}'s ${role} plan: revision ${r.rev}.`);
+		return 0;
+	} catch (e) {
+		if (e instanceof PlanError) { stderr(`roundhouse issue: ${e.message}${e.code === "refused" ? ": nothing written" : ""}`); return e.code === "conflict" ? 3 : 1; }
+		stderr(`roundhouse issue: ${op} interrupted (${line(e)}): retry it with the same --op to finish it`);
+		return 1;
+	}
+}
 
 // what a record says an attempt changed among the acceptance entries: { id, from, to } each
 const changedOf = (r: LogRecord) => {
@@ -284,6 +348,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		} catch (e) { stderr(`roundhouse issue: ${line(e)}`); return 1; }
 		return 0;
 	}
+	if (id && !id.startsWith("-") && !id.includes("#") && (verb === "tasks" || verb === "task")) return planCommand(kata, id, verb, rest, processEnv, stdout, stderr, line);
 	const ids = args.filter((a) => a !== "--json");
 	if (ids.length !== 1 || ids[0].startsWith("-") || ids[0].includes("#") || !argv.includes("--json")) { stderr(usage); return 2; }
 	let shown;
