@@ -10,7 +10,7 @@ import { runCommand } from "../../../src/runtime/command.ts";
 import { projectsDir } from "../../../src/runtime/project-state.ts";
 import { addProject, applyImport, listProjects, moveProject, previewImport, readRegistry, relocateProject, removeProject, setProject } from "../../../src/projects/registry.ts";
 import { registryMethods } from "../../../src/projects/registry-methods.ts";
-import { main as projects } from "../../../src/projects/projects.ts";
+import { commandLine, main as projects } from "../../../src/projects/projects.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
 import { DaemonError, connect } from "../../../src/daemon/client.ts";
 import { identify } from "../../support/identity.js";
@@ -43,6 +43,32 @@ function world() {
 const imported = async (deps, entries, source = "kv.json") => { const p = await previewImport(deps, entries, source); return applyImport(deps, entries, source, p.digest); };
 const outcomes = (p) => p.entries.map((e) => e.outcome);
 const rejection = (p) => p.then(() => null, (e) => e.kind ?? e.message);
+
+// The words a printed command line reaches roundhouse with, never its text split on spaces. POSIX: run for real by sh,
+// with a roundhouse that prints its arguments. Windows: the rules bun.exe (MSVCRT's) splits its command line by, which is
+// what bin\roundhouse.cmd's %* hands it from cmd or PowerShell (test/integration/windows.test.js runs both for real).
+async function argvOf(line, platform = process.platform) {
+	if (platform !== "win32") {
+		const r = await runCommand(["sh", "-c", `roundhouse() { printf '%s\\0' roundhouse "$@"; }; ${line}`]);
+		expect(r.code).toBe(0);
+		return r.out.split("\0").slice(0, -1);
+	}
+	const args = [];
+	let cur = null, quoted = false;
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i];
+		if (c === "\\") {
+			let n = 0;
+			while (line[i] === "\\") { n++; i++; }
+			if (line[i] === '"') { cur = (cur ?? "") + "\\".repeat(n >> 1) + (n % 2 ? '"' : ""); if (!(n % 2)) quoted = !quoted; }
+			else { cur = (cur ?? "") + "\\".repeat(n); i--; }
+		} else if (c === '"') { cur ??= ""; quoted = !quoted; }
+		else if (!quoted && (c === " " || c === "\t")) { if (cur !== null) args.push(cur); cur = null; }
+		else cur = (cur ?? "") + c;
+	}
+	if (cur !== null) args.push(cur);
+	return args;
+}
 
 describe("importing the Tern list", () => {
 	test("a linked worktree and its main checkout are one project, listed once", async () => {
@@ -289,7 +315,7 @@ describe("through the daemon and the CLI", () => {
 		expect(existsSync(w.registryFile)).toBe(false);
 		expect(await cli("import", "--kv", kv, "--apply")).toBe(2);
 		expect(err.pop()).toContain("--apply takes the digest of the preview you reviewed");
-		const command = shown.split("\n").pop().trim().split(" ");
+		const command = await argvOf(shown.split("\n").pop().trim());
 		expect(command.slice(0, 5)).toEqual(["roundhouse", "projects", "import", "--kv", kv]);
 		expect(await cli(...command.slice(2), "--json")).toBe(0);
 		expect(JSON.parse(out.pop())).toMatchObject({ applied: true, changes: 3 });
@@ -312,7 +338,8 @@ describe("through the daemon and the CLI", () => {
 		const cli = (...argv) => projects({ argv: ["projects", ...argv], env: w.env, run: w.run, stdout: (s) => out.push(s), stderr: (s) => err.push(s), connect: (o) => { connects.push(o); throw new Error("no daemon may be reached"); } });
 		expect(await cli("import", "--kv", kv, "--json")).toBe(0);
 		const preview = JSON.parse(out.pop());
-		expect(preview.apply).toBe(preview.changes ? `roundhouse projects import --kv ${kv} --apply ${preview.digest}` : undefined);
+		expect(preview.applyArgv).toEqual(preview.changes ? ["roundhouse", "projects", "import", "--kv", kv, "--apply", preview.digest] : undefined);
+		if (preview.changes) expect(await argvOf(preview.apply)).toEqual(preview.applyArgv);
 		return { kv, out, err, connects, cli, preview, apply: () => cli("import", "--kv", kv, "--apply", preview.digest) };
 	}
 	const snapshot = (w) => (existsSync(w.registryFile) ? readFileSync(w.registryFile, "utf8") : null);
@@ -359,7 +386,7 @@ describe("through the daemon and the CLI", () => {
 		const out = [], err = [];
 		const cli = (...argv) => projects({ argv: ["projects", ...argv], env: w.env, run: w.run, stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
 		expect(await cli("import", "--kv", kv)).toBe(0);
-		const apply = out.pop().split("\n").pop().trim().split(" ").slice(2);
+		const apply = (await argvOf(out.pop().split("\n").pop().trim())).slice(2);
 		expect(await cli(...apply)).toBe(0);
 		expect(out.pop()).toContain("No loop was started.");
 		const reg = readRegistry(w.env);
@@ -376,6 +403,44 @@ describe("through the daemon and the CLI", () => {
 		expect(JSON.parse(out.pop())).toMatchObject({ applied: false, already: { added: [id] } });
 		expect(readFileSync(w.registryFile, "utf8")).toBe(before);
 		expect(err).toEqual([]);
+	});
+
+	test("the printed commands keep a kv path with spaces and an apostrophe whole: the apply imports it, and after a change it is stale and its preview-again command previews it", async () => {
+		const w = world();
+		await daemon(w);
+		const a = await w.repo("a"), b = await w.repo("b");
+		mkdirSync(join(w.root, "it's a dir"));
+		const kv = join(w.root, "it's a dir", "kv.json");
+		writeFileSync(kv, JSON.stringify({ projects: [{ path: a }] }));
+		const out = [], err = [];
+		const cli = (...argv) => projects({ argv: ["projects", ...argv], env: w.env, run: w.run, stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
+		expect(await cli("import", "--kv", kv)).toBe(0);
+		const stale = await argvOf(out.pop().split("\n").pop().trim());
+		expect(stale).toEqual(["roundhouse", "projects", "import", "--kv", kv, "--apply", expect.stringMatching(/^[0-9a-f]{64}$/)]);
+		writeFileSync(kv, JSON.stringify({ projects: [{ path: a }, { path: b }] }));
+		expect(await cli(...stale.slice(2))).toBe(1);
+		const refusal = err.pop();
+		expect(refusal).toContain("changed since the preview you reviewed");
+		expect(existsSync(w.registryFile)).toBe(false);
+		const again = await argvOf(refusal.split("Preview again: ").pop());
+		expect(again).toEqual(["roundhouse", "projects", "import", "--kv", kv]);
+		expect(await cli(...again.slice(2))).toBe(0);
+		const apply = await argvOf(out.pop().split("\n").pop().trim());
+		expect(await cli(...apply.slice(2))).toBe(0);
+		expect(out.pop()).toContain("No loop was started.");
+		expect(readRegistry(w.env).projects.map((m) => m.id)).toEqual([w.idOf(a), w.idOf(b)]);
+	});
+
+	test.each([
+		["win32", String.raw`C:\Users\Alex\AppData\Local\Temp\kv.json`],
+		["win32", String.raw`C:\Users\Alex Smith\AppData\Local\Temp\rhr-1\kv.json`],
+		["win32", String.raw`C:\Users\O'Brien (x86)\a&b\kv.json`],
+		["win32", String.raw`\\server\share\a b\kv.json`],
+		...(process.platform === "win32" ? [] : [["linux", "/tmp/it's a dir/kv.json"], ["linux", String.raw`/tmp/a\b "c" $HOME/kv.json`]]),
+	])("a %s command line for %s reaches roundhouse as the same words", async (platform, path) => {
+		const argv = ["roundhouse", "projects", "import", "--kv", path, "--apply", "a".repeat(64)];
+		const line = commandLine(argv, platform);
+		expect(await argvOf(line, platform)).toEqual(argv);
 	});
 
 	test("projects list reads offline, labelled, when no daemon answers", async () => {

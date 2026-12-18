@@ -1,16 +1,17 @@
 // What only a real Windows shows, run for real in the CI Windows job and skipped elsewhere (each name says so):
-// bin\roundhouse.cmd reached from cmd and PowerShell, doctor on a lock file Windows can't mark executable, and the
+// bin\roundhouse.cmd reached from cmd and PowerShell, the printed `projects import` command's words through both, doctor on a lock file Windows can't mark executable, and the
 // system's own symlinks, junctions and git, none faked. Its own temp folder, not test/support/loop-fixture.js's /tmp one. What the
 // code decides for Windows is tested everywhere with the platform passed in (test/src/runtime/platform.test.js, test/src/projects/doctor.test.js,
 // test/src/projects/supervise.test.js, test/src/projects/project.test.js, test/src/publish/approve.test.js, test/src/projects/init.test.js, test/src/loop/loop-config.test.js).
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "../../src/runtime/command.ts";
 import { toolVersion } from "../../src/runtime/tool-root.ts";
 import { main as doctorMain } from "../../src/projects/doctor.ts";
 import { main as initMain } from "../../src/projects/init.ts";
+import { commandLine } from "../../src/projects/projects.ts";
 
 const tool = join(import.meta.dir, "../..");
 const bin = join(tool, "bin");
@@ -71,4 +72,23 @@ test.skipIf(process.platform !== "win32")("Windows only, for real: init in a tem
 		const prompts = readdirSync(join(import.meta.dir, "../../omp/prompts")).filter((n) => n.endsWith(".md")).sort();
 		expect(links.map(([name, status]) => [name, status])).toEqual(prompts.map((name) => [name, "ok"]));
 	} finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+test.skipIf(process.platform !== "win32")("the projects import command printed for Windows reaches roundhouse as the same words from cmd and PowerShell, through bin\\roundhouse.cmd (Windows only, skipped elsewhere: needs cmd and PowerShell)", async () => {
+	// The real launcher beside a roundhouse that prints the words it gets.
+	const stub = join(dir, "stub");
+	mkdirSync(stub, { recursive: true });
+	writeFileSync(join(stub, "roundhouse.cmd"), readFileSync(join(bin, "roundhouse.cmd")));
+	writeFileSync(join(stub, "roundhouse"), "console.log(JSON.stringify(process.argv.slice(2)));\n");
+	const env = { ...withBin(), PATH: `${stub};${process.env.PATH}` };
+	for (const path of [join(dir, "kv.json"), join(dir, "Alex Smith", "kv.json"), join(dir, "O'Brien (x86)", "a&b", "kv.json")]) {
+		const argv = ["roundhouse", "projects", "import", "--kv", path, "--apply", "a".repeat(64)];
+		const line = commandLine(argv, "win32");
+		writeFileSync(join(stub, "line.cmd"), `@echo off\r\n${line}\r\n`);
+		writeFileSync(join(stub, "line.ps1"), `${line}\r\n`);
+		for (const cmd of [["cmd", "/d", "/c", join(stub, "line.cmd")], ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(stub, "line.ps1")]]) {
+			const r = await run(cmd, { env, cwd: dir });
+			expect([cmd[0], line, r.code, r.err, r.code === 0 ? JSON.parse(r.out) : r.out]).toEqual([cmd[0], line, 0, "", argv.slice(1)]);
+		}
+	}
 }, 60_000);

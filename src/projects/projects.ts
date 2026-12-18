@@ -5,7 +5,8 @@
 // - import [--kv FILE] [--apply DIGEST] [--json]: the Tern plugin's project list (its kv.json: --kv, else
 //   $TERN_CONFIG_DIR/plugin-data/roundhouse/kv.json, else beside `tern plugin dir`; the plugin's data folder is the same for
 //   a linked and an installed copy). Without --apply it previews what each entry resolves to, writes nothing and prints the
-//   command that applies it, carrying the preview's digest. --apply DIGEST imports only the preview the operator reviewed:
+//   command that applies it, carrying the preview's digest, quoted for the platform's shell (sh; on Windows cmd and
+//   PowerShell); --json gives it as `apply` and as `applyArgv`, its words. --apply DIGEST imports only the preview the operator reviewed:
 //   the preview is made again (offline, before any no-op path) and a different digest is stale, so nothing is written and
 //   no daemon is started; a digest the registry already records as imported is a finished retry. The daemon (started if
 //   need be) then checks the same digest again under its lock. kv.json is only read; under --apply a missing one is the
@@ -40,10 +41,17 @@ function listText(source: string, projects: Listed[]): string {
 	].join("\n");
 }
 
-const quote = (s: string) => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
-const applyCommand = (p: ImportPreview) => `roundhouse projects import --kv ${quote(p.source)} --apply ${p.digest}`;
+// A command line for the shell that runs roundhouse here: sh on POSIX; on Windows cmd or PowerShell (bin\roundhouse.cmd),
+// which both keep a double-quoted word whole and pass its backslashes on. No Windows path holds a double quote.
+// shortcut: a Windows path holding % (cmd), $ or ` (PowerShell) still expands inside double quotes; --json's applyArgv is
+// exact for those, upgrade if such paths turn up.
+const quote = (s: string, platform: NodeJS.Platform) => platform === "win32"
+	? /^[\w@+=:,.\\/-]+$/.test(s) ? s : `"${s}"`
+	: /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
+export const commandLine = (argv: string[], platform: NodeJS.Platform) => argv.map((a) => quote(a, platform)).join(" ");
+const applyArgv = (p: ImportPreview) => ["roundhouse", "projects", "import", "--kv", p.source, "--apply", p.digest];
 
-function importText(p: ImportPreview, applied: boolean): string {
+function importText(p: ImportPreview, applied: boolean, platform: NodeJS.Platform): string {
 	const lines = [`${applied ? "Imported" : "Preview of"} ${p.source}: ${p.entries.length} entr${p.entries.length === 1 ? "y" : "ies"}, ${p.changes} change${p.changes === 1 ? "" : "s"}.`];
 	for (const e of p.entries) {
 		lines.push(`${e.index + 1}. ${e.outcome}  ${e.path ?? "(no path)"}${e.id ? `  ${short(e.id)}` : ""}${e.name ? `  "${e.name}"` : ""}${e.intent ? "  run → unconfirmed intent" : ""}`);
@@ -51,7 +59,7 @@ function importText(p: ImportPreview, applied: boolean): string {
 		if (e.sameName.length) lines.push(`   also shown by that name: ${e.sameName.map(short).join(", ")}`);
 		if (e.next && e.outcome !== "add" && e.outcome !== "match") lines.push(`   next: ${e.next}`);
 	}
-	if (!applied && p.changes) lines.push(`Nothing was written. To import exactly this preview, run:\n  ${applyCommand(p)}`);
+	if (!applied && p.changes) lines.push(`Nothing was written. To import exactly this preview, run:\n  ${commandLine(applyArgv(p), platform)}`);
 	if (applied) lines.push("No loop was started.");
 	return lines.join("\n");
 }
@@ -109,21 +117,21 @@ export async function main({ argv, env = process.env, platform = process.platfor
 		if (!Array.isArray(entries)) { stderr(`roundhouse projects: can't import ${kv}: ${entries.error}. Nothing was imported; the file is left as it is.`); return 1; }
 		try {
 			const p = await previewImport(deps, entries, kv);
-			if (!apply) { stdout(json ? JSON.stringify({ ...p, applied: false, ...(p.changes ? { apply: applyCommand(p) } : {}) }) : importText(p, false)); return 0; }
+			if (!apply) { stdout(json ? JSON.stringify({ ...p, applied: false, ...(p.changes ? { apply: commandLine(applyArgv(p), platform), applyArgv: applyArgv(p) } : {}) }) : importText(p, false, platform)); return 0; }
 			if (p.digest !== apply) {
 				const done = readRegistry(env, platform).imports.find((r) => r.digest === apply);
 				if (done) {
 					stdout(json ? JSON.stringify({ source: kv, applied: false, already: done }) : `That preview was already imported at ${done.at} (${done.added.length} added). Nothing was written.`);
 					return 0;
 				}
-				stderr(`roundhouse projects: the Tern list, a checkout or the registry changed since the preview you reviewed (${apply.slice(0, 12)}, now ${p.digest.slice(0, 12)}). Nothing was imported. Preview again: roundhouse projects import --kv ${quote(kv)}`);
+				stderr(`roundhouse projects: the Tern list, a checkout or the registry changed since the preview you reviewed (${apply.slice(0, 12)}, now ${p.digest.slice(0, 12)}). Nothing was imported. Preview again: ${commandLine(["roundhouse", "projects", "import", "--kv", kv], platform)}`);
 				return 1;
 			}
-			if (!p.changes) { stdout(json ? JSON.stringify({ ...p, applied: false }) : importText(p, false)); return 0; }
+			if (!p.changes) { stdout(json ? JSON.stringify({ ...p, applied: false }) : importText(p, false, platform)); return 0; }
 			const c = await connect({ env, platform, role: "writer", start: true, timeout: 60_000 });
 			const done = await c.call("projects.import", { entries, source: kv, digest: apply }).finally(() => c.close());
 			if (!isRecord(done) || !Array.isArray(done.entries)) throw new DaemonError("invalid", "the daemon's projects.import answer isn't one");
-			stdout(json ? JSON.stringify(done) : importText(done as unknown as ImportPreview, true)); // the daemon's own applyImport
+			stdout(json ? JSON.stringify(done) : importText(done as unknown as ImportPreview, true, platform)); // the daemon's own applyImport
 			return 0;
 		} catch (e) { return fail(e); }
 	}
