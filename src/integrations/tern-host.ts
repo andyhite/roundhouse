@@ -5,7 +5,7 @@
 // gone() (the loop has exited), alert, broke(why) (the events child ended) and cleanups (what an exit ends). start()
 // makes the view the loop's recovery reads (makeTernView: tern inspect, kept current by tern events), before any other
 // call; view() is it, for what only Tern has.
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { isObject } from "../config/load.ts";
 import { LAUNCH_VAR } from "../loop/host.ts";
 import type { ExecutionHost, Presence } from "../loop/host.ts";
@@ -45,6 +45,8 @@ function inspected(text: string): { names: string[]; blocks: SessionBlock[] } {
 	const inTabs = sessions.flatMap((s) => s.tabs.flatMap((t): unknown[] => (isObject(t) && Array.isArray(t.blocks) ? t.blocks : [])).flatMap(block(s.name)));
 	return { names: sessions.map((s) => s.name), blocks: [...inTabs, ...(Array.isArray(r.detached) ? r.detached.flatMap(block(null)) : [])] };
 }
+// A launch whose outcome can't be told: tern may have made its tab (src/loop/host.ts's unknown).
+const uncertain = (why: string): Error => Object.assign(new Error(why), { unknown: true });
 
 export function makeTernHost({ session: ternSession, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, broke, cleanups }: TernHostDeps): TernHost {
 	let tern: TernView | null = null;
@@ -63,36 +65,58 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 	// A tab in the session whose program is command (argv: Tern runs it with $SHELL -c), its block id. --keep-open
 	// keeps it once omp exits: a session that exits 0 has it closed by finalize, a failed one leaves it to read. The
 	// first launch makes the session (as tern-kata's worker does). A new session that loses a race to another maker
-	// becomes a new tab after all, unless tern made ours before it failed (made(): the blocks it left for this launch),
-	// so omp never runs twice; a tab that tern refuses in a session the view still lists (gone since) makes the session again.
+	// becomes a new tab after all, unless tern made ours before it failed (ours(): the blocks carrying this launch's
+	// token), so omp never runs twice; a tab that tern refuses in a session the view still lists (gone since) makes the
+	// session again. A tern new that timed out is never followed by another: tern may still open it (runs reconcile it
+	// by the token).
 	// After a Tern restart, Tern runs the tab's omp again in the same block, without its env; the loop adopts that omp (see
 	// the omp harness's invocation for why, and how the session gets its env back).
-	async function openTab(cwd: string, command: string[], made: () => Promise<string[]>): Promise<string> {
+	async function openTab(cwd: string, command: string[], ours: () => Promise<{ names: string[]; ids: string[] }>): Promise<string> {
 		const make = async (what: string): Promise<string> => {
 			const r: unknown = JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--keep-open", "--json", "--", ...command]));
 			if (!isObject(r)) throw new Error("tern new printed no block");
 			return String(r.block);
 		};
-		const exists = async () => (await listing()).names.includes(ternSession); // only once tern refused
 		let tab: string | null = null;
-		if (view().hasSession(ternSession)) try { tab = await make("tab"); } catch (e) { if (await exists()) throw e; }
-		if (tab === null) try { tab = await make("session"); } catch (e) { if (!(await exists())) throw e; tab = (await made())[0] ?? await make("tab"); }
+		if (view().hasSession(ternSession)) try { tab = await make("tab"); } catch (e) {
+			if (flagOf(e, "timedOut")) throw e;
+			const l = await ours();
+			if (l.names.includes(ternSession) || l.ids.length) throw e; // refused in a session that's there: the caller cleans up
+		}
+		if (tab === null) try { tab = await make("session"); } catch (e) {
+			if (flagOf(e, "timedOut")) throw e;
+			const l = await ours();
+			if (l.ids.length > 1) throw uncertain(`${messageOf(e)}; tabs ${l.ids.join(", ")} all carry its launch token`);
+			if (!l.names.includes(ternSession) && !l.ids.length) throw e;
+			tab = l.ids[0] ?? await make("tab");
+		}
 		view().add(tab, ternSession);
 		return tab;
 	}
-	// A launch tern refused closes the blocks it may have made first: new ones in this session at the worktree. One it
-	// couldn't ask for is named in the error.
+	// What tern made for a launch is only ever known by its launch token: a tab at the worktree without it (a shell you
+	// opened there, another launch's tab) is never adopted, closed or followed. A launch tern refused closes the tabs
+	// carrying the token; when that can't be proven done (tern couldn't be asked, a tab wouldn't close, or the token
+	// can't be seen) it throws unknown, as a timeout throws timedOut: the runs reconcile it by the token, never by
+	// launching again or releasing the claim.
 	async function launch({ cwd, invocation, id }: Parameters<ExecutionHost["launch"]>[0]): Promise<string> {
-		let before: Set<string> | null = null; // the block ids just before tern new tab, while its answer is still owed
-		const made = async () => { const dirs = [cwd, realpathSync(cwd)]; return (await sessionBlocks()).filter((b) => !before?.has(b.id) && dirs.includes(b.cwd)).map((b) => b.id); };
+		const token = invocation.vars[LAUNCH_VAR];
+		const ours = async (): Promise<{ names: string[]; ids: string[] }> => {
+			// shortcut: on Windows no block shows its token (tokenIn), so nothing tern made can be told apart; identify by the run's env file if Windows matters
+			if (!token || platform === "win32") throw uncertain(`tern's tabs don't show the launch token of ${id} here, so whether tern made one can't be told`);
+			let l: { names: string[]; blocks: SessionBlock[] };
+			try { l = await listing(); } catch (e) { throw uncertain(`tern couldn't be asked whether it made a tab for ${id} (${messageOf(e)})`); }
+			return { names: l.names, ids: l.blocks.filter((b) => b.token === token).map((b) => b.id) };
+		};
 		try {
-			before = new Set(view().known() ? view().ids() : (await sessionBlocks()).map((b) => b.id));
-			return await openTab(cwd, tabProgram(platform, invocation.vars, invocation.envFile, invocation.argv, tool), made);
+			return await openTab(cwd, tabProgram(platform, invocation.vars, invocation.envFile, invocation.argv, tool), ours);
 		} catch (e) {
-			if (flagOf(e, "timedOut") || !before) throw e; // a deadline: tern may still open it, with omp in it
-			let why = messageOf(e);
-			try { for (const b of await made()) await abandon(b, id); } catch (e2) {
-				why += `. tern may have left a tab open for it in session ${ternSession} at ${cwd} and couldn't be asked (${messageOf(e2)}): close it if it's there`;
+			if (flagOf(e, "timedOut") || flagOf(e, "unknown")) throw e; // tern may have opened it, with omp in it
+			const why = messageOf(e);
+			let left: string[];
+			try { left = (await ours()).ids; } catch (e2) { throw uncertain(`${why}; ${messageOf(e2)}`); }
+			for (const b of left) {
+				const r = await run(["tern", "close", b]).catch((e2: unknown) => ({ code: 1, out: "", err: messageOf(e2) }));
+				if (r.code) throw uncertain(`${why}; tab ${b} in session ${ternSession} carries its launch token and wouldn't close: ${r.err.trim() || r.out.trim() || `status ${r.code}`}`);
 			}
 			throw Object.assign(new Error(why), { notReady: view().windows() === 0 });
 		}

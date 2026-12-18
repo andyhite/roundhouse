@@ -32,8 +32,9 @@ export interface ExecutionHost {
 	// Whether records saved before attempts were (every one a Tern tab running omp) are this host's to adopt.
 	adoptsLegacy: boolean;
 	// Starts invocation in cwd for issue id (its vars carry the launch token: LAUNCH_VAR). Throws on failure, having closed
-	// what it may have made; a thrown timedOut means the process may exist after all (carrying finds it), a thrown
-	// notReady that the host can't launch until ready() says so.
+	// what it made (proven by the token: a handle without it is never the launch's); a thrown timedOut (a deadline) or
+	// unknown (the host can't tell whether it made one) means the process may exist after all (carrying finds it), a
+	// thrown notReady that the host can't launch until ready() says so.
 	launch(o: { cwd: string; invocation: Invocation; id: string }): Promise<string>;
 	// The handles of the launch tagged token, now followed like a launched one. Throws when the host can't be asked.
 	carrying(token: string): Promise<string[]>;

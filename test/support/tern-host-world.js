@@ -3,6 +3,11 @@
 // whether it was closed. `tern inspect --json`, `new`, `close` and `rename` are answered in-process; each `tern wait` and
 // `tern events` is a child with Bun.spawn's shape. lose() is Tern gone (every command fails, the events children end),
 // restore() Tern back; reuse(block) gives the block another launch's command, as a restarted Tern reusing an id would.
+// Beyond the lifecycle suite's: ternHostWorld(session, { session: false }) starts with the session not made yet;
+// shell(cwd) opens a tab with no launch token (a shell you opened) in the session; refuseNext({ made, shellAt, exists })
+// has the next `tern new` fail after making made blocks with its command (0, 1 or more), opening a shell at shellAt
+// first and making the session first (exists: another maker won the race); failInspect(n) fails the next n inspects;
+// failClose(id) refuses closing that block; commands() is every tern argv run or spawned, in order.
 import { makeTernHost } from "../../src/integrations/tern-host.ts";
 
 const answer = (code, out = "", err = "", timedOut = false) => ({ code, out, err, signal: null, timedOut });
@@ -12,29 +17,39 @@ const lines = () => {
 	return { stdout, write: (t) => { try { ctl.enqueue(new TextEncoder().encode(t)); } catch {} }, end: () => { try { ctl.close(); } catch {} } };
 };
 
-export function ternHostWorld(session = "loop") {
-	const blocks = new Map(), events = new Set(), waits = new Set();
-	let next = 101, lost = false, timeout = null;
+export function ternHostWorld(session = "loop", { session: made = true } = {}) {
+	const blocks = new Map(), events = new Set(), waits = new Set(), log = [], refusedClose = new Set();
+	let next = 101, lost = false, timeout = null, refusal = null, inspectFails = 0, sessionMade = made;
 	const emit = (e) => { for (const c of events) c.write(`${JSON.stringify(e)}\n`); };
 	const recheck = () => { for (const w of [...waits]) w(); };
+	const add = (cwd, s, args) => { const id = String(next++); blocks.set(id, { cwd, session: s, args, exited: null, closed: false }); emit({ event: "pane_spawned", pane: Number(id) }); return id; };
 	const listing = () => {
-		const sessions = [...new Set([session, ...[...blocks.values()].map((b) => b.session)])];
+		const sessions = [...new Set([...(sessionMade ? [session] : []), ...[...blocks.values()].filter((b) => b.session !== session).map((b) => b.session)])];
 		const shown = (s) => [...blocks].filter(([, b]) => !b.closed && b.session === s).map(([id, b]) => ({ id: Number(id), cwd: b.cwd, exited: b.exited, program: "/bin/zsh", args: b.args }));
 		return JSON.stringify({ sessions: sessions.map((name) => ({ name, tabs: [{ blocks: shown(name) }] })), detached: [], clients: [{ kind: "window", conn: 2 }] });
 	};
 	async function tern(argv) {
+		log.push(argv);
 		if (lost) return answer(1, "", "tern: no daemon is running");
-		if (argv[0] === "inspect") return answer(0, listing());
+		if (argv[0] === "inspect") return inspectFails > 0 && inspectFails-- ? answer(1, "", "tern inspect: the daemon is busy") : answer(0, listing());
 		if (argv[0] === "new") {
-			const dash = argv.indexOf("--"), id = String(next++);
-			blocks.set(id, { cwd: argv[argv.indexOf("--cwd") + 1], session: argv[2], args: ["-c", argv.slice(dash + 1).join(" ")], exited: null, closed: false });
-			if (timeout) { const t = timeout; timeout = null; if (!t.created) blocks.delete(id); else emit({ event: "pane_spawned", pane: Number(id) }); return answer(124, "", "tern new: timed out", true); }
-			emit({ event: "pane_spawned", pane: Number(id) });
-			return answer(0, JSON.stringify({ block: Number(id) }));
+			const dash = argv.indexOf("--"), cwd = argv[argv.indexOf("--cwd") + 1], args = ["-c", argv.slice(dash + 1).join(" ")];
+			if (refusal) {
+				const r = refusal; refusal = null;
+				if (r.shellAt) add(r.shellAt, session, ["-l"]);
+				if (r.exists) sessionMade = true;
+				for (let i = 0; i < r.made; i++) add(cwd, argv[2], args);
+				return answer(1, "", argv[1] === "session" && sessionMade ? `tern new: session ${session} already exists` : "tern new: refused");
+			}
+			if (timeout) { const t = timeout; timeout = null; if (argv[1] === "session") sessionMade = true; if (t.created) add(cwd, argv[2], args); return answer(124, "", "tern new: timed out", true); }
+			if (argv[1] === "session") { if (sessionMade) return answer(1, "", `tern new: session ${session} already exists`); sessionMade = true; }
+			else if (!sessionMade) return answer(1, "", `tern new: no session ${session}`);
+			return answer(0, JSON.stringify({ block: Number(add(cwd, argv[2], args)) }));
 		}
 		if (argv[0] === "close") {
 			const b = blocks.get(argv[1]);
 			if (!b || b.closed) return answer(1, "", "no such block");
+			if (refusedClose.has(argv[1])) return answer(1, "", "tern close: the block is busy");
 			b.closed = true;
 			emit({ event: "pane_closed", pane: Number(argv[1]) });
 			recheck();
@@ -64,9 +79,14 @@ export function ternHostWorld(session = "loop") {
 		return { stdout: out.stdout, stderr: err.stdout, exited, kill: child.end };
 	}
 	return {
-		launches: () => [...blocks.values()].length,
+		launches: () => [...blocks.values()].filter((b) => b.args[0] === "-c").length,
 		closed: () => [...blocks].filter(([, b]) => b.closed).map(([id]) => id),
 		timeoutNext: (created) => { timeout = { created }; },
+		refuseNext: ({ made = 0, shellAt = null, exists = false } = {}) => { refusal = { made, shellAt, exists }; },
+		shell: (cwd) => add(cwd, session, ["-l"]),
+		failInspect: (n) => { inspectFails = n; },
+		failClose: (id) => { refusedClose.add(String(id)); },
+		commands: () => log,
 		lose: () => { lost = true; for (const c of [...events]) c.end(); recheck(); },
 		restore: () => { lost = false; },
 		exit: (id, status) => { blocks.get(String(id)).exited = status; emit({ event: "pane_exited", pane: Number(id), status }); recheck(); },
@@ -75,7 +95,7 @@ export function ternHostWorld(session = "loop") {
 			const cleanups = [];
 			const run = async (cmd) => { if (cmd[0] !== "tern") throw new Error(`unexpected ${cmd.join(" ")}`); return tern(cmd.slice(1)); };
 			const must = async (cmd) => { const r = await run(cmd); if (r.code) throw Object.assign(new Error(r.err), { status: r.code, timedOut: r.timedOut }); return r.out; };
-			const spawn = (cmd) => (cmd[1] === "wait" ? wait(cmd[2]) : eventsChild());
+			const spawn = (cmd) => { log.push(cmd.slice(1)); return cmd[1] === "wait" ? wait(cmd[2]) : eventsChild(); };
 			const host = makeTernHost({ session, platform: "darwin", tool: dir, root: dir, env: {}, run, must, spawn, time, ms: (n) => n, after, gone, alert, broke: () => {}, cleanups });
 			return { host, start: () => host.start(), stop: () => { for (const c of cleanups) c(); } };
 		},

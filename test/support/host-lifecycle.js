@@ -113,8 +113,9 @@ function kataWorld() {
 	};
 }
 
-// A world the loops of one case share: its folder, kata, git, landings and clock, and the host world.
-function world(hostWorld) {
+// A world the loops of one case share: its folder, kata, git, landings and clock, and the host world. A host's own
+// cases (test/src/integrations/tern-host.test.js) run on it too.
+export function lifecycleWorld(hostWorld) {
 	const dir = scratchDir("roundhouse-lifecycle-"), time = fakeTime(), kata = kataWorld(), git = [], landings = [];
 	let failRelease = 0, failSave = null;
 	const run = async (cmd) => {
@@ -175,7 +176,7 @@ function world(hostWorld) {
 }
 
 // The loop's claim and launch of g1, as a fill makes them.
-async function claimAndLaunch(loop) {
+export async function claimAndLaunch(loop) {
 	const rec = await loop.runs.reserve("generator", "g1", { model: null });
 	expect(rec).not.toBeNull();
 	return { rec, launched: await loop.runs.launch(rec) };
@@ -193,7 +194,7 @@ const rewrite = (w, rec) => writeFileSync(join(w.dir, "runs", `${rec.runId}.json
 export function lifecycleSuite(name, makeHostWorld) {
 	describe(`${name}: the session lifecycle`, () => {
 		test("a launch that times out with nothing made is blocked once: never launched again, claimed again, released or cleaned up, across a restart too", async () => {
-			const w = world(makeHostWorld()), loop = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), loop = w.loop();
 			await loop.start();
 			w.hostWorld.timeoutNext(false);
 			const { rec, launched } = await claimAndLaunch(loop);
@@ -211,7 +212,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("a launch that times out after the host made it adopts that process by its launch token: one launch, and its exit finalizes once", async () => {
-			const w = world(makeHostWorld()), loop = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), loop = w.loop();
 			await loop.start();
 			w.hostWorld.timeoutNext(true);
 			const { rec, launched } = await claimAndLaunch(loop);
@@ -226,7 +227,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("a session whose loop stopped (detached) is reattached by the next loop without launching it again, and finalized once when it exits", async () => {
-			const w = world(makeHostWorld()), first = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			first.stop();
@@ -241,7 +242,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("while the host can't be asked (lost) nothing is finalized, released, cleaned up or launched; once it answers, the session's exit finalizes once", async () => {
-			const w = world(makeHostWorld()), first = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			first.stop();
@@ -259,7 +260,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("a launching record the host can't be asked about is blocked, not adopted, released or cleaned up", async () => {
-			const w = world(makeHostWorld()), first = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			first.stop();
@@ -275,7 +276,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("a saved handle that now runs another launch (reused) is blocked: never watched, closed, released or published", async () => {
-			const w = world(makeHostWorld()), first = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			first.stop();
@@ -290,7 +291,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("two saved records naming one handle are both blocked: neither is adopted", async () => {
-			const w = world(makeHostWorld()), first = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			first.stop();
@@ -303,7 +304,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 
 		test("a loop that stopped between the launch and saving its handle (unknown launch): the process carrying its launch token is adopted, once; with none, it is blocked", async () => {
 			for (const made of [true, false]) {
-				const w = world(makeHostWorld()), first = w.loop();
+				const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 				await first.start();
 				const { rec } = await claimAndLaunch(first);
 				first.stop();
@@ -329,7 +330,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("an exit the host reports twice (duplicate exit) finalizes once: one log line, release, close and landing", async () => {
-			const w = world(makeHostWorld()), loop = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), loop = w.loop();
 			await loop.start();
 			const { rec } = await claimAndLaunch(loop);
 			await loop.runs.recover([rec]); // a second watcher of the same session: the host's word of its exit reaches both
@@ -343,7 +344,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("an exit whose first save fails (a full disk) is saved again without another word from the host: finalized once, released, cleaned up and its slot freed, nothing launched again", async () => {
-			const w = world(makeHostWorld()), loop = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), loop = w.loop();
 			await loop.start();
 			const { rec } = await claimAndLaunch(loop);
 			w.kata.handOff(true);
@@ -360,7 +361,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("a failed finalization whose retry's save fails still retries: finalized once, released, its slot freed, nothing launched again", async () => {
-			const w = world(makeHostWorld()), loop = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), loop = w.loop();
 			await loop.start();
 			const { rec } = await claimAndLaunch(loop);
 			w.kata.handOff(true);
@@ -377,7 +378,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("a finalization interrupted part-way (its loop stopped) resumes where it stopped: nothing it did is done again", async () => {
-			const w = world(makeHostWorld()), first = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			w.kata.handOff(true);
@@ -394,7 +395,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 		});
 
 		test("a record from another host, or from before attempts on a host that didn't run them, is refused: blocked, nothing of it released or cleaned up", async () => {
-			const w = world(makeHostWorld()), first = w.loop();
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			first.stop();

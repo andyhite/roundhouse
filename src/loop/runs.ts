@@ -261,17 +261,19 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 		try {
 			tab = await host.launch({ cwd: rec.wt, invocation, id });
 		} catch (e) {
-			// A deadline means the host may still start it: adopted only once the host shows the launch's token, else only
-			// the human can say. Never launched again.
-			if (flagOf(e, "timedOut")) {
+			// A deadline, or an outcome the host can't tell, means the host may have started it: adopted only once the host
+			// shows the launch's token, else only the human can say. Never launched again, and its claim never released.
+			const timedOut = flagOf(e, "timedOut");
+			if (timedOut || flagOf(e, "unknown")) {
 				const found = await byToken(rec);
+				const how = timedOut ? `${host.kind} timed out launching it` : `${host.kind} can't tell whether it launched it`;
 				if (typeof found !== "string") {
-					block(rec, `${host.kind} timed out launching it and may still open its ${host.noun} in ${host.place}, with ${harness.kind} running in it (${found.why}): ${messageOf(e)}`);
+					block(rec, `${how} and may still open its ${host.noun} in ${host.place}, with ${harness.kind} running in it (${found.why}): ${messageOf(e)}`);
 					infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
 					return "keep";
 				}
 				tab = found;
-				rec.notes.push(`its launch timed out, but ${host.noun} ${tab} carries its launch token: adopted`);
+				rec.notes.push(`${timedOut ? "its launch timed out" : "its launch's outcome was unknown"}, but ${host.noun} ${tab} carries its launch token: adopted`);
 			} else if (flagOf(e, "notReady")) { waitForWindow(messageOf(e)); return clean(messageOf(e)); } // not an infrastructure failure
 			else {
 				infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
