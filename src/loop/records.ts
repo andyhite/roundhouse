@@ -6,6 +6,7 @@ import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
 import { isEnoent } from "./types.ts";
 import type { Handoff, Snapshot } from "../issues/handoff.ts";
 import type { Role } from "./types.ts";
+import type { Attempt } from "./host.ts";
 
 export type RunState = "claiming" | "claimed" | "launching" | "running" | "finalizing" | "recovery" | "blocked" | "done";
 
@@ -60,8 +61,10 @@ export interface LogRecord {
 	interrupted?: boolean;
 }
 
-// One file per session run, <runId>.json under the state dir's runs/. Its fields are set as the run advances, so all
-// after state are optional.
+// One file per session run, <runId>.json under the state dir's runs/: one attempt (src/loop/host.ts). Its fields are set as
+// the run advances, so all after state are optional. tab is the attempt's host handle and ompSession its harness session,
+// each named for today's adapter (status and the tower read them); attempt is saved before the launch spawns anything
+// and is missing only from records an older loop saved.
 export interface RunRecord {
 	runId: string;
 	id: string;
@@ -76,6 +79,7 @@ export interface RunRecord {
 	done: Record<string, boolean>;
 	notes: string[];
 	launch: { started?: boolean };
+	attempt?: Attempt;
 	scope?: string | null;
 	model?: string | null;
 	preset?: string | null;

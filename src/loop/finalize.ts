@@ -1,6 +1,5 @@
 // Finalizing a session once it ends: what it left, the status moves, counters and records that follow.
 import { rmSync } from "node:fs";
-import { ompUsage } from "../integrations/omp-usage.ts";
 import { buildHandoff, sigOf, snapshot, validBranch } from "../issues/handoff.ts";
 import { moveStatus } from "../issues/status.ts";
 import { runEnvFile, tabName } from "./sessions.ts";
@@ -8,26 +7,28 @@ import { appendOnce } from "../runtime/files.ts";
 import { retry } from "../runtime/retry.ts";
 import { readReported } from "../status/reported.ts";
 import { flagOf, messageOf } from "./types.ts";
-import type { LogRecord, Records, RunRecord } from "./records.ts";
+import type { ExecutionHost } from "./host.ts";
+import type { LogRecord, OmpUsage, Records, RunRecord } from "./records.ts";
 import type { Counters } from "./counters.ts";
 import type { KataDo, Must, Role, Run, ShowIssue } from "./types.ts";
 
-// What finalize needs of the loop (runs.ts builds it): the commands, the claim's release, the run's lock and tab, and what
-// records the outcome. Every optional member is a step the caller may leave out.
+// What finalize needs of the loop (runs.ts builds it): the commands, the claim's release, the run's lock, the host its
+// handle is closed or labelled on, and what records the outcome: usage, what the session spent (the harness's word).
+// Every optional member is a step the caller may leave out.
 export interface FinalizeCtx {
 	run: Run; must: Must; show: ShowIssue; kataDo: KataDo;
 	escalate: (id: string, text: string) => Promise<unknown>;
 	clearWorking: (id: string, role: Role, token: string | null) => Promise<void>;
 	release: (id: string, role: Role, token: string | null) => Promise<void>;
 	lock: null | { command: string; holder: () => Promise<string>; recover: (session: string) => Promise<unknown> };
-	tern: { close: (tab: string) => Promise<unknown>; rename: (tab: string, name: string) => Promise<unknown> };
+	host: Pick<ExecutionHost, "close" | "label">;
 	records: Pick<Records, "save" | "remove">; counters: Counters; logFile: string;
 	onFinished?: (record: LogRecord, rec: RunRecord) => void;
 	landed?: (id: string, sha: string) => unknown;
 	keepEvidence?: (id: string, wt: string, handoff: unknown) => Promise<string | null>;
 	retry: { tries: number; delay: number; sleep: (ms: number) => Promise<unknown> };
 	now?: () => number;
-	sessions?: string;
+	usage?: (rec: RunRecord) => OmpUsage | null;
 }
 
 // Every step is recorded in rec.done as it completes, so a crash or a transient failure resumes
@@ -165,10 +166,10 @@ export async function finalize(ctx: FinalizeCtx, rec: RunRecord): Promise<RunRec
 	const tab = rec.tab ?? "";
 	await once("cleanup", async () => {
 		if (code !== 0) {
-			if (code !== undefined && code > 0) await ctx.tern.rename(tab, tabName(rec.title, rec.role, rec.id, true)).catch((e: unknown) => rec.notes.push(`couldn't rename its tab: ${messageOf(e)}`));
+			if (code !== undefined && code > 0) { const why = await ctx.host.label(tab, tabName(rec.title, rec.role, rec.id, true)).catch(messageOf); if (why) rec.notes.push(`couldn't rename its tab: ${why}`); }
 			return void rec.notes.push(`its tab and ${rec.wt} stay for you to read`);
 		}
-		await ctx.tern.close(tab).catch((e: unknown) => rec.notes.push(`couldn't close its tab: ${messageOf(e)}`));
+		await ctx.host.close(tab).catch((e: unknown) => rec.notes.push(`couldn't close its tab: ${messageOf(e)}`));
 		if (rec.preserve) return void rec.notes.push(`kept ${rec.wt}: ${rec.preserve}`);
 		if (rec.stashed) return void rec.notes.push(`kept ${rec.wt} and its branch: the stash "${rec.stashed.label}" needs your decision`);
 		if (after.status !== "closed" || !rec.reachable) return; // open: the next session reuses it
@@ -196,7 +197,7 @@ export async function finalize(ctx: FinalizeCtx, rec: RunRecord): Promise<RunRec
 	await once("log", () => {
 		// fallback: the model omp switched to on a provider failure, so what ran isn't only `model`
 		const fallback = rec.fallback ?? (rec.stateFile ? readReported(rec.stateFile)?.fallback?.to : undefined);
-		const record: LogRecord = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.preset !== undefined && { preset: rec.preset }), modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), ...(rec.cause && { cause: rec.cause }), ...(rec.scope && { scope: rec.scope }), exit: code, status: after.status, work: after.work ?? null, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: ompUsage(rec, ctx.sessions) };
+		const record: LogRecord = { runId: rec.runId, start: new Date(rec.start).toISOString(), end: new Date(ctx.now?.() ?? Date.now()).toISOString(), role: rec.role, id: rec.id, title: rec.title, model: rec.model, ...(rec.preset !== undefined && { preset: rec.preset }), modelRole: rec.modelRole, resolved: rec.resolved, ...(rec.tier ? { tier: rec.tier, tierP: rec.tierP } : {}), ...(fallback && { fallback }), ...(rec.cause && { cause: rec.cause }), ...(rec.scope && { scope: rec.scope }), exit: code, status: after.status, work: after.work ?? null, labels: after.labels, landed: Boolean(rec.landed), handoff: rec.handoff, notes: rec.notes, wt: rec.wt, omp: ctx.usage?.(rec) ?? null };
 		appendOnce(ctx.logFile, record);
 		rec.final = record;
 		ctx.onFinished?.(record, rec);

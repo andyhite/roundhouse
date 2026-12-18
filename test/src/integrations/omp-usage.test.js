@@ -84,12 +84,12 @@ describe("omp usage", () => {
 		expect(runUsage(rec)).toEqual({ session: "abc", cost: 2.76 });
 		const f = join(tmp(), "log.jsonl");
 		writeFileSync(f, "");
-		expect(budgetSummary(f, null, { run: 0, records: [{ runId: "r", id: "x", ...rec }], ids: ["x"] }).issues.x.active).toEqual({ usd: 2.76, unknown: 0, sessions: 1 });
+		expect(budgetSummary(f, null, { run: 0, records: [{ runId: "r", id: "x", omp: runUsage(rec) }], ids: ["x"] }).issues.x.active).toEqual({ usd: 2.76, unknown: 0, sessions: 1 });
 		writeFileSync(file, JSON.stringify({ type: "message", message: { role: "assistant", usage: { cost: { total: 0.5 } } } }));
 		writeFileSync(rec.ompFile, JSON.stringify({ id: "abc", file }));
 		for (const state of ["{torn", JSON.stringify({ state: "working", cost: "1" })]) { // torn, or no usable cost: the transcript
 			writeFileSync(rec.stateFile, state);
-			expect(budgetSummary(f, null, { records: [{ runId: "r", id: "x", ...rec }], ids: ["x"], sessions: d }).issues.x.active.usd).toBe(0.5);
+			expect(budgetSummary(f, null, { records: [{ runId: "r", id: "x", omp: runUsage(rec, d) }], ids: ["x"] }).issues.x.active.usd).toBe(0.5);
 		}
 		expect(runUsage({})).toBeNull();
 	});

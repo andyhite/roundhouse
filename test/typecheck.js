@@ -5,11 +5,12 @@
 // every Bun workspace package.json names (apps/*: test/support/workspaces.js), TypeScript only: a .js (or .mjs, .cjs,
 // .jsx) file there fails it, since tsconfig.json's allowJs is off and tsc would pass over it unchecked. Nor may a shipped
 // module opt out of the check: a @ts-ignore, @ts-expect-error or @ts-nocheck comment, or an explicit `any` type, fails
-// it too. Nor may an import cross a workspace boundary (the core importing a workspace, or one workspace another).
+// it too. Nor may an import cross a workspace boundary (the core importing a workspace, or one workspace another), nor
+// may a session's lifecycle core reach a concrete host or harness (test/support/workspaces.js's coreImports).
 // A failure prints "(fail) <what>" after an "error: <why>" line, as bun test does, so check.js names it in its closing lines.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { forbiddenImports, shippedDirs } from "./support/workspaces.js";
+import { coreImports, forbiddenImports, shippedDirs } from "./support/workspaces.js";
 
 const root = join(import.meta.dir, "..");
 const run = async (cmd) => {
@@ -29,6 +30,8 @@ const unchecked = shipped.flatMap((dir) => [...new Bun.Glob("**/*.{js,mjs,cjs,js
 if (unchecked.length) fail("shipped code is TypeScript", `JavaScript tsc doesn't check: ${unchecked.sort().join(", ")}`);
 const crossing = forbiddenImports(root);
 if (crossing.length) fail("workspace boundaries", `an import across a workspace boundary: ${crossing.join(", ")}`);
+const concrete = coreImports(root);
+if (concrete.length) fail("core imports no host or harness", `the lifecycle core reaches src/integrations/: ${concrete.join(", ")}`);
 // A comment starts at a // at the line's start or after a space; strings are prose; what's left is code, where any in a
 // type position counts.
 const ANY = /@ts-(ignore|expect-error|nocheck)|[:<,|&(]\s*any\b|\bas\s+any\b|\bany\s*\[\]/;

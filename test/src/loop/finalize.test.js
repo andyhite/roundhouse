@@ -23,7 +23,7 @@ function harness({ shown, run, kataFail, release, lock = null } = {}) {
 		clearWorking: async () => void calls.push("clearWorking"),
 		release: async () => { calls.push("release"); await release?.(); },
 		lock,
-		tern: { close: async () => void calls.push("tern close"), rename: async () => {} },
+		host: { close: async () => void calls.push("tern close"), label: async () => null },
 		records: makeRecords(join(dir, "runs")), counters: makeCounters(join(dir, "c.json")), logFile: join(dir, "log.jsonl"),
 		retry: { tries: 3, delay: 0, sleep: async () => {} },
 	};

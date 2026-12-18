@@ -475,7 +475,7 @@ describe("updates", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		expect(await update()).toBeNull();
-		for (const m of ["loop/intake", "loop/landings", "loop/main-check", "publish/pulls", "loop/waiting", "loop/worktrees", "loop/tabs", "loop/runs", "loop/admission", "issues/status"]) {
+		for (const m of ["loop/intake", "loop/landings", "loop/main-check", "publish/pulls", "loop/waiting", "loop/worktrees", "integrations/tern-host", "loop/runs", "loop/admission", "issues/status"]) {
 			const f = join(fx.tool, `src/${m}.ts`), was = readFileSync(f, "utf8");
 			writeFileSync(f, `${was}\n// changed\n`);
 			expect([m, await update()]).toEqual([m, "Restart runs it"]);

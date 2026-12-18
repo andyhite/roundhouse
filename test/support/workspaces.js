@@ -38,3 +38,25 @@ export function forbiddenImports(root) {
 	}
 	return bad.sort();
 }
+
+// The core of a session's lifecycle (src/loop/host.ts): the runs and finalize that decide through the host and harness
+// contracts, and those contracts and records. None of them, nor anything they import however deep (as Bun loads it: a
+// type-only import loads nothing), may reach a concrete host or harness: a module under src/integrations/ (Tern, omp and
+// the other outside tools). Each as "<file> imports <specifier>", for the import that crosses, sorted.
+export const CORE = ["src/loop/runs.ts", "src/loop/finalize.ts", "src/loop/host.ts", "src/loop/records.ts"];
+export function coreImports(root, core = CORE) {
+	const transpiler = new Bun.Transpiler({ loader: "ts" });
+	const seen = new Set(), bad = [];
+	const walk = (file) => {
+		if (seen.has(file)) return;
+		seen.add(file);
+		for (const { path } of transpiler.scanImports(readFileSync(join(root, file), "utf8"))) {
+			if (!path.startsWith(".")) continue;
+			const target = slash(relative(root, resolve(root, dirname(file), path)));
+			if (target.startsWith("src/integrations/")) bad.push(`${file} imports ${path}`);
+			else walk(target);
+		}
+	};
+	for (const f of core) walk(f);
+	return bad.sort();
+}

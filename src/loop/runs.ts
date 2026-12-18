@@ -1,54 +1,48 @@
-// The loop's runs (src/loop/loop.ts): claiming an issue for a session, launching it in a tab, finalizing it once it
-// ends, and recovering the runs an earlier loop left. makeRuns(deps) is called once by the loop, which passes the state
-// and effects they use: config, env, platform, tool, root, statusDir and wtDir; ternSession and view() (the loop's makeTernView) and
-// the tabs (makeTabs: openTab, sessionBlocks, closeTab, exitCode); records, counters, landings, logFile and runStart;
-// running, pending and finished (the loop's maps of the records holding a slot or held for you, and the finished runs);
-// subagentTier; time, ms and after; the commands (run, must, kataDo, as, escalate, showIssue, next) and the parts it
+// The loop's runs (src/loop/loop.ts): claiming an issue for a session, launching it on the execution host, finalizing it
+// once it ends, and recovering the runs an earlier loop left. makeRuns(deps) is called once by the loop, which passes the
+// state and effects they use: config, env, root, statusDir and wtDir; host and harness (src/loop/host.ts: where sessions
+// run and what they run) and release (what this loop runs, saved on each attempt); records, counters, landings, logFile
+// and runStart; running, pending and finished (the loop's maps of the records holding a slot or held for you, and the
+// finished runs); time, ms and after; the commands (run, must, kataDo, as, escalate, showIssue, next) and the parts it
 // calls (worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick);
 // the feed (say, alert, clock, roleTag and the colours); draining(), checkPause() and drain(why); onReserve() (a claim
 // is being made: the loop is no longer idle) and launched(id) (a session started on id: it waits on no clash).
 // Finalizations in flight and their pending retries are its own. It returns reserve, unreserve, launch, block,
-// finalizeRun, recover(saved), finalizing() (how many are in flight), windowWait() (whether launches wait for a Tern
-// window) and checkWindow (ticks once one is open).
+// finalizeRun, recover(saved), finalizing() (how many are in flight), windowWait() (whether launches wait for the host
+// to be ready) and checkWindow (ticks once it is). Nothing here names a concrete host or harness.
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { presetRoles, readOmpModels, resolveModel, selectorRole } from "../config/models.ts";
-import { ompSessionsDir } from "../integrations/omp.ts";
 import { snapshot } from "../issues/handoff.ts";
 import { causeOf, issueStatus, moveStatus, releasedStatus } from "../issues/status.ts";
 import { kataProject } from "../projects/setup.ts";
 import { freezePlan } from "../publish/plan.ts";
-import { atomicWrite } from "../runtime/files.ts";
 import { scopeOf, takeScope } from "./scopes.ts";
 import { retry } from "../runtime/retry.ts";
 import { mins } from "../runtime/time.ts";
-import { MANAGED_EXTENSION } from "../runtime/tool-root.ts";
 import { claimState } from "./admission.ts";
 import { loggedSpend, usd } from "./budget.ts";
 import { finalize } from "./finalize.ts";
+import { adoption, attemptOf } from "./host.ts";
+import type { ExecutionHost, Harness, Release } from "./host.ts";
 import { clearSteps as clearPlan, stepLines } from "./records.ts";
 import type { LogRecord, Records, RunRecord } from "./records.ts";
-import { runEnvFile, sessionPath, tabName, tabProgram } from "./sessions.ts";
-import { isObject } from "../config/load.ts";
-import type { Config, Tier } from "../config/load.ts";
+import { tabName } from "./sessions.ts";
+import type { Config } from "../config/load.ts";
 import type { CommandOptions } from "../runtime/command.ts";
 import type { LaunchPlan } from "./admission.ts";
 import type { Counters } from "./counters.ts";
 import type { FinalizeCtx } from "./finalize.ts";
 import type { Landings } from "./landings.ts";
-import type { Tabs, TernViewApi } from "./tabs.ts";
 import { flagOf, messageOf } from "./types.ts";
 import type { KataDo, KataShow, LoopTime, Must, Paint, Role, Run, Say, ShowIssue } from "./types.ts";
 import type { Plan } from "../publish/plan.ts";
-import type { CommandResult } from "../runtime/command.ts";
 
-export interface RunsDeps extends Pick<Tabs, "openTab" | "sessionBlocks" | "closeTab" | "exitCode"> {
-	config: Config; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; tool: string; root: string; statusDir: string; wtDir: string;
-	ternSession: string; view: () => TernViewApi;
+export interface RunsDeps {
+	config: Config; env: NodeJS.ProcessEnv; root: string; statusDir: string; wtDir: string;
+	host: ExecutionHost; harness: Harness; release: Release;
 	records: Records; counters: Counters; landings: Landings; logFile: string; runStart: number;
 	running: Map<string, RunRecord>; pending: Map<string, RunRecord>; finished: LogRecord[];
-	subagentTier: Tier | null | undefined;
 	time: LoopTime; ms: (n: number) => number; after: (fn: () => unknown, ms: number) => unknown;
 	run: Run; must: Must; kataDo: KataDo; as: (role: string) => CommandOptions;
 	escalate: (id: string, text: string, opts?: { cause?: string }) => Promise<unknown>;
@@ -75,14 +69,14 @@ export interface Runs {
 	checkWindow(): void;
 }
 
-export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
+export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, release, records, counters, landings, logFile, runStart, running, pending, finished,
 	time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
 	say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining, checkPause, drain, onReserve, launched }: RunsDeps): Runs {
 	const finalizing = new Set<string>();
 	const retries = new Set<string>(); // runIds with the one pending finalization retry: other callers leave it to that timer
 	const lockCommand = config.lock;
 	const ctx: FinalizeCtx = {
-		run, must, kataDo, escalate, records, counters, logFile, keepEvidence, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, sessions: ompSessionsDir(env),
+		run, must, kataDo, escalate, records, counters, logFile, keepEvidence, retry: { tries: 3, delay: 1000, sleep: time.sleep }, now: time.now, usage: (rec) => harness.usage(rec), host,
 		show: showIssue,
 		// A claim's status and the claim are touched only while work.run still matches this record's token
 		// (claimState): a newer worker, even the same actor, is never disturbed. A failed write is
@@ -117,7 +111,6 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 			holder: () => must([lockCommand, "holder"]),
 			recover: (session) => must([lockCommand, "recover"], { env: { ...env, ROUNDHOUSE_SESSION: session } }),
 		} : null,
-		tern: { close: (tab) => must(["tern", "close", tab]), rename: (tab, name) => must(["tern", "rename", tab, name]) },
 		onFinished: (record) => { finished.push(record); },
 		landed: (id, sha) => landings.add(id, sha), // finalize's landing step; finalizeRun then checks it
 	};
@@ -209,36 +202,33 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 			block(rec, `couldn't release the claim on ${rec.id}: ${messageOf(e)}`);
 		}
 	}
-	// Tern couldn't open a tab while no window was open. Admission stops (fill's draining) until
-	// checkWindow sees a window (the view's window clients), then it ticks.
+	// The host couldn't launch while it wasn't ready (Tern: no window open). Admission stops (fill's draining) until
+	// checkWindow sees it ready, then it ticks.
 	let windowWait = false;
 	function waitForWindow(why: string) {
-		if (!windowWait) say(yellow(`${clock()}  Waiting for a Tern window: Tern couldn't open a tab while none is open (${why}). Nothing launches until one opens.`));
+		if (!windowWait) say(yellow(`${clock()}  Waiting for ${host.waiting.what}: ${host.waiting.why} (${why}). Nothing launches until one opens.`));
 		windowWait = true;
 	}
 	function checkWindow() {
-		if (!windowWait || !((view().windows() ?? 0) > 0)) return;
+		if (!windowWait || !host.ready()) return;
 		windowWait = false;
-		say(green(`${clock()}  A Tern window is open: launching again`));
+		say(green(`${clock()}  ${host.waiting.back}: launching again`));
 		void tick();
+	}
+	// The one handle carrying rec's launch token (the host's word that the launch made it), or why there's none to adopt.
+	async function byToken(rec: RunRecord): Promise<string | { why: string }> {
+		const token = rec.attempt?.launchToken;
+		if (!token) return { why: "it has no launch token" };
+		let found: string[];
+		try { found = await host.carrying(token); } catch (e) { return { why: `${host.kind} couldn't be asked for its launch token (${messageOf(e)})` }; }
+		if (found.length === 1) return found[0];
+		return { why: found.length ? `${host.noun}s ${found.join(", ")} all carry its launch token` : `no ${host.noun} carries its launch token` };
 	}
 	async function launch(rec: RunRecord): Promise<boolean | "keep"> {
 		const { role, id } = rec;
 		rec.state = "launching";
 		records.save(rec);
-		let before: Set<string> | null = null; // the block ids just before tern new tab, while its answer is still owed
-		// The blocks tern may have made for this launch before it failed: new ones in this worktree.
-		const made = async () => {
-			const wt = [rec.wt, realpathSync(rec.wt)];
-			return (await sessionBlocks()).filter((b) => !before?.has(b.id) && wt.includes(b.cwd)).map((b) => b.id);
-		};
-		const clean = async (why: string) => {
-			if (rec.tab) await closeTab(rec.tab, id);
-			else if (before) { // tern may have made the tab and then failed: closing it ends the omp it started
-				try { for (const b of await made()) await closeTab(b, id); } catch (e) {
-					why += `. tern may have left a tab open for it in session ${ternSession} at ${rec.wt} and couldn't be asked (${messageOf(e)}): close it if it's there`;
-				}
-			}
+		const clean = (why: string) => {
 			rec.tab = null;
 			say(red(`${clock()}  ✗ can't start ${role} ${id}: ${why}`));
 			return false;
@@ -255,90 +245,52 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 			return clean(messageOf(e));
 		}
 		if (draining() || checkPause()) return false; // asked for, not a failure: fill gives the claim back
-		// What the session will run: rec.model, the selector it is passed (null: omp's own default role), rec.preset, the omp preset
-		// it starts on (null: omp's default preset), and the concrete model omp's roles under that preset map it to in the worktree,
-		// once now so the record (and log.jsonl) keep what ran if the roles or presets change later.
-		Object.assign(rec, resolveModel(rec.model, selectorRole(rec.model) === null ? null : presetRoles(await readOmpModels(run, rec.wt), rec.preset))); // a concrete selector needs no roles
+		await harness.resolve(rec);
 		if (draining()) return false;
-		// omp's ask.timeout bounds the session's question to you (omp/prompts/roundhouse-next.md, Rule 2); the prompt reads
-		// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
-		// omp/extensions/roundhouse.ts's session.compacting adds (the issue, criteria, handoff rule); remote and snapcompact archives
-		// would drop it. No bash setting: omp 19.4.10 removed bash.reapBackground, and what an interactive omp (as the tab
-		// runs it) does with the bash tool's background jobs at its end is its own (docs/files.md). JSON is YAML, which
-		// --config overlays are. The overlay is the run's own, so its path names the run.
-		const askTimeout = config.ask.timeoutSeconds;
-		rec.configFile = join(records.dir, `${rec.runId}.config.yml`);
-		// mcpServers: omp's mcp.allowedServers here and --only-mcp below, so the session, and every subagent under it (a
-		// subagent sees at most the servers its spawner does, whatever task.agentMcp says), loads only those; both are in
-		// the omp arguments a Tern restart runs again, and an omp without --only-mcp refuses to start rather than load
-		// every server. It limits MCP discovery only: the session's shell reaches what the user's does.
-		atomicWrite(rec.configFile, JSON.stringify({ ask: { timeout: askTimeout }, compaction: { methodOrder: ["soft"] }, power: { sleepPrevention: config.keepAwake }, ...(config.mcpServers && { mcp: { allowedServers: config.mcpServers } }) }));
-		rec.ompFile = join(records.dir, `${rec.runId}.omp.json`);
-		rec.stateFile = join(records.dir, `${rec.runId}.state.json`); // omp/extensions/roundhouse.ts reports the session's state there
-		rec.inboxFile = join(records.dir, `${rec.runId}.inbox.jsonl`); // and delivers what the loop tells it from here (tell)
-		atomicWrite(rec.inboxFile, "");
-		// The tab's program (tabProgram): omp with the session's env, set through env, or on Windows through the tool's
-		// launcher, which reads it from the run's env file. PATH is the tool's bin, so the session's
-		// `roundhouse next`/`merge` are this loop's, installed or not, then the loop's own PATH, which already finds omp,
-		// kata and bun (its model probe ran omp from it).
-		// After a Tern restart (its daemon quit, crashed or the machine rebooted) Tern runs the tab's command again itself,
-		// in the same block, with `--resume`/`--restore <its session>` after it (tern 0.9.55–0.9.60 keep the `env` prefix
-		// and the prompt). The loop adopts that omp rather than keeping Tern from running it: the session
-		// goes on where it stopped, its work and context kept, and exitCode's wait asks the same block again, so the run
-		// still has one omp and starts no other. The plugin's reopen filter (tern/host/reopen.luau) drops the prompt, which
-		// would start the procedure over inside the resumed transcript. Should a Tern drop the env, it comes back from the
-		// overlay's path: it is saved beside it (runEnvFile), and omp/extensions/roundhouse.ts reads it back (restoredEnv).
-		const subModel = subagentTier ? config.route?.tiers[subagentTier] : undefined;
-		const vars: Record<string, string> = {
-			PATH: sessionPath(platform, tool, env.PATH), KATA_AUTHOR: role, ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: rec.session, ROUNDHOUSE_ISSUE: id,
-			ROUNDHOUSE_OMP: rec.ompFile, ROUNDHOUSE_STATE: rec.stateFile, ROUNDHOUSE_INBOX: rec.inboxFile, ROUNDHOUSE_TARGET: rec.target ?? "main", ROUNDHOUSE_ASK_TIMEOUT: String(askTimeout),
-			...(subModel ? { ROUNDHOUSE_SUBAGENT_MODEL: subModel } : {}),
-		};
-		const envFile = runEnvFile(rec.configFile) ?? ""; // a run's overlay always ends in .config.yml
-		atomicWrite(envFile, JSON.stringify(vars));
-		// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>;
-		// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before).
 		const project = kataProject(root), sentBack = role === "generator" && shown.issue.metadata?.["work.status_before"] === "rejected";
 		// the attempt's cause, kept on its record and log line (History): why it was sent back, as the issue carries it
 		if (sentBack) rec.cause = causeOf(shown).returned;
-		// The run's omp session id, fresh for every launch and on the record before omp can run (rec.ompSession): status and
-		// log.jsonl name it before (or without) the sidecar, and only a sidecar with this id counts (ompUsage in src/integrations/omp-usage.ts). A Tern
-		// restart keeps omp's arguments, and omp refuses --session-id beside --restore: the plugin's reopen filter
-		// (tern/host/reopen.luau) drops it when the session Tern restores is this one.
-		rec.ompSession = randomUUID();
-		const command = tabProgram(platform, vars, envFile,
-			["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, MANAGED_EXTENSION), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`], tool);
-		// From here omp may be running: a loop that dies before the tab is saved leaves a launching record that
-		// recovery blocks, never one it frees.
+		// The attempt (src/loop/host.ts), with a fresh launch token, is on the record before anything spawns.
+		rec.attempt = attemptOf(host, harness, randomUUID(), release);
+		const invocation = harness.invocation(rec, { project, sentBack });
+		// From here the session may be running: a loop that dies before the handle is saved leaves a launching record that
+		// recovery adopts only by its launch token, else blocks, never one it frees.
 		rec.launch.started = true;
 		records.save(rec);
+		let tab: string;
 		try {
-			before = new Set(view().known() ? view().ids() : (await sessionBlocks()).map((b) => String(b.id)));
-			rec.tab = String(await openTab(rec.wt, command, made));
-			before = null;
+			tab = await host.launch({ cwd: rec.wt, invocation, id });
 		} catch (e) {
-			// A deadline means tern may still open the tab, with omp in it: only the human can say.
+			// A deadline means the host may still start it: adopted only once the host shows the launch's token, else only
+			// the human can say. Never launched again.
 			if (flagOf(e, "timedOut")) {
-				block(rec, `tern new timed out and may still open ${id}'s tab in session ${ternSession}, with omp running in it: ${messageOf(e)}`);
+				const found = await byToken(rec);
+				if (typeof found !== "string") {
+					block(rec, `${host.kind} timed out launching it and may still open its ${host.noun} in ${host.place}, with ${harness.kind} running in it (${found.why}): ${messageOf(e)}`);
+					infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
+					return "keep";
+				}
+				tab = found;
+				rec.notes.push(`its launch timed out, but ${host.noun} ${tab} carries its launch token: adopted`);
+			} else if (flagOf(e, "notReady")) { waitForWindow(messageOf(e)); return clean(messageOf(e)); } // not an infrastructure failure
+			else {
 				infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
-				return "keep";
+				return clean(messageOf(e));
 			}
-			if (before && view().windows() === 0) { waitForWindow(messageOf(e)); return clean(messageOf(e)); } // not an infrastructure failure
-			infraCheck(counters.infraFail(rec.runId), `couldn't open ${id}`);
-			return clean(messageOf(e));
 		}
-		// omp runs in rec.tab now: a failure from here never releases the claim under it (fill's unreserve); it blocks.
-		let renamed: CommandResult;
+		// The session runs in tab now: a failure from here never releases the claim under it (fill's unreserve); it blocks.
+		rec.tab = tab;
+		let unnamed: string | null;
 		try {
 			records.save(rec);
-			renamed = await run(["tern", "rename", rec.tab, tabName(rec.title, role, rec.id)]); // a tab left unnamed still runs its session
+			unnamed = await host.label(tab, tabName(rec.title, role, rec.id)); // a handle left unnamed still runs its session
 			rec.state = "running";
 			records.save(rec);
 		} catch (e) {
-			block(rec, `its session runs in tab ${rec.tab} in session ${ternSession}, but its run record couldn't be saved: ${messageOf(e)}`);
+			block(rec, `its session runs in ${host.noun} ${tab} in ${host.place}, but its run record couldn't be saved: ${messageOf(e)}`);
 			return "keep";
 		}
-		if (renamed.code) say(yellow(`${clock()}  couldn't name ${id}'s tab (${renamed.err.trim() || renamed.out.trim() || `status ${renamed.code}`}); its session runs unnamed`));
+		if (unnamed) say(yellow(`${clock()}  couldn't name ${id}'s ${host.noun} (${unnamed}); its session runs unnamed`));
 		launched(id);
 		say(`${clock()}  ${green("▶")} ${roleTag(role)} ${bold(id)}  ${rec.title}`);
 		watchExit(rec);
@@ -372,6 +324,7 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		alert(`The loop is draining: this run spent ${usd(spent)} of its ${usd(limit)} budget.`);
 	}
 	async function ended(rec: RunRecord, code: number) {
+		if (rec.exit !== undefined) return; // an exit already recorded (a second word of it from the host) is acted on once
 		rec.exit = code;
 		rec.state = "finalizing";
 		records.save(rec);
@@ -427,48 +380,64 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		return [`${clock()}  ${outcome.padEnd(13)} ${roleTag(r.role ?? "")} ${bold(r.id ?? "")}  ${dim(mins(Date.parse(r.end ?? "") - Date.parse(r.start ?? "")))}  ${dim([r.work, ...(r.labels ?? [])].filter(Boolean).join(", "))}`,
 			...(r.notes ?? []).map((n) => `       ${dim("·")} ${n}`)];
 	}
-	// Keeps observing until the exit is recorded: a failed save or tern hiccup schedules another look, never a silent stop.
+	// Keeps observing until the exit is recorded: a failed save or host hiccup schedules another look, never a silent stop.
 	function watchExit(rec: RunRecord) {
 		rec.alerted = null;
-		const observe = () => exitCode(rec).then((code) => ended(rec, code)).catch((e: unknown) => {
+		const observe = () => host.exit(rec).then((code) => ended(rec, code)).catch((e: unknown) => {
 			say(red(`${rec.id}: ${messageOf(e)}`));
 			after(observe, ms(5000));
 		});
 		observe();
 	}
-	// What an earlier loop left (saved: its run records, loaded by the loop before it made the Tern view): each record is
-	// registered, released, blocked or watched again, as its state says.
+	// What an earlier loop left (saved: its run records, loaded by the loop before it started the host): each record is
+	// registered, released, blocked or watched again, as its state says. One that may have launched is adopted only when
+	// this loop's host and harness are the ones it launched on (adoption) and its handle is its own: a handle another saved
+	// record holds too, or that the host shows running another launch, is blocked, never watched, cleaned up or released.
 	async function recover(saved: RunRecord[]): Promise<void> {
+	const holders = new Map<string, number>();
+	for (const r of saved) if (r.tab) holders.set(r.tab, (holders.get(r.tab) ?? 0) + 1);
 	for (const rec of saved) {
 		if (rec.state === "blocked" || rec.state === "recovery") { pending.set(rec.runId, rec); continue; }
 		// The loop died around next --claim, whose kata claim may outlive it and still land: only a human can say it's over.
 		if (rec.state === "claiming") { block(rec, `the loop stopped while claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
-		if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.started)) { // its tab never opened: omp never ran
-			if (rec.tab) await closeTab(rec.tab, rec.id);
-			await unreserve(rec);
-			continue;
-		}
+		if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.started)) { await unreserve(rec); continue; } // nothing was spawned
+		const refused = adoption(rec, host, harness);
+		if (refused) { block(rec, `this loop can't adopt it: ${refused}. Nothing of it was released or cleaned up`); continue; }
+		if (rec.tab && (holders.get(rec.tab) ?? 0) > 1) { block(rec, `its ${host.noun} ${rec.tab} is another saved run's too, so it can't tell whose session runs there`); continue; }
+		const presence = rec.tab ? host.presence(rec.tab, rec.attempt?.launchToken ?? null) : null;
+		if (presence === "other") { block(rec, `its ${host.noun} ${rec.tab} now runs another launch (the launch token it carries isn't this run's)`); continue; }
 		running.set(rec.runId, rec);
 		if (rec.state === "finalizing") { say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${dim("finishing its completion")}`); finalizeRun(rec); continue; }
-		// A tab that's there, running or exited (kept open, its status still to be had), is the run's.
-		if (rec.state === "launching" && !(rec.tab && view().block(rec.tab))) { block(rec, rec.tab ? "launch state unknown and its tab is gone" : await unrecordedTab(rec, saved)); continue; }
-		if (rec.state === "launching") { rec.state = "running"; rec.notes.push("launch was interrupted: adopted its running tab"); records.save(rec); }
+		if (rec.state === "launching") {
+			// A handle that's there, running or exited (kept open, its status still to be had), is the run's; with none saved,
+			// the one carrying its launch token is.
+			let why: string | null = null;
+			if (rec.tab) why = presence === "there" ? null : presence === "gone" ? `launch state unknown and its ${host.noun} is gone` : `launch state unknown: ${host.kind} couldn't be asked about its ${host.noun} ${rec.tab}`;
+			else {
+				const found = await byToken(rec);
+				if (typeof found === "string") rec.tab = found; else why = await unrecordedTab(rec, saved);
+			}
+			if (why) { block(rec, why); continue; }
+			rec.state = "running"; rec.notes.push(`launch was interrupted: adopted its running ${host.noun}`); records.save(rec);
+		}
 		say(`${clock()}  ${blue("↻")} ${roleTag(rec.role)} ${bold(rec.id)}  ${rec.title}  ${dim("picked up from the last run")}`);
 		watchExit(rec);
 	}
 	}
-	// A loop that died between tern new and saving the tab left omp running in a tab no record names. Tabs in this
-	// session at the run's worktree that no other record holds are named for the human, never adopted: a session kept
-	// open after it failed, or a shell, can sit at the same worktree. Returns the blocked record's reason.
+	// A loop that died between the launch and saving its handle left its session running in a handle no record names, and
+	// none carries its launch token (an older loop's run, or a host that can't show one). Handles in this loop's place at
+	// the run's worktree that no other record holds are named for the human, never adopted: a session kept open after it
+	// failed, or a shell, can sit at the same worktree. Returns the blocked record's reason.
 	async function unrecordedTab(rec: RunRecord, saved: RunRecord[]): Promise<string> {
 		const wt = [rec.wt, (() => { try { return realpathSync(rec.wt); } catch { return rec.wt; } })()];
 		const others = new Set(saved.filter((r) => r !== rec && r.tab).map((r) => String(r.tab)));
+		const { noun, place } = host, agent = harness.kind;
 		let tabs: string[];
-		try { tabs = (await sessionBlocks()).filter((b) => wt.includes(b.cwd) && !others.has(b.id)).map((b) => b.id); } catch (e) {
-			return `launch state unknown: no tab was recorded, and tern couldn't be asked for one at ${rec.wt} (${messageOf(e)}); its omp may run in a tab of session ${ternSession} there`;
+		try { tabs = (await host.at(wt)).filter((h) => !others.has(h)); } catch (e) {
+			return `launch state unknown: no ${noun} was recorded, and ${host.kind} couldn't be asked for one at ${rec.wt} (${messageOf(e)}); its ${agent} may run in a ${noun} of ${place} there`;
 		}
-		return tabs.length ? `launch state unknown: no tab was recorded, but tab ${tabs.join(", ")} in session ${ternSession} is at its worktree ${rec.wt}, where its omp may run`
-			: `launch state unknown: no tab was recorded and session ${ternSession} has none at its worktree ${rec.wt}`;
+		return tabs.length ? `launch state unknown: no ${noun} was recorded, but ${noun} ${tabs.join(", ")} in ${place} is at its worktree ${rec.wt}, where its ${agent} may run`
+			: `launch state unknown: no ${noun} was recorded and ${place} has none at its worktree ${rec.wt}`;
 	}
 	return { reserve, unreserve, launch, block, finalizeRun, recover, finalizing: () => finalizing.size, windowWait: () => windowWait, checkWindow };
 }

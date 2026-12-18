@@ -10,12 +10,11 @@
 //
 // What only a window can do (park, unpark, move a parked pane to a tab, the session's parked panes, its agents) goes
 // through the probe package test/tern/park-probe, linked into the temp daemon; the loop's side (launch, wait, close,
-// capture, inspect) is the `tern` CLI, as src/loop/tabs.ts and src/integrations/tern-view.ts use it, and its recovery
+// capture, inspect) is the `tern` CLI, as src/integrations/tern-host.ts and src/integrations/tern-view.ts use it, and its recovery
 // after a restart is theirs, run here on the temp daemon.
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { makeTernView } from "../../src/integrations/tern-view.ts";
-import { makeTabs } from "../../src/loop/tabs.ts";
+import { makeTernHost } from "../../src/integrations/tern-host.ts";
 
 const repo = resolve(import.meta.dir, "../..");
 const tmp = realpathSync(mkdtempSync("/var/tmp/roundhouse-park-probe-"));
@@ -347,7 +346,7 @@ try {
 	// Restart, with real workers: a shell running `sleep` says nothing about a restorable agent (Tern runs no script
 	// again, only agent CLIs), so two stand-in omps (fixture above) run through it, one in a visible tab, one parked.
 	// Each restore is checked: what Tern reopens it as (its reopen event, the stand-in's own start log), and what the
-	// loop's own recovery (makeTernView's block, makeTabs' exitCode, as runs.ts's recover uses them) makes of it once
+	// loop's own recovery (the Tern host's view and exit wait, as runs.ts's recover uses them) makes of it once
 	// it ends: adopted once with its real status, or settled once as gone, never a second worker.
 	const visible = launch("loop", `${fakeOmp} --name visible --session-id 1 '/roundhouse-next generator v1'`);
 	const parkedW = launch("loop", `${fakeOmp} --name parked --session-id 2 '/roundhouse-next generator p1'`);
@@ -404,18 +403,17 @@ try {
 		{ found: r1After.map((b) => ({ id: b.id, sameId: b.id === r1, parked: b.parked, session: b.session, ...identify(b) })), starts: startsOf(sessionOf.get("r1")).map((r) => r.args),
 			reopen: readJsonl("reopen.jsonl").find((e) => e.pane === r1)?.command ?? null });
 	if (r1After.length === 1) transition("restored after a daemon restart", r1After[0].id, "r1");
-	// The loop's recovery on the restarted daemon: its Tern view and exitCode, as recover() runs them for a running record.
+	// The loop's recovery on the restarted daemon: its Tern host's view and exit wait, as recover() runs them for a running record.
 	const waits = [];
-	let tabs = null;
-	const view = makeTernView({ env, cwd: tmp, inspect: async () => inspect(), changed: (id) => tabs?.changed(id),
-		spawn: (argv, o) => Bun.spawn(argv, { ...o, env, cwd: tmp }) });
-	tabs = makeTabs({ session: "loop", view: () => view, root: tmp, env, ms: (n) => n, gone: () => false, cleanups: [],
-		time: { sleep: (ms) => Bun.sleep(ms) }, alert: () => {}, run: null, must: null,
-		spawn: (argv, o) => { if (argv[1] === "wait") waits.push(argv[2]); return Bun.spawn(argv, o); } });
-	await view.ready;
+	const host = makeTernHost({ session: "loop", platform: process.platform, tool: repo, root: tmp, env, ms: (n) => n, after: setTimeout, gone: () => false, cleanups: [],
+		time: { sleep: (ms) => Bun.sleep(ms) }, alert: () => {}, broke: () => {}, run: null,
+		must: async () => JSON.stringify(inspect()), // the host asks it only for tern inspect --json here
+		spawn: (argv, o) => { if (argv[1] === "wait") waits.push(argv[2]); return Bun.spawn(argv, { ...o, env, cwd: tmp }); } });
+	await host.start();
+	const view = host.view();
 	const settled = { visible: [], parked: [] }, known = { visible: view.block(visible), parked: view.block(parkedW) };
-	tabs.exitCode({ tab: String(visible) }).then((s) => settled.visible.push(s));
-	tabs.exitCode({ tab: String(parkedW) }).then((s) => settled.parked.push(s));
+	host.exit({ tab: String(visible) }).then((s) => settled.visible.push(s));
+	host.exit({ tab: String(parkedW) }).then((s) => settled.parked.push(s));
 	await Bun.sleep(1000);
 	writeFileSync(join(tmp, "stop-visible"), "0"); writeFileSync(join(tmp, "stop-parked"), "3");
 	for (let i = 0; i < 150 && (!settled.visible.length || !settled.parked.length); i++) await Bun.sleep(100);

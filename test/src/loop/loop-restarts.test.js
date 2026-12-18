@@ -824,7 +824,7 @@ describe("startup recovery", () => {
 		const [finName, laterName, heldName] = readdirSync(runsDir(fx)).sort(); // the order the loop will meet them in (loadRecords sorts)
 		const [fin, later, held] = [finName, laterName, heldName].map((n) => n.replace(".json", ""));
 		// g1's record names its omp session (no sidecar is left); g3's is an older loop's, with none
-		const finalizing = (runId, id, title, token) => claimRecord(fx, { runId, id, title, token, session: `${id}-${token}`, state: "finalizing", exit: 0, tab: "55", wt: fx.repo, launch: { started: true }, ...(id === "g1" && { ompSession: "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e" }) });
+		const finalizing = (runId, id, title, token) => claimRecord(fx, { runId, id, title, token, session: `${id}-${token}`, state: "finalizing", exit: 0, tab: id === "g1" ? "55" : "56", wt: fx.repo, launch: { started: true }, ...(id === "g1" && { ompSession: "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e" }) });
 		writeFileSync(join(runsDir(fx), finName), JSON.stringify(finalizing(fin, "g1", "Issue one", "tok1")));
 		writeFileSync(join(runsDir(fx), laterName), JSON.stringify(finalizing(later, "g3", "Issue three", "tok3")));
 		writeFileSync(join(runsDir(fx), heldName), JSON.stringify(claimRecord(fx, { runId: held, id: "g2", title: "Issue two", token: "tok2", session: "g2-tok2", state: "claimed", wt: join(fx.repo, ".worktrees/g2") })));

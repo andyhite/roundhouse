@@ -1,0 +1,85 @@
+// The contracts between the loop's sessions and what runs them (docs/standalone/README.md#execution-and-interaction). An
+// execution host owns a session's process: launching it, observing it, its exit, its label and closing it. A harness
+// prepares the agent the process runs: its model, its invocation and what it spent. The runs (src/loop/runs.ts) and
+// finalize (src/loop/finalize.ts) decide through these alone; the loop (src/loop/loop.ts) composes today's adapters,
+// src/integrations/tern-host.ts and src/integrations/omp-harness.ts. Nothing here or in those two deciders imports a
+// concrete host or harness (test/support/workspaces.js's coreImports holds them to it).
+//
+// A run record (src/loop/records.ts) is one attempt: its runId, the claim's work.run token, is the attempt's id, distinct from
+// a manual Run (its scope), from the host's handle (tab) and from the harness's session (ompSession). Before anything is
+// spawned the record saves its attempt: the host and the instance it launches in, the harness, a fresh launch token and
+// the release the loop runs (attemptOf). The token travels in the session's environment (LAUNCH_VAR), so a host that can
+// read a process's command back finds the launch by it after a launch it lost track of.
+import type { OmpUsage, RunRecord } from "./records.ts";
+
+// The variable a launch's token travels in.
+export const LAUNCH_VAR = "ROUNDHOUSE_LAUNCH";
+
+// What a harness prepared for one launch: the program, the variables it runs with, and the file holding them too (a
+// host that can't set variables on a command line, as on Windows, has the program read them there).
+export interface Invocation { argv: string[]; vars: Record<string, string>; envFile: string }
+
+// What a host knows of a handle now: there (running, or exited with its status still to be had), gone (closed, no
+// status), other (the handle runs another launch: it was reused) or unknown (the host can't be asked).
+export type Presence = "there" | "gone" | "other" | "unknown";
+
+export interface ExecutionHost {
+	kind: string;
+	// Where this loop's sessions run (Tern: the session named by --session).
+	instance: string;
+	// How messages name a handle and where it runs ("tab", "session pane").
+	noun: string; place: string;
+	// Whether records saved before attempts were (every one a Tern tab running omp) are this host's to adopt.
+	adoptsLegacy: boolean;
+	// Starts invocation in cwd for issue id (its vars carry the launch token: LAUNCH_VAR). Throws on failure, having closed
+	// what it may have made; a thrown timedOut means the process may exist after all (carrying finds it), a thrown
+	// notReady that the host can't launch until ready() says so.
+	launch(o: { cwd: string; invocation: Invocation; id: string }): Promise<string>;
+	// The handles of the launch tagged token, now followed like a launched one. Throws when the host can't be asked.
+	carrying(token: string): Promise<string[]>;
+	// The handles running in one of these folders. Throws when the host can't be asked.
+	at(dirs: string[]): Promise<string[]>;
+	presence(handle: string, token: string | null): Presence;
+	// The status the session's process exited with, -1 once its handle is gone with none. Waits while the host can't
+	// be asked: an exit is only ever evidence.
+	exit(rec: Pick<RunRecord, "tab" | "statusFile">): Promise<number>;
+	// Names the handle; null, or why it couldn't (the session runs on unnamed).
+	label(handle: string, name: string): Promise<string | null>;
+	// Closes the handle; throws when the host refused.
+	close(handle: string): Promise<void>;
+	// Closes a handle a launch abandons: a refusal is alerted with its id, never dropped.
+	abandon(handle: string, id: string): Promise<void>;
+	// Whether the host can launch now (null: nothing known), and how the feed names what it waits for.
+	ready(): boolean | null;
+	waiting: { what: string; why: string; back: string };
+}
+
+export interface Harness {
+	kind: string;
+	adoptsLegacy: boolean;
+	// Fixes the model the session runs (rec.model, rec.preset, rec.modelRole, rec.resolved) as it is now, in the worktree.
+	resolve(rec: RunRecord): Promise<void>;
+	// Writes the session's files and returns what to launch. project: the kata project; sentBack: a generator the
+	// evaluator sent back.
+	invocation(rec: RunRecord, o: { project: string | null; sentBack: boolean }): Invocation;
+	// What the session spent, once it ended.
+	usage(rec: RunRecord): OmpUsage | null;
+}
+
+// The release a loop runs: its version and the digest of its files (src/runtime/tool-root.ts).
+export interface Release { version: string | null; hash: string }
+export interface Attempt { host: string; instance: string; harness: string; launchToken: string; release: Release }
+
+export const attemptOf = (host: ExecutionHost, harness: Harness, launchToken: string, release: Release): Attempt =>
+	({ host: host.kind, instance: host.instance, harness: harness.kind, launchToken, release });
+
+// Whether this loop may adopt a saved record that launched (null) or why not. A record from before attempts is adopted
+// only by a host and harness that ran every one of them; one launched on another host or by another harness is
+// refused: its process isn't one this loop can observe, and nothing of it is released or cleaned up for that.
+export function adoption(rec: Pick<RunRecord, "attempt">, host: ExecutionHost, harness: Harness): string | null {
+	const a = rec.attempt;
+	if (a === undefined) return host.adoptsLegacy && harness.adoptsLegacy ? null : `it was saved before runs recorded their host, and only a Tern loop running omp can adopt it, not this ${host.kind} loop running ${harness.kind}`;
+	if (a.host !== host.kind) return `it was launched on ${a.host} (${a.instance}), and this loop runs ${host.kind}`;
+	if (a.harness !== harness.kind) return `it was launched with ${a.harness}, and this loop runs ${harness.kind}`;
+	return null;
+}

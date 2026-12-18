@@ -2,7 +2,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BOUNDS, isObject, within } from "../config/load.ts";
-import { runUsage } from "../integrations/omp-usage.ts";
 import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
 import type { LogRecord, RunRecord } from "./records.ts";
 import { isEnoent } from "./types.ts";
@@ -67,17 +66,16 @@ export function tally(rs: Pick<LogRecord, "omp">[]): Tally {
 }
 
 // What the budget has counted and what is still running, from the same log loggedSpend reads plus the
-// saved run records (each with omp: its runUsage, computed here when the record has none). completed: logged sessions; active: records not in the
+// saved run records, each with omp: its usage (the caller reads it: src/integrations/omp-usage.ts's runUsage). completed: logged sessions; active: records not in the
 // log yet (finalize logs a session before it drops its record, so it moves across exactly once). run: the
 // running loop's run start (owner.json run), else null for no run summary.
 // ids: the issues to summarize. Limits are a launch gate and a drain, not a cap: running sessions keep spending.
-// sessions: omp's session directory, for a record whose cost isn't read yet (ompUsage).
 export interface BudgetSide { limit: number | null; completed: Tally; active: Tally; incomplete: boolean; headroom: number | null; state: "no limit" | "over" | "reached" | "running past" | "ok"; spentText: string; limitText: string; text: string }
 export interface BudgetSummary { limits: { run: number | null; issue: number | null }; run: (BudgetSide & { start: number }) | null; issues: Record<string, BudgetSide> }
-export interface BudgetSummaryOptions { run?: number | null; records?: RunRecord[]; ids?: string[]; sessions?: string; own?: Record<string, number> }
-export function budgetSummary(logFile: string, budget: BudgetLimits | null | undefined, { run = null, records = [], ids = [], sessions, own = {} }: BudgetSummaryOptions = {}): BudgetSummary {
+export interface BudgetSummaryOptions { run?: number | null; records?: Pick<RunRecord, "runId" | "id" | "omp">[]; ids?: string[]; own?: Record<string, number> }
+export function budgetSummary(logFile: string, budget: BudgetLimits | null | undefined, { run = null, records = [], ids = [], own = {} }: BudgetSummaryOptions = {}): BudgetSummary {
 	const logged = logRecords(logFile), done = new Set(logged.map((r) => r.runId));
-	const live = records.filter((r) => !done.has(r.runId)).map((r) => ("omp" in r ? r : { ...r, omp: runUsage(r, sessions) }));
+	const live = records.filter((r) => !done.has(r.runId));
 	const summary = (kind: "run" | "issue", limit: number | null, completed: Tally, active: Tally, isOwn = false): BudgetSide => {
 		const spent = Math.round(((completed.usd ?? 0) + (active.usd ?? 0)) * 100) / 100;
 		const state: BudgetSide["state"] = limit == null ? "no limit" : (completed.usd ?? 0) > limit ? "over" : (completed.usd ?? 0) >= limit ? "reached" : spent >= limit ? "running past" : "ok";

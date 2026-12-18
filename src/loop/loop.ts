@@ -73,14 +73,14 @@ import { readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel
 import { checkJudges, gatewayModels, makeGateway, selectorListed } from "../integrations/gateway.ts";
 import { runUsage } from "../integrations/omp-usage.ts";
 import { OMP_LOGIN, OMP_MISSING, ompAgentDir, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompProbe, ompSessionsDir, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.ts";
-import { makeTernView } from "../integrations/tern-view.ts";
+import { makeOmpHarness } from "../integrations/omp-harness.ts";
+import { makeTernHost } from "../integrations/tern-host.ts";
 
 import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus, issuesOf, waitsOnYou } from "../issues/status.ts";
 import { submittedWork } from "../publish/published.ts";
 import { makeAdmission } from "./admission.ts";
 import type { ProjectedWait, Projection } from "./admission.ts";
 import { makeRuns } from "./runs.ts";
-import { makeTabs } from "./tabs.ts";
 import { loggedSpend, readBudgets, usd } from "./budget.ts";
 import { applyClears, makeCounters } from "./counters.ts";
 
@@ -117,16 +117,15 @@ import type { KataDo, LoopTime, Paint, Run, Say, ShowIssue, Timer } from "./type
 import type { LoopOwner } from "./signals.ts";
 import type { Plan, PlanResult } from "../publish/plan.ts";
 import type { ActiveScope, ControlAction, Scope } from "./scopes.ts";
-import type { TernView } from "../integrations/tern-view.ts";
 import type { GatewayChild, GatewayModel, GatewaySpawn } from "../integrations/gateway.ts";
 import type { TernSpawn } from "../integrations/tern-view.ts";
-import type { SpawnWait, WaitChild } from "./tabs.ts";
+import type { SpawnWait, WaitChild } from "../integrations/tern-host.ts";
 import type { Role } from "./types.ts";
 import { isObject } from "../config/load.ts";
 
 import { constants, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { PROMPTS, TOOL, toolHash } from "../runtime/tool-root.ts";
+import { PROMPTS, TOOL, toolHash, toolVersion } from "../runtime/tool-root.ts";
 import { runCommand, commandOut, commands } from "../runtime/command.ts";
 import { makeEvidence } from "./evidence.ts";
 import { makeIntake } from "./intake.ts";
@@ -852,20 +851,19 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const tasks = continuous && config.tasks && Object.keys(config.tasks).length ? makeTasks({ tasks: config.tasks, statusDir, wtDir, env, sh, run, must, kata: (a: string[]) => kataDo(a, "roundhouse"), pristine, add, linkShared, tool, flock, time, cleanups: handle.cleanups,
 		say, alert, clock, dim, green, landed: () => void checkMain(), draining: isDraining, gone, finishIfDone }) : null;
 
-	// ── tabs, runs and admission ────────────────────────────────────────────────────────────────
+	// ── host, runs and admission ────────────────────────────────────────────────────────────────
 	// The session named by --session.
 	const ternSession = args.session ?? ""; // set: only a --boost or Run control gets here without one, and they have exited
-	// What the loop knows of Tern (makeTernView): read with tern inspect once as the loop starts and whenever its
-	// `tern events` child ends, kept current by that child's lines in between. Made just before recovery.
-	let tern: TernView | null = null;
-	const view = (): TernView => { if (!tern) throw new Error("Tern's view isn't made yet"); return tern; }; // launches start only after recovery has made it
 	const occupied = () => [...running.values()].filter((r) => !r.scope).length; // the loop's slots: a Run's sessions hold none
 	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
-	// The tabs sessions run in (src/loop/tabs.ts), the runs: claim, launch, finalization and recovery (src/loop/runs.ts), and
-	// what each fill may claim (src/loop/admission.ts) are parts of their own too.
-	const { openTab, sessionBlocks, closeTab, exitCode, changed: tabChanged } = makeTabs({ session: ternSession, view, run, must, spawn, root, env, time, ms, gone, alert, cleanups: handle.cleanups });
+	// Where sessions run, the Tern host (src/integrations/tern-host.ts: tabs in that session, its view started just before
+	// recovery), and what they run, the omp harness (src/integrations/omp-harness.ts); the runs: claim, launch, finalization
+	// and recovery (src/loop/runs.ts), and what each fill may claim (src/loop/admission.ts) are parts of their own too.
+	const host = makeTernHost({ session: ternSession, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, cleanups: handle.cleanups,
+		broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)) });
+	const harness = makeOmpHarness({ config, env, platform, tool, dir: records.dir, subagentTier, run });
 	const { reserve, unreserve, launch, block, finalizeRun, recover, finalizing, windowWait, checkWindow } = makeRuns({
-		config, env, platform, tool, root, statusDir, wtDir, ternSession, view, openTab, sessionBlocks, closeTab, exitCode, records, counters, landings, logFile, runStart, running, pending, finished, subagentTier,
+		config, env, root, statusDir, wtDir, host, harness, release: { version: toolVersion(tool), hash: startHash }, records, counters, landings, logFile, runStart, running, pending, finished,
 		time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
 		say, alert, clock, roleTag, red, yellow, green, blue, magenta, dim, bold, draining: isDraining, checkPause, drain, onReserve: () => { idle = false; }, launched: (id: string) => clashes.delete(id),
 	});
@@ -1359,13 +1357,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	{
 		const { records: saved, unreadable } = records.load();
 		if (unreadable.length) fail(`Refusing to start: unreadable run record${unreadable.length === 1 ? "" : "s"} (can't tell which issue or process is live):\n  ${unreadable.join("\n  ")}\nLeft untouched. Check them, then fix or delete them and start again.`);
-		tern = makeTernView({
-			spawn, env, cwd: root, after, ms, inspect: async () => JSON.parse(await must(["tern", "inspect", "--json"])),
-			changed: tabChanged,
-			broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)),
-		});
-		handle.cleanups.push(() => tern?.close());
-		await tern.ready;
+		await host.start();
 		await recover(saved);
 	}
 	// Worktrees nobody here knows about are reported, never removed.
