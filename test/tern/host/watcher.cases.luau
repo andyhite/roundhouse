@@ -721,7 +721,7 @@ case("a watcher silent for 3 backstop periods is killed, its exit draws the outa
 	lacks(b.text("main"), "stale", "the block once the new watcher answers")
 end)
 
-case("reopen drops a loop omp's --session-id only when Tern restores that session, and leaves every other command", function(w)
+case("reopen drops a loop omp's --session-id and prompt only when Tern restores that session, and leaves every other command", function(w)
 	w.load("host")
 	local reopen = w.handlers.reopen[1]
 	local id = "0b6f6a2e-1f6c-4c3e-9d2a-5d1c2b3a4f5e"
@@ -737,6 +737,12 @@ case("reopen drops a loop omp's --session-id only when Tern restores that sessio
 	eq(reopen(ev(cmd, "/h/.omp/agent/sessions/--r--/2026-12-14T10-00-00-000Z_11111111-2222-3333-4444-555555555555.jsonl")), nil, "another session: omp refuses it")
 	eq(reopen(ev(kept, own)), nil, "no --session-id")
 	eq(reopen(ev(cmd, `claude:{id}`, "acp")), nil, "a tern acp chat")
+	-- what Tern 0.9.58–0.9.60 passes for a loop session (roundhouse#g0rq's park probe): the env prefix and the prompt kept
+	local env = "env ROUNDHOUSE_SESSION=r1 /b/omp --config /s/runs/r1.config.yml"
+	local real = `{env} --session-id {id} '/roundhouse-next generator r1 roundhouse rejected'`
+	eq(reopen(ev(real, own)), env, "its own session: the prompt dropped too, the env kept")
+	eq(reopen(ev(real, "/h/.omp/agent/sessions/--r--/x_11111111-2222-3333-4444-555555555555.jsonl")), nil, "another session: left as it was")
+	eq(reopen(ev(`{env} --session-id {id} '/other prompt'`, own)), `{env} '/other prompt'`, "a prompt that isn't the loop's")
 end)
 
 -- ---- the watcher's backstop on the virtual clock

@@ -68,7 +68,7 @@
 -- one's level), but for a live approval Tern lists as waiting: Tern announces it.
 -- A plugin reload or Tern restart starts each open block again from what its save returned: its navigation. Its first
 -- answer drops a selection or project that's gone. A Tern restart runs a loop session's omp again on its own session
--- (reopen: the `--session-id` it started with dropped).
+-- (reopen: the `--session-id` it started with and its prompt dropped).
 --
 -- The host half is the modules beside this file. Each requires what it uses and returns its own exports, so the list below
 -- is in no required order: it only makes sure each module with effects of its own (a timer, a block, an event hook) loads.

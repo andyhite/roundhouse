@@ -281,12 +281,13 @@ export function makeRuns({ config, env, platform, tool, root, statusDir, wtDir, 
 		// launcher, which reads it from the run's env file. PATH is the tool's bin, so the session's
 		// `roundhouse next`/`merge` are this loop's, installed or not, then the loop's own PATH, which already finds omp,
 		// kata and bun (its model probe ran omp from it).
-		// After a Tern restart (its daemon quit, crashed or the machine rebooted) Tern runs the tab's omp again itself, in
-		// the same block: omp's own arguments and `--restore <its session>`, without the `env` before them or the prompt
-		// after (tern 0.9.40). The loop adopts that omp rather than keeping Tern from running it: the session
+		// After a Tern restart (its daemon quit, crashed or the machine rebooted) Tern runs the tab's command again itself,
+		// in the same block, with `--resume`/`--restore <its session>` after it (tern 0.9.55–0.9.60 keep the `env` prefix
+		// and the prompt). The loop adopts that omp rather than keeping Tern from running it: the session
 		// goes on where it stopped, its work and context kept, and exitCode's wait asks the same block again, so the run
-		// still has one omp and starts no other. What Tern drops comes back from the overlay's path: the env is saved beside
-		// it (runEnvFile), and omp/extensions/roundhouse.ts reads it back into an omp that runs without it (restoredEnv).
+		// still has one omp and starts no other. The plugin's reopen filter (tern/host/reopen.luau) drops the prompt, which
+		// would start the procedure over inside the resumed transcript. Should a Tern drop the env, it comes back from the
+		// overlay's path: it is saved beside it (runEnvFile), and omp/extensions/roundhouse.ts reads it back (restoredEnv).
 		const subModel = subagentTier ? config.route?.tiers[subagentTier] : undefined;
 		const vars: Record<string, string> = {
 			PATH: sessionPath(platform, tool, env.PATH), KATA_AUTHOR: role, ROUNDHOUSE_MANAGED: "1", ROUNDHOUSE_SESSION: rec.session, ROUNDHOUSE_ISSUE: id,

@@ -7,8 +7,8 @@ import { registerGuards } from "../internal/guards.ts";
 import { registerSession } from "../internal/session.ts";
 import { registerVerify } from "../internal/verify.ts";
 
-// A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with omp's own
-// arguments and `--restore <session>`, but without the `env …` the loop put before them (tern 0.9.40): the env of
+// A Tern restart (its daemon quit, crashed or the machine rebooted) runs a session's omp again in its tab with
+// `--restore <session>`; tern 0.9.55–0.9.60 keep the `env …` the loop put before omp, but tern 0.9.40 dropped it: the env of
 // an omp that runs without ROUNDHOUSE_MANAGED, read back from the file the loop saved beside its run's --config overlay
 // (runEnvFile in src/loop/sessions.ts), or null when the env is there or the overlay is no run's.
 export function restoredEnv(argv: string[], env: NodeJS.ProcessEnv): Record<string, unknown> | null {
