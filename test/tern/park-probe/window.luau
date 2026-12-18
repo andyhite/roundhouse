@@ -1,8 +1,10 @@
--- The park-probe window half: every 100 ms it reads $PARK_PROBE_DIR/request.json ({n, op, pane?, session?, reveal?}),
+-- The park-probe window half: every 100 ms it reads $PARK_PROBE_DIR/request.json ({n, op, key?, pane?, session?, reveal?}),
 -- carries out request n once with the window's own cx, and writes {n, ok, result | err} to answer-<n>.json, so a
 -- driving script (test/integration/park-probe.js) reaches what Tern offers only a window: park, unpark, focus,
 -- move to a new tab, the session's panes (parked ones included), its sessions and their split trees, its current
--- session and its agents. A layout snapshot is opaque, so `save` keeps one here for a later `restore`.
+-- session and its agents. A layout snapshot is opaque, so `save` keeps one here for a later `restore`. One Tern
+-- process can show several windows (it reopens every window key the daemon keeps), each running this half on the
+-- same folder: a request naming `key` is carried out only by the window of that key (cx:window_key()).
 local dir = tern.getenv("PARK_PROBE_DIR")
 local done = 0
 local saved = nil
@@ -10,7 +12,7 @@ local saved = nil
 local ops = {
 	panes = function(cx, _r) return cx.session:panes() end,
 	sessions = function(cx, _r) return cx.session:sessions() end,
-	current = function(cx, _r) return cx.sessions:current() end,
+	current = function(cx, _r) return { name = cx.sessions:current().name, key = cx:window_key() } end,
 	focused = function(cx, _r) return cx.session:focused() end,
 	layouts = function(cx, _r)
 		local out = {}
@@ -45,6 +47,9 @@ local function tick(cx)
 	end
 	local okJson, r = pcall(tern.json.decode, text)
 	if not okJson or type(r) ~= "table" or type(r.n) ~= "number" or r.n <= done then
+		return
+	end
+	if r.key ~= nil and r.key ~= cx:window_key() then
 		return
 	end
 	done = r.n
