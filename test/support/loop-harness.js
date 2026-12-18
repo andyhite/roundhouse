@@ -244,6 +244,8 @@ async function agent(fx, block, cwd, command) {
 // program.
 function tern(fx, argv) {
 	const f = (n) => fx.f(n), ls = (d) => (existsSync(f(d)) ? readdirSync(f(d)) : []);
+	// a block's command as tern inspect lists it: the words it was started with (none for a tab no launch made)
+	const args = (b) => (existsSync(f(`cmd-${b}`)) ? readFileSync(f(`cmd-${b}`), "utf8").split("\n").filter(Boolean) : []);
 	appendFileSync(f("tern.log"), `tern ${argv.join(" ")}\n`);
 	switch (argv[0]) {
 		case "inspect": {
@@ -254,12 +256,12 @@ function tern(fx, argv) {
 					if (w === "pane") w = "7";
 					if (w !== s || existsSync(f(`closed-${b}`)) || existsSync(f(`parked-${b}`))) continue;
 					const exited = existsSync(f(`exited-${b}`)) ? Number(readFileSync(f(`exited-${b}`), "utf8")) : null;
-					blocks.push({ id: Number(b), exited, cwd: readFileSync(f(`tabs/${b}`), "utf8"), program: "/bin/zsh" });
+					blocks.push({ id: Number(b), exited, cwd: readFileSync(f(`tabs/${b}`), "utf8"), program: "/bin/zsh", args: args(b) });
 				}
 				return { id: s, name: s === "7" ? "pane" : s, tabs: [{ blocks }] };
 			});
 			// parked-<block>: parked in Tern's deck, in no tab, listed under detached with no session (as tern inspect does)
-			const detached = ls("tabs").filter((b) => existsSync(f(`parked-${b}`)) && !existsSync(f(`closed-${b}`))).map((b) => ({ id: Number(b), exited: null, cwd: readFileSync(f(`tabs/${b}`), "utf8"), program: "/bin/zsh" }));
+			const detached = ls("tabs").filter((b) => existsSync(f(`parked-${b}`)) && !existsSync(f(`closed-${b}`))).map((b) => ({ id: Number(b), exited: null, cwd: readFileSync(f(`tabs/${b}`), "utf8"), program: "/bin/zsh", args: args(b) }));
 			return result(0, JSON.stringify({ sessions, detached, clients: [{ kind: "cli", conn: 1 }, ...(existsSync(f("no-window")) ? [] : [{ kind: "window", conn: 2 }])] }));
 		}
 		case "new": {
@@ -273,8 +275,8 @@ function tern(fx, argv) {
 			writeFileSync(f(`tabs/${n}`), cwd);
 			mkdirSync(f("where"), { recursive: true });
 			writeFileSync(f(`where/${n}`), argv[2]);
-			if (existsSync(f("fail-new"))) return result(1, "", "timed out"); // the tab exists (a stray one), but tern starts no program for a failed new
 			if (dash >= 0) writeFileSync(f(`cmd-${n}`), argv.slice(dash + 1).map((a) => `${a}\n`).join("")); // the tab's program, a word a line, as the fake tern keeps it
+			if (existsSync(f("fail-new"))) return result(1, "", "timed out"); // the tab exists (a stray one), but tern starts no program for a failed new
 			// a loop session's omp is the fake agent; another program (roundhouse unblock's omp) is a tab nothing runs here
 			if (dash >= 0 && tabEnv(argv.slice(dash + 1)).vars.ROUNDHOUSE_MANAGED === "1") void agent(fx, n, cwd, argv.slice(dash + 1)).catch((e) => fx.errors.push(e));
 			fx.event({ event: "pane_spawned", pane: n, by: 3 });

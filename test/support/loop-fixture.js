@@ -83,7 +83,7 @@ process.exit(r.code);
 // when unset) beside its tabs; `new session NAME` makes one more (named/NAME), and where/<block> says which
 // session a tab is in. inspect lists a window among its clients unless no-window exists; refuse-new makes
 // tern new fail before it makes anything. `new … --cwd DIR … -- COMMAND…` runs COMMAND in DIR as the tab's
-// program (cmd-<block> keeps its words, pid-<block> its pid) and leaves its exit status in exited-<block>, which
+// program (cmd-<block> keeps its words, pid-<block> its pid; inspect lists its ROUNDHOUSE_LAUNCH word as its args) and leaves its exit status in exited-<block>, which
 // inspect shows and `wait <block> --until exit` prints as {"block","status"} and exits with; a wait on a closed or
 // unknown block, or one relaunched while it waited, prints no JSON and exits 1, as tern's does. close ends the
 // program. `relaunch <block>` is the fixture's own (tern has none): a Tern restart as it meets a running block, which
@@ -115,7 +115,8 @@ inspect)
 			b=\${f##*/}; w=7; [ -e "$FAKE_DIR/where/$b" ] && w=$(cat "$FAKE_DIR/where/$b"); [ "$w" = pane ] && w=7
 			[ "$w" = "$s" ] && [ ! -e "$FAKE_DIR/closed-$b" ] || continue
 			exited=null; [ -e "$FAKE_DIR/exited-$b" ] && exited=$(cat "$FAKE_DIR/exited-$b")
-			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$exited,\\"cwd\\":\\"$(cat "$f")\\",\\"program\\":\\"/bin/zsh\\"}"
+			a=$(grep -m1 '^ROUNDHOUSE_LAUNCH=' "$FAKE_DIR/cmd-$b" 2>/dev/null)
+			blocks="$blocks\${blocks:+,}{\\"id\\":$b,\\"exited\\":$exited,\\"cwd\\":\\"$(cat "$f")\\",\\"program\\":\\"/bin/zsh\\",\\"args\\":[\\"$a\\"]}"
 		done
 		name=pane; [ "$s" = 7 ] || name=$s
 		out="$out\${out:+,}{\\"id\\":\\"$s\\",\\"name\\":\\"$name\\",\\"tabs\\":[{\\"blocks\\":[$blocks]}]}"

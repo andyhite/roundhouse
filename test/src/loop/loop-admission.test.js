@@ -824,12 +824,15 @@ describe("launch failures", () => {
 		expect(existsSync(fx.f("omp-g1.started"))).toBe(false); // a failed tern new starts no program
 	}, 30_000);
 
-	test("a tab that won't close while abandoning a launch is reported with its id and the error", async () => {
+	test("a tab carrying the launch token that won't close after tern new failed is adopted, its claim kept", async () => {
 		const fx = await fixture();
 		writeFileSync(fx.f("fail-new"), "");
 		writeFileSync(fx.f("fail-close"), "");
 		const loop = startLoop(fx);
-		await waitFor(fx, "the close failure", () => loop.out.includes("couldn't close tab 101 (g1): no such block"));
+		await waitFor(fx, "the adopted tab", () => /▶.*g1/.test(loop.out));
+		expect(loop.out).not.toContain("can't start generator g1");
+		expect(fx.count("kata.log", /\bunassign\b/)).toBe(0);
+		loop.stop();
 	}, 30_000);
 
 	// Tern's `rename` has no `--`: it counts it as a third argument, and a NAME starting with `-` is read as a flag
