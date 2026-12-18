@@ -463,10 +463,16 @@ const small = async (name, id, title, issue, issueTitle) => {
 	onEnd(() => { closeBlock(); setProjects(); ctl("resize", ...WIDTHS.ordinary); });
 	return a;
 };
+// The sidebar's slot shows only with vertical tabs. Under the check's load the toggle can come undone (the sidebar then
+// never draws, nothing fails and toggling the sidebar again doesn't bring it back), so a wait on the sidebar calls this
+// again; the test's end puts back the horizontal tabs it started from.
+let tabsRestored = true;
 const verticalTabs = () => {
-	if (ctl("state").tab_orientation !== "vertical") { // the sidebar's slot shows with vertical tabs
-		ctl("plugins", "run", "toggle_tab_orientation");
-		onEnd(() => ctl("plugins", "run", "toggle_tab_orientation"));
+	if (ctl("state").tab_orientation === "vertical") return;
+	ctl("plugins", "run", "toggle_tab_orientation");
+	if (tabsRestored) {
+		tabsRestored = false;
+		onEnd(() => { tabsRestored = true; if (ctl("state").tab_orientation === "vertical") ctl("plugins", "run", "toggle_tab_orientation"); });
 	}
 };
 const install = () => {
@@ -494,16 +500,17 @@ test("the sidebar mounts in Tern's sidebar with roundhouse's summary, stays acro
 	onEnd(() => { if (sidebar()) command("toggle"); });
 	// A busy machine can make the sidebar's mount or first update overrun its 50 ms: Tern then fails the mount and drops
 	// it (no Reload card), and the window leaves it off until the next toggle, by design. A person toggles it off and on
-	// again, so the wait does, after 3 s without it; a sidebar that really can't mount fails every time and still times out.
+	// again, so the wait does, after 3 s without it, after putting the side tabs back if they went; a sidebar that really
+	// can't mount fails every time and still times out.
 	let shown = Date.now(), retoggled = 0;
 	let drew = null; // the last sidebar drawn: the one at the deadline can be the gap a Reload leaves
 	await until("the sidebar mounted with the session and the question", () => {
 		const s = sidebar();
 		if (s) { shown = Date.now(); drew = s.text; }
-		else if (Date.now() - shown > 3_000) { command("toggle"); command("toggle"); retoggled++; shown = Date.now(); }
+		else if (Date.now() - shown > 3_000) { verticalTabs(); command("toggle"); command("toggle"); retoggled++; shown = Date.now(); }
 		const t = s?.text ?? "";
 		return t.includes("Sidebar at work") && t.includes("Name the sidebar");
-	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}; the last one drawn: ${JSON.stringify(drew)}; toggled off and on again ${retoggled} times` });
+	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}; the last one drawn: ${JSON.stringify(drew)}; toggled off and on again ${retoggled} times; tabs ${ctl("state").tab_orientation}` });
 	const tabs = ctl("state").tabs.length;
 	ctl("plugins", "run", "new_tab");
 	await until("a new tab", () => ctl("state").tabs.length === tabs + 1, 5_000);
@@ -624,7 +631,7 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 		await closed();
 		// the sidebar's press on the running session: the block with its details open
 		ctl("plugins", "run", "plugin.roundhouse.toggle");
-		await until("the sidebar", () => ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.some((n) => n.text.includes("Route the entry points")), 20_000);
+		await until("the sidebar", () => { verticalTabs(); return ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.some((n) => n.text.includes("Route the entry points")); }, 20_000);
 		await clickUntil(() => press(ctl("tree", "[data-ui='sidebar'] .rhs-go").nodes.find((n) => n.text.includes("Route the entry points")), "the sidebar's row"),
 			`the session's details at the ${width} width`, () => mount() && text(".rhb-dialog").includes("Route the entry points"), 30_000, { why });
 		settle();
