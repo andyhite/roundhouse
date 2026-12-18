@@ -14,10 +14,17 @@
 //   Tern plugin, headless otherwise) and never changes while the loop is wanted or runs: another host is refused, a
 //   headless one unsupported (the loop has no headless host yet).
 // - pause/resume act on the loop's admission (its paused file, as roundhouse --pause writes it) and persist, so a
-//   relaunch or restart starts paused (run --pause). drain and detach persist stopped intent before their signal
-//   (SIGTERM, SIGUSR1); restart detaches and starts again at once, keeping host, mode and pause. A Runs-only loop
-//   (mode runs: run --runs) has no scheduling to pause; its Runs keep their own controls.
+//   relaunch or restart starts paused (run --pause). drain and detach persist stopped intent; restart detaches and starts
+//   again at once, keeping host, mode and pause. A Runs-only loop (mode runs: run --runs) has no scheduling to pause; its
+//   Runs keep their own controls.
+// - What an action does to a loop (a signal: SIGTERM drains, SIGUSR1 detaches or restarts; a paused file written or
+//   removed) is an effect, saved in the same write as the intent and removed only once delivered. Each names the owner
+//   generation it is for: the live owner's lock token, or, asked while a launch hadn't taken the lock, that launch (its
+//   pid, or with none recorded an owner that took the lock after it). Reconcile delivers what is owed to that owner, keeps
+//   what didn't take (a signal answered false or a throw) for the next round, and drops one whose owner is gone or was
+//   replaced: a replacement is never signalled. Delivering twice is safe (a second drain or detach, the same paused file).
 // An action may carry an op id: the same op again returns its known result; the id reused for another action is refused.
+// Its result is the state after delivery: desired.effects lists any effect still owed.
 import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -43,6 +50,9 @@ const STDERR_KEEP = 4000;
 export type Mode = "continuous" | "runs";
 export type OpKind = "start" | "pause" | "resume" | "drain" | "detach" | "restart";
 type Signal = "SIGTERM" | "SIGUSR1";
+export type EffectKind = Exclude<OpKind, "start">;
+// token: the lock owner's it is for; null: the owner launch (a launch's at, and its pid when known) brings up.
+export interface Effect { kind: EffectKind; token: string | null; launch: { at: number; pid: number | null } | null }
 
 export interface Desired {
 	revision: number; // one on with every accepted action and every change of run
@@ -55,7 +65,7 @@ export interface Desired {
 	since: number | null; // supervision's since: when its loop was last launched or first adopted
 	launch: { at: number; pid: number | null } | null; // a launch published before its spawn, until its loop holds the lock or it ends
 	restart: number | null; // the pid of the loop a restart detached, until it's gone
-	pending: Signal | null; // a drain or detach asked while its launch hadn't taken the lock yet: sent once it has
+	effects: Effect[]; // what actions owe a loop and haven't delivered yet, oldest first
 	stop: "drain" | "detach" | "stopped" | "failed" | null; // why run is false
 	error: string | null; // a failed start's
 	op: { id: string; kind: OpKind; result: unknown } | null;
@@ -91,13 +101,18 @@ const STOPS: readonly unknown[] = ["drain", "detach", "stopped", "failed", null]
 const int = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
 const intOrNull = (v: unknown) => v === null || int(v);
 const strOrNull = (v: unknown) => v === null || typeof v === "string";
+const launchOk = (v: unknown) => v === null || (isRecord(v) && int(v.at) && intOrNull(v.pid));
 
 class Unreadable extends Error {}
 function parseDesired(v: unknown): Desired {
+	// loops.json from before effects: a drain or detach that was waiting on its launch
+	if (isRecord(v) && !("effects" in v) && "pending" in v) {
+		const { pending, ...rest } = v;
+		v = { ...rest, effects: pending === "SIGTERM" || pending === "SIGUSR1" ? [{ kind: pending === "SIGTERM" ? "drain" : "detach", token: null, launch: v.launch ?? null }] : [] };
+	}
 	const ok = isRecord(v) && int(v.revision) && typeof v.run === "boolean" && MODES.includes(String(v.mode)) && typeof v.paused === "boolean" && validHost(v.host)
-		&& int(v.slots) && typeof v.session === "string" && intOrNull(v.since) && intOrNull(v.restart) && (v.pending === null || v.pending === "SIGTERM" || v.pending === "SIGUSR1")
-		&& STOPS.includes(v.stop) && strOrNull(v.error) && int(v.at)
-		&& (v.launch === null || (isRecord(v.launch) && int(v.launch.at) && intOrNull(v.launch.pid)))
+		&& int(v.slots) && typeof v.session === "string" && intOrNull(v.since) && intOrNull(v.restart) && STOPS.includes(v.stop) && strOrNull(v.error) && int(v.at) && launchOk(v.launch)
+		&& Array.isArray(v.effects) && v.effects.every((e) => isRecord(e) && KINDS.includes(String(e.kind)) && e.kind !== "start" && strOrNull(e.token) && launchOk(e.launch))
 		&& (v.op === null || (isRecord(v.op) && typeof v.op.id === "string" && KINDS.includes(String(v.op.kind))));
 	if (!ok) throw new Unreadable("a loop entry is malformed");
 	return v as unknown as Desired; // every field checked above
@@ -173,6 +188,34 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (paused) atomicWrite(pauseFile(id), JSON.stringify({ run: owner.run }));
 		else rmSync(pauseFile(id), { force: true });
 	};
+	// Does owner belong to the launch e was asked during? By its pid when known, else by taking the lock after it.
+	const launchOwns = (e: Effect, owner: LockOwner, launch: Desired["launch"]) => {
+		if (!e.launch) return false;
+		const pid = e.launch.pid ?? (launch?.at === e.launch.at ? launch.pid : null);
+		return pid !== null ? owner.pid === pid : typeof owner.at === "number" && owner.at >= e.launch.at;
+	};
+	// One effect to owner; false: it didn't take, try again.
+	const deliverOne = async (id: string, owner: LockOwner, kind: EffectKind): Promise<boolean> => {
+		try {
+			if (kind === "pause" || kind === "resume") { setPaused(id, owner, kind === "pause"); return true; }
+			if (await signal(stateOf(id), owner, kind === "drain" ? "SIGTERM" : "SIGUSR1")) return true;
+			log(`${id}: loop ${String(owner.pid)} didn't take the ${kind}; it is tried again`);
+		} catch (e) { log(`${id}: the ${kind} of loop ${String(owner.pid)} failed: ${message(e)}; it is tried again`); }
+		return false;
+	};
+	// Delivers what effects owe the live owner, in order; returns what is still owed. coming: a launch may yet take the
+	// lock. One for a launch that took the lock and didn't take is kept bound to that owner's token.
+	const deliver = async (id: string, effects: Effect[], owner: LockOwner | null, launch: Desired["launch"], coming: boolean): Promise<Effect[]> => {
+		const left: Effect[] = [];
+		for (const e of effects) {
+			if (!owner) { if (e.token === null && coming) left.push(e); continue; } // its launch may still come up; else gone
+			if (e.token !== null ? owner.token !== e.token : !launchOwns(e, owner, launch)) continue; // gone or replaced
+			const bound: Effect = { kind: e.kind, token: String(owner.token), launch: null };
+			// an earlier one for this owner still owed holds the later ones back: their order is the client's
+			if (left.some((k) => k.token === bound.token) || !(await deliverOne(id, owner, e.kind))) left.push(bound);
+		}
+		return left;
+	};
 
 	// What supervision decides about id now, applied: the one place a loop is launched.
 	async function reconcile(id: string): Promise<void> {
@@ -184,13 +227,12 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		const launch = d.launch;
 		// a launch from before this daemon whose loop may still be coming up: its owner is uncertain, so wait
 		const uncertain = !owner && o.child === null && launch !== null && (launch.pid !== null ? alive(launch.pid) : t - launch.at < LAUNCH_GRACE);
-		if (launch && (owner || (o.child === null && !uncertain))) patch.launch = null;
-		if (owner && d.pending) {
-			if (await signal(st, owner, d.pending)) log(`${id}: sent the ${d.pending === "SIGTERM" ? "drain" : "detach"} asked while it started`);
-			patch.pending = null;
-		} else if (d.pending && !owner && !uncertain && o.child === null) patch.pending = null; // it ended without taking the lock
+		const coming = uncertain || o.child !== null;
+		if (launch && (owner || !coming)) patch.launch = null;
+		const owed = d.effects.length ? await deliver(id, d.effects, owner, launch, coming) : d.effects;
+		if (d.effects.length) patch.effects = owed;
 		if (!d.run) {
-			o.act = owner ? (d.stop === "drain" ? "draining" : "running") : uncertain || o.child !== null ? "starting" : "stopped";
+			o.act = owner ? (d.stop === "drain" && !owed.some((e) => e.kind === "drain") ? "draining" : "running") : coming ? "starting" : "stopped";
 			o.reconciled = true;
 			if (Object.keys(patch).length) await save(id, patch);
 			return;
@@ -272,7 +314,10 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		}
 		if (ask.revision !== undefined && (was?.revision ?? 0) !== ask.revision) throw new MethodError(rpcError("stale", `${id}'s loop is at revision ${was?.revision ?? 0}, not ${ask.revision}`, "List the loops again and retry with the new revision."));
 		const { owner, pid } = ownerOf(id);
-		let next: Desired | null = null, did: string, effect: (() => Promise<void>) | null = null;
+		const starting = !owner && (o.child !== null || was?.launch != null); // a launch hasn't taken the lock yet
+		// what this action owes the loop: the live owner, or the starting launch's owner once it has the lock
+		const owe = (k: EffectKind): Effect[] => owner ? [{ kind: k, token: String(owner.token), launch: null }] : starting ? [{ kind: k, token: null, launch: was?.launch ?? { at: now(), pid: o.child } }] : [];
+		let next: Desired | null = null, did: string;
 		if (kind === "start") {
 			const member = readRegistry(env, platform).projects.find((m) => m.id === id);
 			if (!member) throw refused(`${id} isn't a registered project`, "Add it with projects.add first.");
@@ -290,7 +335,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 				const where = launchCheckout(id, env, platform);
 				if ("why" in where) throw refused(`${id} can't be started: ${where.why}`, where.next);
 				did = owner ? "adopted" : "started";
-				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(where.path), since: null, launch: was?.launch ?? null, restart: null, pending: null, stop: null, error: null, op: null, at: 0 };
+				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(where.path), since: null, launch: was?.launch ?? null, restart: null, effects: [], stop: null, error: null, op: null, at: 0 };
 				o.exit = null;
 				o.keep = {};
 			}
@@ -300,33 +345,32 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 				if (was!.mode === "runs") throw refused("a Runs-only loop has no scheduling to pause", "Pause a Run with roundhouse --run <run id> --pause.");
 				const paused = kind === "pause";
 				did = was!.paused === paused ? "already" : kind === "pause" ? "paused" : "resumed";
-				if (did !== "already") {
-					next = { ...was!, paused };
-					if (owner) effect = async () => setPaused(id, owner, paused);
-				}
+				if (did !== "already") next = { ...was!, paused, effects: [...was!.effects, ...owe(kind)] };
 			} else if (kind === "drain" || kind === "detach") {
-				const sig: Signal = kind === "drain" ? "SIGTERM" : "SIGUSR1";
-				const starting = !owner && (o.child !== null || was?.launch != null);
 				if (!was?.run && !owner && !starting) did = "already";
 				else {
 					did = kind === "drain" ? "draining" : "detached";
-					next = { ...(was ?? defaults()), run: false, stop: kind, restart: null, pending: starting ? sig : null, error: null };
-					if (owner) effect = async () => { if (!(await signal(stateOf(id), owner, sig))) log(`${id}: loop ${pid} wasn't there to ${kind}`); };
+					next = { ...(was ?? defaults()), run: false, stop: kind, restart: null, effects: [...(was?.effects ?? []), ...owe(kind)], error: null };
 				}
 			} else { // restart
 				did = "restarting";
-				next = { ...was!, since: null, restart: owner ? pid : null };
+				next = { ...was!, since: null, restart: owner ? pid : null, effects: [...was!.effects, ...(owner ? owe(kind) : [])] };
 				o.exit = null;
 				o.keep = {};
-				if (owner) effect = async () => { if (!(await signal(stateOf(id), owner, "SIGUSR1"))) log(`${id}: loop ${pid} wasn't there to restart`); };
 			}
 		}
 		let result: unknown;
 		if (next) {
-			const revision = (was?.revision ?? 0) + 1, desired = { ...next, revision };
+			const revision = (was?.revision ?? 0) + 1;
+			let desired: Desired = { ...next, revision };
+			const opOf = (d: Desired) => (ask.op === undefined ? null : { id: ask.op, kind, result: { id, did, revision, desired: publicOf(d) } });
+			await save(id, () => ({ ...desired, op: opOf(desired) }), true);
+			// delivered after the intent and its effects are saved: a crash from here on leaves them for the next reconcile
+			if (desired.effects.length) {
+				desired = { ...desired, effects: await deliver(id, desired.effects, owner, desired.launch, starting) };
+				await save(id, { effects: desired.effects, op: opOf(desired) });
+			}
 			result = { id, did, revision, desired: publicOf(desired) };
-			await save(id, () => ({ ...desired, op: ask.op === undefined ? null : { id: ask.op, kind, result } }), true);
-			await effect?.(); // after the intent is saved: a crash between leaves intent the next reconcile acts on
 		} else {
 			result = { id, did, revision: was?.revision ?? 0, desired: was ? publicOf(was) : null };
 			if (ask.op !== undefined && was) await save(id, { op: { id: ask.op, kind, result } });
@@ -334,7 +378,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		void kick(id);
 		return result;
 	});
-	const defaults = (): Desired => ({ revision: 0, run: false, mode: "continuous", paused: false, host: "tern", slots: 2, session: "", since: null, launch: null, restart: null, pending: null, stop: null, error: null, op: null, at: 0 });
+	const defaults = (): Desired => ({ revision: 0, run: false, mode: "continuous", paused: false, host: "tern", slots: 2, session: "", since: null, launch: null, restart: null, effects: [], stop: null, error: null, op: null, at: 0 });
 
 	const list = async () => {
 		let s: Store;
@@ -366,7 +410,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			if (closed) return;
 			backstop = timer(BACKSTOP, () => {
 				let wanted: string[] = [];
-				try { wanted = Object.entries(read().loops).filter(([, d]) => d.run || d.launch || d.pending).map(([id]) => id); } catch {}
+				try { wanted = Object.entries(read().loops).filter(([, d]) => d.run || d.launch || d.effects.length).map(([id]) => id); } catch {}
 				for (const id of wanted) void kick(id);
 				round();
 			});

@@ -237,11 +237,11 @@ describe("drain, stop now and restart", () => {
 		await s.act("start", { id: b.id, ...w.client() });
 		await s.reconcile(b.id);
 		await s.act("drain", { id: b.id, ...w.client() }); // its loop hasn't the lock yet
-		expect(w.loops()[b.id]).toMatchObject({ run: false, pending: "SIGTERM" });
+		expect(w.loops()[b.id]).toMatchObject({ run: false, effects: [{ kind: "drain", token: null, launch: { pid: w.launches[1].pid } }] });
 		w.takeLock(b, w.launches[1].pid);
 		await s.reconcile(b.id);
 		expect(w.signals.at(-1)).toEqual({ pid: w.launches[1].pid, name: "SIGTERM", wanted: false });
-		expect(w.loops()[b.id].pending).toBeNull();
+		expect(w.loops()[b.id].effects).toEqual([]);
 	});
 
 	test("restart detaches the loop, waits for it to go, then starts at once with the same host, mode and pause", async () => {
@@ -267,6 +267,172 @@ describe("drain, stop now and restart", () => {
 		const w = world(), a = w.project("alpha"), s = w.sup();
 		for (const k of ["restart", "pause", "resume"]) expect(await kind(s.act(k, { id: a.id, ...w.client() }))).toBe("refused");
 		expect((await s.act("drain", { id: a.id, ...w.client() })).did).toBe("already");
+	});
+});
+
+describe("interrupted and undelivered actions", () => {
+	// alpha's loop launched by s and holding its lock; its pid
+	const running = async (w, s, p) => {
+		await s.act("start", { id: p.id, ...w.client() });
+		await s.reconcile(p.id);
+		const pid = w.launches.at(-1).pid;
+		w.takeLock(p, pid);
+		await s.reconcile(p.id);
+		return pid;
+	};
+	const never = () => new Promise(() => {}); // the daemon dies here
+
+	test("a crash between saving a drain, detach or restart and its signal: the next daemon sends it to that owner", async () => {
+		for (const k of ["drain", "detach", "restart"]) {
+			const w = world(), a = w.project("alpha"), s1 = w.sup({ signal: never });
+			const pid = await running(w, s1, a);
+			void s1.act(k, { id: a.id, op: "x", ...w.client() });
+			await Bun.sleep(0);
+			s1.close();
+			expect(w.loops()[a.id].effects).toEqual([{ kind: k, token: `t${pid}`, launch: null }]);
+			expect(w.signals).toEqual([]);
+			const s2 = w.sup();
+			await s2.start();
+			expect(w.signals).toEqual([{ pid, name: k === "drain" ? "SIGTERM" : "SIGUSR1", wanted: k === "restart" }]);
+			expect(w.loops()[a.id].effects).toEqual([]);
+			// a client retrying its op gets the known answer and nothing is sent twice
+			expect(await s2.act(k, { id: a.id, op: "x", ...w.client() })).toMatchObject({ did: { drain: "draining", detach: "detached", restart: "restarting" }[k] });
+			expect(w.signals).toHaveLength(1);
+			if (k === "restart") { // not stuck restarting: the old loop goes, a new one starts
+				w.exitLoop(a, pid, 0, { stopped: true });
+				await s2.reconcile(a.id);
+				await s2.reconcile(a.id);
+				expect(w.launches).toHaveLength(2);
+			}
+		}
+	});
+
+	test("a crash after the signal, before it was acknowledged: sent again to the same owner, which takes a second drain as the first", async () => {
+		const w = world(), a = w.project("alpha");
+		let stall = false;
+		const s1 = w.sup({ signal: async (...x) => { stall = true; return w.deps.signal(...x); }, flock: async () => (stall ? never() : { code: 0, fd: -1, release() {} }) });
+		const pid = await running(w, s1, a);
+		void s1.act("drain", { id: a.id, ...w.client() });
+		await Bun.sleep(0);
+		s1.close();
+		expect(w.loops()[a.id]).toMatchObject({ run: false, effects: [{ kind: "drain" }] });
+		const s2 = w.sup();
+		await s2.start();
+		expect(w.signals.map((x) => [x.pid, x.name])).toEqual([[pid, "SIGTERM"], [pid, "SIGTERM"]]);
+		expect(w.loops()[a.id].effects).toEqual([]);
+	});
+
+	test("a signal that doesn't take is kept, not reported delivered, and the backstop sends it again", async () => {
+		const w = world(), a = w.project("alpha");
+		let fails = 3; // the action's attempt, the reconcile it queues and the next one
+		const s = w.sup({ signal: async (...x) => { const r = await w.deps.signal(...x); return fails-- > 0 ? false : r; } });
+		const pid = await running(w, s, a);
+		await s.start();
+		const r = await s.act("drain", { id: a.id, ...w.client() });
+		expect(r).toMatchObject({ did: "draining", desired: { run: false, effects: [{ kind: "drain", token: `t${pid}` }] } });
+		await s.reconcile(a.id);
+		expect((await s.list()).loops[0].observed.act).toBe("running"); // not draining: it wasn't told yet
+		expect(w.signals).toHaveLength(3);
+		await w.advance(s, 10_000);
+		await Bun.sleep(0);
+		expect(w.signals).toHaveLength(4);
+		expect(w.loops()[a.id].effects).toEqual([]);
+		expect((await s.list()).loops[0].observed.act).toBe("draining");
+	});
+
+	test("an owed signal is never sent to a replacement owner: the loop it was for stopped and another took the lock", async () => {
+		const w = world(), a = w.project("alpha");
+		const s = w.sup({ signal: async () => false });
+		const pid = await running(w, s, a);
+		await s.act("detach", { id: a.id, ...w.client() });
+		expect(w.loops()[a.id].effects).toHaveLength(1);
+		w.exitLoop(a, pid, 0);
+		w.live.add(999); w.takeLock(a, 999); // started by hand
+		const s2 = w.sup();
+		await s2.start();
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[a.id].effects).toEqual([]);
+		// and stopped with no replacement: dropped, the loop reported stopped
+		const b = w.project("beta"), bp = await running(w, s, b);
+		await s.act("drain", { id: b.id, ...w.client() });
+		w.exitLoop(b, bp, 0, { stopped: true });
+		await s.reconcile(b.id);
+		expect(w.loops()[b.id].effects).toEqual([]);
+		expect((await s.list()).loops.find((l) => l.id === b.id).observed.act).toBe("stopped");
+	});
+
+	test("a resume saved before its paused file was removed: the next daemon removes it", async () => {
+		const w = world(), a = w.project("alpha"), s1 = w.sup();
+		const pid = await running(w, s1, a);
+		await s1.act("pause", { id: a.id, ...w.client() });
+		s1.close();
+		// what loops.json holds when the daemon dies between the resume's save and the file's removal
+		const file = JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8"));
+		Object.assign(file.loops[a.id], { paused: false, revision: file.loops[a.id].revision + 1, effects: [{ kind: "resume", token: `t${pid}`, launch: null }] });
+		writeFileSync(join(w.home, "loops.json"), JSON.stringify(file));
+		expect(existsSync(join(a.st, "paused"))).toBe(true);
+		await w.sup().start();
+		expect(existsSync(join(a.st, "paused"))).toBe(false);
+		expect(w.loops()[a.id]).toMatchObject({ paused: false, effects: [] });
+	});
+
+	test("while starting: a resume reaches the launch's loop once it holds the lock, across a daemon crash; a launch that never took it owes nothing", async () => {
+		const w = world(), a = w.project("alpha"), s1 = w.sup();
+		await s1.act("start", { id: a.id, paused: true, ...w.client() });
+		await s1.reconcile(a.id);
+		const pid = w.launches[0].pid;
+		expect(argsOf(w.launches[0])).toContain("--pause");
+		expect((await s1.act("resume", { id: a.id, ...w.client() })).desired.effects).toEqual([{ kind: "resume", token: null, launch: { at: w.now(), pid } }]);
+		s1.close();
+		const s2 = w.sup();
+		await s2.start();
+		w.takeLock(a, pid);
+		writeFileSync(join(a.st, "paused"), JSON.stringify({ run: pid * 10 })); // what run --pause does
+		await s2.reconcile(a.id);
+		expect(existsSync(join(a.st, "paused"))).toBe(false);
+		expect(w.loops()[a.id].effects).toEqual([]);
+		// beta: drained while starting, its launch exits before the lock and a hand-started loop takes it
+		const b = w.project("beta");
+		await s2.act("start", { id: b.id, ...w.client() });
+		await s2.reconcile(b.id);
+		await s2.act("drain", { id: b.id, ...w.client() });
+		w.exitLoop(b, w.launches[1].pid, 1);
+		w.live.add(998); w.takeLock(b, 998);
+		await s2.reconcile(b.id);
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[b.id].effects).toEqual([]);
+	});
+
+	test("a launch with no recorded pid is matched by when its owner took the lock", async () => {
+		const w = world(), a = w.project("alpha"), s1 = w.sup();
+		await running(w, s1, a);
+		s1.close();
+		const t0 = w.now(), file = JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8"));
+		Object.assign(file.loops[a.id], { launch: { at: t0, pid: null } }); // died before the spawn returned its pid
+		writeFileSync(join(w.home, "loops.json"), JSON.stringify(file));
+		rmSync(join(a.st, "loop.lock"), { recursive: true });
+		const s2 = w.sup();
+		await s2.act("detach", { id: a.id, ...w.client() });
+		mkdirSync(join(a.st, "loop.lock"));
+		w.live.add(997);
+		writeFileSync(join(a.st, "loop.lock/owner.json"), JSON.stringify({ pid: 997, protocol: 2, token: "late", run: 1, at: t0 + 5 }));
+		await s2.reconcile(a.id);
+		expect(w.signals.map((x) => [x.pid, x.name])).toEqual([[997, "SIGUSR1"]]);
+	});
+
+	test("a loops.json from before effects: its waiting drain becomes one", async () => {
+		const w = world(), a = w.project("alpha"), s1 = w.sup();
+		await s1.act("start", { id: a.id, ...w.client() });
+		await s1.reconcile(a.id);
+		s1.close();
+		const file = JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8")), e = file.loops[a.id];
+		delete e.effects;
+		Object.assign(e, { run: false, stop: "drain", pending: "SIGTERM" });
+		writeFileSync(join(w.home, "loops.json"), JSON.stringify(file));
+		const s2 = w.sup();
+		w.takeLock(a, w.launches[0].pid);
+		await s2.start();
+		expect(w.signals.map((x) => x.name)).toEqual(["SIGTERM"]);
 	});
 });
 
