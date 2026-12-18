@@ -4,7 +4,7 @@
 -- shellIssues entry), detail }); sends host-checked data: issue "<dir>\n<id>" as the selection moves, issue-act
 -- "<dir>\n<id>\n<act>" from a row's menu or keys, and the sheet's.
 -- Kept per project (Browser.ui), untouched by polling, restored on reload (Browser.saved/restore): search, View options,
--- folds, closed shown, selection, sheet open, each layout's scroll, Graph level and zoom.
+-- folds, closed shown, selection, sheet open, each layout's scroll, Graph level, zoom and Link's first endpoint.
 -- Rows: an acceptance-labelled issue is its parent's criterion (sheet only); a parent has listed work children, or
 -- children kata counts and none listed. Search matches a row's accessible name and tooltip (title, qualified id,
 -- priority, status); no id or P-label is drawn. Status text per View (Adaptive: below 450 px only what needs you).
@@ -56,7 +56,7 @@ function Browser.saved(): any
 	local out = {}
 	for dir, u in uis do
 		out[dir] = { q = u.q, prefs = u.prefs, shut = list(u.shut), more = list(u.more), sel = u.sel, open = u.open or nil, scroll = u.scroll,
-			gpath = if #u.gpath > 0 then u.gpath else nil, zoom = if u.zoom ~= 100 then u.zoom else nil }
+			gpath = if #u.gpath > 0 then u.gpath else nil, zoom = if u.zoom ~= 100 then u.zoom else nil, link = u.link }
 	end
 	return out
 end
@@ -88,6 +88,7 @@ function Browser.restore(t: any)
 				end
 			end
 			u.zoom = if table.find(Graph.ZOOMS, x.zoom) then x.zoom else 100
+			u.link = if type(x.link) == "string" then x.link else nil -- an unlisted one drops as the graph draws
 			u.restored = true -- scrolled back once drawn
 		end
 	end

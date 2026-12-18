@@ -1,6 +1,6 @@
 --!strict
 -- The Graph's dependency editing (tern/ui/project/links.luau, through graph.luau, browser.luau and the host's link event in
--- tern/host/project.luau) on the fake SDK: Link on the selected card kept through Open, a direction chosen and reversed,
+-- tern/host/project.luau) on the fake SDK: Link on the selected card kept through Open and a reload, a direction chosen and reversed,
 -- Cancel and Escape, the refusals (self, a parent and its own child, closed, duplicate, cycle), a confirmed link run once
 -- whatever the clicks, an edge's one confirmation and its grouped pairs (one removed, the dashed edge kept until the last),
 -- a stale pair or graph refused with nothing run, the narrow way in (the inspector's Link, a relation pressed) and the
@@ -117,9 +117,9 @@ local function rowOf(m: any, id: string): any
 	return nil
 end
 
-case("Link on the selected card, kept through Open; a direction chosen and reversed, Cancel and Escape write nothing", function(w)
+case("Link on the selected card, kept through Open and a reload; a direction chosen and reversed, Cancel and Escape write nothing", function(w)
 	scene(w)
-	local m = graph(w)
+	local m, b = graph(w)
 	for k in hits(m) do
 		yes(string.sub(k, 1, 2) ~= "l\t", `no Link before a card is selected: {k}`)
 	end
@@ -134,6 +134,15 @@ case("Link on the selected card, kept through Open; a direction chosen and rever
 	m.event(DRAW, "hit", "o\tweb")
 	same(crumbs(m), { "ballast", "WEB-142 · Account recovery" }, "a level down")
 	yes(m.node(PROMPT), "the first endpoint kept through Open")
+	-- Tern mounts the entry again (Reload on a paused entry): still choosing, the second card opens Add dependency
+	local w2 = fake.world(fake.sources)
+	scene(w2)
+	local m2 = w2.open(11, { "open", DIR }, b.saved, "project").mount
+	w2.flush()
+	has(textOf(m2, PROMPT), "Refresh the troubleshooting guide", "the first endpoint kept through a reload")
+	m2.event(DRAW, "hit", "c\tw3")
+	has(textOf(m2, DLG), "Add dependency", "the choice goes on after it")
+	w2.finish()
 	m.event(DRAW, "hit", "c\tw3")
 	yes(m.node(DLG), "Add dependency")
 	has(textOf(m, DLG), "Add dependency", "its title")
