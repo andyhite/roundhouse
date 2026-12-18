@@ -27,7 +27,7 @@ local function scene(w: any, first: string?)
 	w.respond(function(call)
 		if call.argv[3] == "issue" and call.argv[5] == "--json" then
 			return { stdout = fake.jsonEncode({ id = call.argv[4], title = `{call.cwd} {call.argv[4]}`, status = "ready", priority = 2, labels = {}, created = "2026-11-01T10:00:00Z",
-				updated = "2026-12-01T10:00:00Z", blockedBy = {}, blocks = {}, children = {}, attachments = {}, body = `The body of {call.argv[4]}.`, comments = {} }) }
+				updated = "2026-12-01T10:00:00Z", blockedBy = {}, blocks = {}, children = {}, attachments = {}, body = `The body of {call.argv[4]}.`, bodyMd = { { t = "div", c = "rhq-text rhq-md-p", x = `The body of {call.argv[4]}.` } }, comments = {} }) }
 		end
 		return if table.find(call.argv, "supervise") then { status = 0, stdout = '{"projects":[]}' } else nil
 	end)

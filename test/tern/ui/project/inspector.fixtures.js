@@ -7,6 +7,8 @@
 //   det-n601-gone: the same read again after the first comment was removed: the reply's target is gone
 //   det-win:       kite's win, a parent: its children (one closed), no comments and no attempts yet
 //   det-k1:        kite's k1; det-k1-2: kite-2's own k1 (the same id, another issue)
+//   det-md-*:      n601's read with another description: rich (every construct), hostile (unsafe links, an image, raw HTML), plain (long
+//                  line, unsupported syntax, unclosed fence), blank and evil (text built to be slow, deeply nested)
 //   proj-mix, det-mix: kite's mix, a parent, as the list (real towerView output, its loop running) and the detail read
 //                  it from the same kata issues: a revision its session works on, a failed check, a dependency on an
 //                  open issue, a question that needs you, an implementation whose session runs the check (Verifying:
@@ -119,6 +121,13 @@ async function read(project, id, logged) {
 	return out.join("");
 }
 
+// n601 read again with another description: the issue's own fields, the description as `roundhouse issue --json` hands it over
+async function described(body) {
+	const saved = SHOWN.kite.n601.issue.body;
+	SHOWN.kite.n601.issue.body = body;
+	try { return await read("kite", "n601", LOG); } finally { SHOWN.kite.n601.issue.body = saved; }
+}
+
 export async function fixtures() {
 	const gone = await (async () => {
 		const saved = SHOWN.kite.n601;
@@ -126,6 +135,13 @@ export async function fixtures() {
 		try { return await read("kite", "n601", LOG); } finally { SHOWN.kite.n601 = saved; }
 	})();
 	return {
+		"det-md-rich": await described("# Plan\n\nReopen **each** window *once*; see `restore()` and [the doc](https://example.com/doc).\nSecond line.\n\n"
+			+ "1. First\n2. Second\n   - nested point\n- [x] done step\n- [ ] open step\n\n> quoted **note**\n\n```lua\n  local x = 1\n**not bold** [x](javascript:alert(1))\n\tkept\n```\n\n---\n"),
+		"det-md-hostile": await described("[click](javascript:alert(1)) and [rel](docs/a.md) and ![pic](https://evil.example/x.png) <script>alert(1)</script> <https://example.com/a>\n\n"
+			+ "[data](data:text/html;base64,AAAA) [file](file:///etc/passwd) [ref][1]\n\n[1]: roundhouse://answer/1"),
+		"det-md-plain": await described("Just words,\nover two lines.\n\n" + "verylongwordwithoutbreaks".repeat(40) + "\n\nTitle\n=====\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n**unclosed and [broken](link and `tick\n\n```sh\nnever closed\n  still code"),
+		"det-md-blank": await described("  \n\n \t\n"),
+		"det-md-evil": await described("*a [b ".repeat(1500) + "\n\n" + "> ".repeat(40) + "deep quote\n\n" + "- ".repeat(40) + "deep list"),
 		"det-n601": await read("kite", "n601", LOG),
 		"det-n601-gone": gone,
 		"det-win": await read("kite", "win", []),

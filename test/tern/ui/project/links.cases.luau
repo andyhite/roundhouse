@@ -30,7 +30,7 @@ local function scene(w: any, held: boolean?)
 	w.respond(function(call)
 		if call.argv[3] == "issue" and call.argv[5] == "--json" then
 			return { stdout = fake.jsonEncode({ id = call.argv[4], title = call.argv[4], status = "ready", priority = 2, labels = {}, created = "2026-11-01T10:00:00Z",
-				updated = "2026-12-01T10:00:00Z", blockedBy = {}, blocks = {}, children = {}, attachments = {}, body = `The body of {call.argv[4]}.`, comments = {} }) }
+				updated = "2026-12-01T10:00:00Z", blockedBy = {}, blocks = {}, children = {}, attachments = {}, body = `The body of {call.argv[4]}.`, bodyMd = { { t = "div", c = "rhq-text rhq-md-p", x = `The body of {call.argv[4]}.` } }, comments = {} }) }
 		elseif call.argv[3] == "issue" and call.argv[5] == "blocked-by" then
 			return if held then nil else { status = 0, stdout = "ok" }
 		end

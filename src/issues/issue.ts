@@ -8,7 +8,7 @@
 //     children (childOf's: [{ id, title, and the fields the Issues list draws a status from }]), criteria (the children
 //     labelled acceptance: [{ id, title,
 //     state, label }], criteriaOf), blockedBy and blocks ([{ id, title, open }]), attachments ([{ id, name, size }] in kata's
-//     order; [] where kata has no Docbank), body, comments ([{ id (kata's uid), ref (its c:<handle>, what --reply takes),
+//     order; [] where kata has no Docbank), body, bodyMd (the body as Markdown elements for the inspector: markdown.ts), comments ([{ id (kata's uid), ref (its c:<handle>, what --reply takes),
 //     author, at, body, reply ({ id, ref, kind, author, body (its first QUOTE characters) } when it answers another comment,
 //     in one line), history (attemptsOf: null when the loop's records can't be found), publication (publicationOf in
 //     src/publish/publication.ts, from main's .roundhouse/config.json, `kata list --status all` and the plans the loop kept under the
@@ -48,6 +48,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutOf, projectState, readStateDir } from "../runtime/project-state.ts";
 import { runCommand, commands } from "../runtime/command.ts";
+import { markdownTree } from "./markdown.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { modelShown } from "../config/models.ts";
 import { loadRecords, outcomeOf } from "../loop/records.ts";
@@ -377,7 +378,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 		children: shown.children.filter((c) => isDeliverable(c)).map(childOf),
 		criteria, checklists: checklistsOf(shown, criteria),
 		blockedBy: blockedBy.map(rel), blocks: blocking.map(rel), attachments,
-		body: i.body ?? "",
+		body: i.body ?? "", bodyMd: markdownTree(i.body ?? ""),
 		comments: shown.comments.toSorted((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? "")).map((c) => ({
 			id: c.uid ?? null, ref: c.handle ?? null, author: c.author ?? null, at: c.created_at ?? null, body: c.body ?? "",
 			reply: c.reply_to_uid ? { id: c.reply_to_uid, ref: c.reply?.handle ?? null, kind: c.reply_kind ?? c.reply?.kind ?? "reply", author: c.reply?.author ?? null, body: String(c.reply?.body ?? "").slice(0, QUOTE) } : null })),

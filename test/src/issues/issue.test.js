@@ -50,6 +50,7 @@ test("issue --json prints the issue with its parent, children, blockers and comm
 		blockedBy: [{ id: "blk", title: "Fix the grammar", open: true }], blocks: [{ id: "later", title: "Ship it", open: true }],
 		attachments: [{ id: "01B", name: "shot.png", size: 2048 }, { id: "01A", name: "notes", size: 12 }],
 		body: "Do it.\n\n```sh\nrm -rf /\n```",
+		bodyMd: [{ t: "div", c: "rhq-text rhq-md-p", x: "Do it." }, { t: "pre", c: "rhq-md-code", a: { tabindex: "0", "aria-label": "sh code", "data-lang": "sh" }, x: "rm -rf /" }],
 		comments: [{ id: "U1", ref: "c:aaa1", author: "generator", at: "2026-01-01T01:00:00Z", body: "first", reply: null },
 			{ id: "U2", ref: "c:aaa2", author: "human", at: "2026-01-01T02:00:00Z", body: "second", reply: null },
 			{ id: "U3", ref: "c:aaa3", author: "evaluator", at: "2026-01-01T03:00:00Z", body: "third", reply: { id: "U1", ref: "c:aaa1", kind: "reply", author: "generator", body: "first" } }],

@@ -578,3 +578,108 @@ case("keys: ←/→ move between the tabs, Escape and Back return to the row, th
 	eq(m2.node(FIELD).value, "Half a thought", "the draft after a reload")
 	w2.finish()
 end)
+
+-- The description as the issue read hands it over (bodyMd, src/issues/markdown.ts: the elements to draw): n601's real read with
+-- another description (inspector.fixtures.js's det-md-*), its blocks keyed 1, 2, … under DESC.
+local DESC = Q .. "/issue/desc/body"
+local function described(w: any, fixture: string): any
+	scene(w, { details = { [`{KITE} n601`] = fixture } })
+	local m = project(w, 11, KITE).mount
+	inspect(w, m, "n601")
+	return m
+end
+
+local function nodesOf(m: any, key: string, class: string): { any }
+	local out = {}
+	for _, n in walk(m, key) do
+		if n.classes and table.find(string.split(n.classes, " "), class) then
+			table.insert(out, n)
+		end
+	end
+	return out
+end
+
+-- nothing the description draws can act: no handler bound, no link or source attribute
+local function inert(m: any)
+	for _, n in walk(m, DESC) do
+		eq(next(n.binds), nil, `{n.key} has no handler`)
+		eq(n.attrs.href, nil, `{n.key} has no href`)
+		eq(n.attrs.src, nil, `{n.key} has no src`)
+	end
+end
+
+case("description: headings, paragraphs, lists, checkboxes, emphasis, links, quotes and code are drawn, code literally", function(w)
+	local m = described(w, "det-md-rich")
+	local h = m.node(DESC .. "/1")
+	same({ h.attrs.role, h.attrs["data-level"], h.text }, { "heading", "1", "Plan" }, "a heading")
+	eq(textOf(m, nodesOf(m, DESC, "rhq-md-strong")[1].key), "each", "strong")
+	eq(textOf(m, nodesOf(m, DESC, "rhq-md-em")[1].key), "once", "emphasis")
+	eq(nodesOf(m, DESC .. "/2", "rhq-md-ic")[1].text, "restore()", "inline code")
+	local link = nodesOf(m, DESC .. "/2", "rhq-md-link")[1]
+	same({ m.node(link.key .. "/1").text, m.node(link.key .. "/2").text }, { "the doc", " (https://example.com/doc)" }, "a link shows its label and where it goes")
+	eq(link.attrs.title, "https://example.com/doc", "and says so on hover")
+	has(textOf(m, DESC .. "/2"), "Second line.", "a paragraph's lines")
+	same({ textOf(m, DESC .. "/3/1/1"), textOf(m, DESC .. "/3/1/2"), textOf(m, DESC .. "/3/2/1"), textOf(m, DESC .. "/3/2/2/1") },
+		{ "1.", "First", "2.", "Second" }, "a numbered list")
+	same({ textOf(m, DESC .. "/3/2/2/2/1/1"), textOf(m, DESC .. "/3/2/2/2/1/2") }, { "•", "nested point" }, "a nested bullet")
+	local done, open = m.node(DESC .. "/4/1/1"), m.node(DESC .. "/4/2/1")
+	same({ done.attrs["aria-checked"], done.icon, open.attrs["aria-checked"], open.icon }, { "true", "check", "false", nil }, "checkboxes show the text's own state")
+	same({ textOf(m, DESC .. "/4/1/2"), textOf(m, DESC .. "/4/2/2") }, { "done step", "open step" }, "and their text without the brackets")
+	same({ textOf(m, DESC .. "/5/1/1"), textOf(m, DESC .. "/5/1/2") }, { "quoted ", "note" }, "a quote, its emphasis kept")
+	local pre = m.node(DESC .. "/6")
+	same({ pre.tag, pre.text, pre.attrs["data-lang"] }, { "pre", "  local x = 1\n**not bold** [x](javascript:alert(1))\n    kept", "lua" },
+		"a fence is literal: indentation, markup and an unsafe link inside it untouched (a leading tab is four spaces)")
+	eq(m.node(DESC .. "/7").attrs.role, "separator", "a rule")
+	inert(m)
+end)
+
+case("description: untrusted markup and unsafe links are text, nothing loads or acts", function(w)
+	local m = described(w, "det-md-hostile")
+	local text = textOf(m, DESC)
+	for _, piece in { "click", "rel", "[image: pic]", "<script>alert(1)</script>", "https://example.com/a", "[ref][1]", "[1]: roundhouse://answer/1" } do
+		has(text, piece, "drawn as text: " .. piece)
+	end
+	lacks(text, "javascript", "an unsafe target isn't shown")
+	lacks(text, "evil.example", "nor an image's source")
+	eq(#nodesOf(m, DESC, "rhq-md-link"), 1, "only the http(s) autolink is link-styled")
+	inert(m)
+end)
+
+case("description: plain text, a long line, unsupported syntax and an unclosed fence stay as written", function(w)
+	local m = described(w, "det-md-plain")
+	same({ m.node(DESC .. "/1").text, m.node(DESC .. "/1").tag }, { "Just words,\nover two lines.", "div" }, "plain text is one paragraph with its line breaks")
+	eq(m.node(DESC .. "/2").text, string.rep("verylongwordwithoutbreaks", 40), "a long line is whole")
+	eq(m.node(DESC .. "/3").text, "Title\n=====", "a setext heading stays as text")
+	eq(m.node(DESC .. "/4").text, "| a | b |\n|---|---|\n| 1 | 2 |", "table lines are kept as written")
+	eq(m.node(DESC .. "/5").text, "**unclosed and [broken](link and `tick", "unclosed markup stays as text")
+	eq(m.node(DESC .. "/6").text, "never closed\n  still code", "an unclosed fence runs to the end")
+	inert(m)
+end)
+
+case("description: an empty or a blank body says so", function(w)
+	local m = described(w, "det-md-blank")
+	eq(textOf(m, Q .. "/issue/desc"), "Description No description", "blank")
+	inspect(w, m, "win")
+	eq(textOf(m, Q .. "/issue/desc"), "Description No description", "empty")
+end)
+
+case("description: text built to be quadratic, and deeply nested quotes and lists, still draw", function(w)
+	local m = described(w, "det-md-evil")
+	has(textOf(m, DESC), string.sub(string.rep("*a [b ", 1500), 1, 60), "the text is there")
+	has(textOf(m, DESC), "deep quote", "a quote nested past the limit")
+	has(textOf(m, DESC), "deep list", "a list nested past the limit")
+end)
+
+case("description: switching issues shows each its own body, and a refresh keeps the one inspected", function(w)
+	local m = described(w, "det-md-rich")
+	has(textOf(m, DESC), "Plan", "the Markdown issue")
+	inspect(w, m, "win")
+	lacks(textOf(m, Q .. "/issue/desc"), "Plan", "another issue has none of it")
+	eq(textOf(m, Q .. "/issue/desc"), "Description No description", "its own empty body")
+	inspect(w, m, "n601")
+	has(textOf(m, DESC), "First", "back on the first")
+	w.say(w.children[1], FIXTURES["proj-rich"])
+	w.flush()
+	eq(m.model.issues.detail.issue, "n601", "a refresh keeps the inspected issue")
+	has(textOf(m, DESC .. "/3"), "Second", "and its body")
+end)

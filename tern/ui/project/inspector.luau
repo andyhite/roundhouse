@@ -15,7 +15,8 @@
 -- rows opening in place on their findings, src/issues/checklists.ts); Children (deliverables) use the list row's state,
 -- else the detail's (Unknown if neither). Comments: oldest first, Reply on each, then the field.
 -- Unknown is never drawn as zero. Kept per pane: section (per project), each issue's draft (text, caret, reply
--- target), open attempts; a reload restores them (Inspector.saved). Issue text is untrusted: plain wrapped text.
+-- target), open attempts; a reload restores them (Inspector.saved). Issue text is untrusted: plain wrapped text, but for the
+-- description, which the issue read hands over as elements to draw (bodyMd: src/issues/markdown.ts; its text is only ever text).
 local kit = tern.kit
 local Sheet = require("issue-sheet")
 local Decide = require("decide")
@@ -122,6 +123,15 @@ local function facts(at: any, list: { any })
 			kit.el(dl, `{i}-l`, "dt", { text = text(f[1]) })
 			kit.el(dl, `{i}`, "dd", { class = if f[3] then "rhq-mono" else nil, text = f[2] })
 		end
+	end
+end
+
+-- The elements of a bodyMd (src/issues/markdown.ts): tag, class, text, attributes, children. Nothing in it acts.
+local function md(parent: any, nodes: any)
+	for i, n in nodes do
+		local p = table.clone(n.a or {})
+		p.class, p.text = n.c, n.x
+		md(kit.el(parent, `{i}`, n.t, p), n.k or {})
 	end
 end
 
@@ -359,8 +369,8 @@ function Inspector.draw(parent: any, s: any): any
 		end
 		local desc = kit.el(pane, "desc", "section", { class = "rhq-section" })
 		heading(desc, "h", "Description")
-		if text(v.body) ~= "" then
-			kit.el(desc, "body", "div", { class = "rhq-text", text = v.body })
+		if type(v.bodyMd) == "table" and #v.bodyMd > 0 then
+			md(kit.el(desc, "body", "div", { class = "rhq-md" }), v.bodyMd)
 		else
 			kit.el(desc, "body", "div", { class = "rhs-more", text = "No description" })
 		end

@@ -698,7 +698,9 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 		metadata: { "work.status": "ready" }, comments: [], ...extra });
 	writeFileSync(join(a.dir, "fake-kata.json"), JSON.stringify({ issues: {
 		e1: issue("e1", "Restore windows after a crash", { priority: 1, child_counts: { open: 2, total: 2 } }),
-		k1: issue("k1", "Reopen each window exactly once", { parent: { short_id: "e1", status: "open" }, body: "Reopen each project window exactly once." }),
+		k1: issue("k1", "Reopen each window exactly once", { parent: { short_id: "e1", status: "open" },
+			body: "Reopen each project window exactly once.\n\n## Steps\n\n- [x] Quit with two windows\n- [ ] Relaunch and count\n\n"
+				+ "```sh\nroundhouse restore --windows --keep-split-positions-of-all-panes\n```\n\nSee [the doc](https://example.com/r) and `x()`." }),
 		k2: issue("k2", "Keep the split positions of every pane across a restart, including the ones in background tabs", { parent: { short_id: "e1", status: "open" } }),
 		k3: issue("k3", "Publish the Homebrew formula", { priority: 3, metadata: { "work.status": "triage" } }),
 	} }));
@@ -762,6 +764,15 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 		await until(`k1's detail at the ${width} width`, () => under(".rhp-sheet .rhq-text").some((n) => n.text.includes("Reopen each project window exactly once.")), 30_000, { why: pwhy });
 		settle();
 		whole(`${width} sheet`);
+		// the Markdown description: its heading, both boxes, the code block and the link are drawn, none wider than the sheet
+		const md = { ".rhq-md-h": 1, ".rhq-md-box": 2, ".rhq-md-code": 1, ".rhq-md-link": 1 };
+		const box = under(".rhp-sheet")[0].rect;
+		for (const [sel, count] of Object.entries(md)) {
+			const nodes = under(`.rhp-sheet ${sel}`);
+			if (nodes.length !== count) seen.push(`${width} description: ${nodes.length} of ${sel}, not ${count}`);
+			for (const n of nodes) if (n.rect[0] < box[0] - 0.5 || n.rect[0] + n.rect[2] > box[0] + box[2] + 0.5) seen.push(`${width} description: ${sel} at ${n.rect} wider than its sheet ${box}`);
+		}
+		if (!under(".rhp-sheet .rhq-md-code").some((n) => n.text.includes("roundhouse restore --windows"))) seen.push(`${width} description: its code block shows no command`);
 		// narrow, the sheet takes the list's place under Back; wide, it sits beside the list
 		const narrow = panes()[0].rect[2] < 600;
 		if (under(".rhp-back").length !== (narrow ? 1 : 0)) seen.push(`${width}: Back ${narrow ? "missing over the sheet in a narrow pane" : "shown beside the list"}`);
