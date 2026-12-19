@@ -33,7 +33,7 @@ import type { ShellIssues } from "../../src/tower/issues.ts";
 import type { ShellNeeds } from "../../src/tower/needs.ts";
 import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
-import { detailLines, nextWaiting, transcriptFollow, CHOICE_LABEL, type AgentInfo, type QuestionRead, type SessionRef, type TranscriptFollow } from "./agents.ts";
+import { detailLines, transcriptFollow, waitingOutcome, CHOICE_LABEL, type AgentInfo, type QuestionRead, type SessionRef, type TranscriptFollow, type WaitingRead } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
 import { activityRows, allDialog, cellsOf, findOpen, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
@@ -204,27 +204,28 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (o.mode === "transcript") transcriptOf(o).tick();
 	}), 1_000);
 	// w: the sessions waiting on you (this Project's, or every project's on the Dashboard), the next after the one shown.
+	// A project whose view isn't fresh is asked too: its sessions listed may be out of date, so it can't be left out as empty.
 	function nextAgent() {
 		const page = top(nav), at0 = moved;
-		const pids = page.kind === "project" ? [page.id] : views().filter((v) => v.summary?.sessions.length).map((v) => v.id);
+		const pids = page.kind === "project" ? [page.id] : views().filter((v) => v.state !== "fresh" || !v.summary || v.summary.sessions.length).map((v) => v.id);
 		notice = "Looking for an agent waiting on you…";
 		void Promise.all(pids.map(async (pid) => {
-			const at = atOf(pid);
-			if ("why" in at) return [];
+			const at = atOf(pid), name = (viewOf(pid) ?? views().find((v) => v.id === pid))?.settings.name ?? pid;
+			if ("why" in at) return { project: pid, name, why: at.why };
 			const x = await opsFor(at).agentWaiting();
-			return x.ok ? x.agents.map((a) => ({ project: pid, a })) : [];
-		})).then((lists) => guard(() => {
-			const all = lists.flat(), pick = nextWaiting(all.map(({ project, a }) => ({ project, attempt: a.attempt, issue: a.issue })), nav.session);
-			const a = pick && all.find((x) => x.project === pick.project && x.a.attempt === pick.attempt)?.a;
-			if (!pick || !a) notice = page.kind === "project" ? "No agent of this project is waiting on you." : "No agent is waiting on you.";
+			return x.ok ? { project: pid, name, agents: x.agents } : { project: pid, name, why: x.error };
+		})).then((reads: WaitingRead<AgentInfo>[]) => guard(() => {
+			const { pick: found, count, none, missed } = waitingOutcome(reads, nav.session, page.kind === "project" ? "project" : "dashboard");
+			const pick = found && { project: found.project, attempt: found.a.attempt, issue: found.a.issue }, a = found?.a;
+			if (!pick || !a) notice = none;
 			else {
 				// what it waits on, in the list's words; a key pressed since keeps its place, so this only says it
-				const what = `${a.issue}'s ${a.role} ${a.question ? `asks you a question (${a.question})` : "waits for a tool approval"}${all.length > 1 ? ` · ${all.length} waiting` : ""}`;
-				if (moved !== at0) notice = `Waiting on you: ${what}. Press w again to go to it.`;
+				const what = `${a.issue}'s ${a.role} ${a.question ? `asks you a question (${a.question})` : "waits for a tool approval"}${count > 1 ? ` · ${count} waiting` : ""}`;
+				if (moved !== at0) notice = `Waiting on you: ${what}. Press w again to go to it.${missed}`;
 				else {
 					agents.set(sessionKey(pick), { info: a, error: null, at: 0, reading: false, history: agents.get(sessionKey(pick))?.history ?? null }); // shown now, read whole (its requests) at once
 					nav = { ...nav, session: overlay(pick) };
-					notice = `Next waiting agent: ${what}.`;
+					notice = `Next waiting agent: ${what}.${missed}`;
 				}
 			}
 			draw();

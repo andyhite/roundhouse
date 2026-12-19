@@ -133,6 +133,25 @@ export function nextWaiting(waiting: SessionRef[], current: { project: string; a
 	return waiting[(at + 1) % waiting.length] ?? null;
 }
 
+// One project's `agent list --waiting` for w: its waiting agents, or why it couldn't be read (its checkout unknown, the
+// command refused).
+export type WaitingRead<A extends { attempt: string; issue: string }> = { project: string; name: string } & ({ agents: A[] } | { why: string });
+// What w found across reads: the next waiting agent after current with how many wait, and what to say about the reads that
+// failed. none: the notice when nothing was found, "none waits" only when every read answered, since an unread project
+// may hold a pending decision; missed: the failed reads named with why ("" when none failed), for a notice with a pick.
+export function waitingOutcome<A extends { attempt: string; issue: string }>(reads: WaitingRead<A>[], current: { project: string; attempt: string } | null, scope: "project" | "dashboard") {
+	const found = reads.flatMap((r) => ("agents" in r ? r.agents.map((a) => ({ project: r.project, a })) : []));
+	const failed = reads.flatMap((r) => ("why" in r ? [`${r.name}: ${r.why}`] : []));
+	const ref = nextWaiting(found.map(({ project, a }) => ({ project, attempt: a.attempt, issue: a.issue })), current);
+	const pick = (ref && found.find((x) => x.project === ref.project && x.a.attempt === ref.attempt)) || null;
+	const unread = failed.join(" · ");
+	const none = !failed.length ? (scope === "project" ? "No agent of this project is waiting on you." : "No agent is waiting on you.")
+		: scope === "project" ? `Couldn't read whether an agent of this project waits on you: ${unread}`
+		: failed.length < reads.length ? `No agent waits on you in the projects read; couldn't read whether one waits in ${unread}`
+		: `Couldn't read whether an agent waits on you in ${unread}`;
+	return { pick, count: found.length, none, missed: failed.length ? ` Couldn't read whether one waits in ${unread}` : "" };
+}
+
 // A session's transcript as the overlay reads it: open() starts the first read, the one drawing the overlay may start;
 // tick() (the overlay's one-second timer) starts each later one. A result only updates the state and calls changed (a
 // redraw), which never reads again, so a read costs one process at a time, at most one per tick, whatever the results

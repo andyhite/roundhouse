@@ -3,7 +3,7 @@
 // opened on and its draft through a refusal, a permission carries the exact request and generation shown, a transcript
 // read starts at the last cursor, and the next waiting agent is the one after the session shown.
 import { describe, expect, test } from "bun:test";
-import { agentOf, nextWaiting, permitChoices, transcriptFollow, UNBOUND } from "../../../apps/tui/agents.ts";
+import { agentOf, nextWaiting, permitChoices, transcriptFollow, UNBOUND, waitingOutcome } from "../../../apps/tui/agents.ts";
 import { issueOps } from "../../../apps/tui/ops.ts";
 import { dashboard, draftOf, mayQuit, press, settledAgent, start, steerDraft } from "../../../apps/tui/state.ts";
 
@@ -140,6 +140,24 @@ describe("the session overlay's actions", () => {
 		expect(nextWaiting([a, b, c], { project: "q", attempt: "r1" })).toEqual(a); // same attempt id, another project's: told apart
 		expect(nextWaiting([b], b)).toEqual(b);
 		expect(press(start(dashboard()), { name: "w", sequence: "w" }, ctx(null)).effect).toEqual({ kind: "nextAgent" });
+	});
+
+	test("w says none waits only when every read answered; a failed read is named with why, another project's hit kept", () => {
+		const r1 = { attempt: "r1", issue: "a1" }, r2 = { attempt: "r2", issue: "b1" };
+		const p = (agents) => ({ project: "p", name: "alpha", agents }), q = (agents) => ({ project: "q", name: "beta", agents });
+		const down = { project: "q", name: "beta", why: "The daemon isn't answering." }, refused = { project: "p", name: "alpha", why: "exit 2" };
+		// all empty: none waits
+		expect(waitingOutcome([p([]), q([])], null, "dashboard")).toEqual({ pick: null, count: 0, none: "No agent is waiting on you.", missed: "" });
+		expect(waitingOutcome([p([])], null, "project").none).toBe("No agent of this project is waiting on you.");
+		// normal: the next after the one shown, across projects
+		expect(waitingOutcome([p([r1]), q([r2])], { project: "p", attempt: "r1" }, "dashboard")).toEqual({ pick: { project: "q", a: r2 }, count: 2, none: "No agent is waiting on you.", missed: "" });
+		// offline: the only read failed, so nothing says none waits
+		expect(waitingOutcome([{ ...down, project: "p", name: "alpha" }], null, "project").none).toBe("Couldn't read whether an agent of this project waits on you: alpha: The daemon isn't answering.");
+		expect(waitingOutcome([down], null, "dashboard").none).toBe("Couldn't read whether an agent waits on you in beta: The daemon isn't answering.");
+		// partial failure: the hit elsewhere is kept and the miss named; with no hit, none waits only in the projects read
+		expect(waitingOutcome([p([r1]), down], null, "dashboard")).toEqual({ pick: { project: "p", a: r1 }, count: 1, none: expect.any(String), missed: " Couldn't read whether one waits in beta: The daemon isn't answering." });
+		expect(waitingOutcome([p([]), down], null, "dashboard").none).toBe("No agent waits on you in the projects read; couldn't read whether one waits in beta: The daemon isn't answering.");
+		expect(waitingOutcome([refused, down], null, "dashboard").none).toBe("Couldn't read whether an agent waits on you in alpha: exit 2 · beta: The daemon isn't answering.");
 	});
 
 	test("agent show's answer is narrowed: a malformed one is refused, never cast", () => {

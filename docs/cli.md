@@ -405,7 +405,7 @@ Keys `1` `2` `3` switch the Project view between its Issues, its Queue and its N
 | `1`, `2`, `3` | Project: its Issues, its Queue, its Needs you. |
 | `R`, `b`, `a` | The selected issue's Run (start one, or its controls); the capacity boost on offer; answer the selected request or agent question (Enter in the request does too). |
 | `u`, `U`, `P` | Needs you: Unblock with agent (the selected question), Walk me through all (every question waiting on a reply), Plan with agent (the selected ticket's mirror), in this terminal: the view gives it the terminal and comes back as it was. |
-| `i`, `w` | A session's details: the Dashboard's selected session row, a Project's selected issue's running session, or the attempt selected in its History tab. `w`: the next session waiting on you (`agent list --waiting`; the Dashboard's every project, a Project's own), or that none waits. See below. |
+| `i`, `w` | A session's details: the Dashboard's selected session row, a Project's selected issue's running session, or the attempt selected in its History tab. `w`: the next session waiting on you (`agent list --waiting`; the Dashboard's every project with sessions or a view that isn't fresh, a Project's own), or that none waits. It says none waits only when every project's read answered: a project it couldn't read (its checkout not known now, the daemon down, the command refused) is named with why, and a session waiting in another project is still shown. See below. |
 | `L`, `d` | Graph: link two issues (L on the prerequisite, Enter on the dependent; Tab in the dialog reverses it); remove a dependency. |
 | `?` | Show or hide the keys. |
 | `q`, Ctrl-C | Quit (in a text field, `q` types). Loops and sessions keep running: quitting sends no action. |

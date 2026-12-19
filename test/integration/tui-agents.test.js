@@ -90,7 +90,7 @@ async function world() {
 		cleanup.push(() => server.stop(true));
 		return sent;
 	};
-	return { open, owner, state, runs, r1, r2, transcript, sessions, report: (r, o) => writeFileSync(r.stateFile, JSON.stringify(o)) };
+	return { open, owner, state, runs, r1, r2, transcript, sessions, daemon: d, report: (r, o) => writeFileSync(r.stateFile, JSON.stringify(o)) };
 }
 
 const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
@@ -229,6 +229,17 @@ describe("the session overlay in the terminal views", () => {
 		await t.waitFor("Session · tab · r2");
 		await t.waitFor("It asks you a question (c1)");
 		shot(t, "agents-next-waiting");
+	}, 60_000);
+
+	test("w with the daemon gone says it couldn't read, never that none waits", async () => {
+		const w = await world(), t = await w.open();
+		w.report(w.r2, asking);
+		await t.waitFor("Window restoration");
+		await w.daemon.stop();
+		await t.send("w");
+		await t.waitFor("Couldn't read whether an agent of this project waits on you");
+		expect(t.screen()).not.toContain("No agent of this project is waiting on you.");
+		shot(t, "agents-next-offline");
 	}, 60_000);
 
 	// S23c: at the 80×24 floor a request far longer than the sheet scrolls in a box of its own; the scopes and Cancel
