@@ -1,8 +1,10 @@
 # S07a: RPC-UI worker safety
 
 Safety proof for `roundhouse#j9wk`, required before S08. It closes the five [S02 gaps](transport.md#missing-guarantees-block-s08)
-with an isolated probe and states the contract S08 and S10 build on. The probe is an experiment, not the S10 host: its
-owner lives under `test/`, and nothing in the loop runs it.
+with an isolated probe and states the contract S08 and S10 build on. S10 (`roundhouse#s2rf`) made the probe's owner the
+production one: the owner, its cleanup and the process helper live in `src/integrations/headless/`, the headless host
+(`roundhouse run --host headless`) starts one per attempt, and the probe now exercises that production code. See
+[The production host](#the-production-host-s10).
 
 ## Recommendation
 
@@ -23,8 +25,8 @@ Both are below, under [Changes made](#changes-made). Two limits remain, and neit
 guarantee, with the process identities and execution counts behind it. Its exit status is 1 if any guarantee fails. A full
 run takes about five minutes. The redacted report from the run for this issue is attached to `roundhouse#j9wk`.
 
-The cleanup's evidence rules (`test/integration/worker-safety/cleanup.js`) also run in-process, in
-`test/integration/worker-safety/cleanup.test.js`, part of the check. That test answers every `ps`, responsibility and
+The cleanup's evidence rules (`src/integrations/headless/cleanup.ts`) also run in-process, in
+`test/src/integrations/headless/cleanup.test.js`, part of the check. That test answers every `ps`, responsibility and
 `lsof` call and every signal from a fake process table, so each lookup failure is injected deterministically and no real
 process is signalled. The probe's `crash` and `unproven` scenarios were rerun on the fail-closed owner for `roundhouse#663f`
 (omp 19.8.2, Bun 1.4.5, macOS 27.0.1 on arm64): every guarantee passed.
@@ -40,7 +42,7 @@ process is signalled. The probe's `crash` and `unproven` scenarios were rerun on
 - **Participants:** a supervisor starts a loop. The loop starts the attempt's owner detached, in a session of its own,
   then attaches as a client. A separate client also attaches. Each is a separate process
   (`test/integration/worker-safety/participant.js`), so the probe can kill any one of them alone.
-- **Owner:** `test/integration/worker-safety/owner.js`, one per attempt; see the contract.
+- **Owner:** `src/integrations/headless/owner.ts` (until S10, a probe copy under `test/`), one per attempt; see the contract.
 - **Identity:** a process is its pid plus its start time (`ps -o lstart`). A reused pid is never the same process.
 - **Counts:** the scripted server counts every model request. Commands append to a counter file when they start and end.
   Cost is read from the extension's state file.
@@ -107,7 +109,7 @@ process is signalled. The probe's `crash` and `unproven` scenarios were rerun on
 ### Cleanup and replacement
 
 - **Owned processes.** On macOS, a process belongs to the attempt if its responsible process is the owner. The owner is
-  started through `posix_spawn` with responsibility disclaimed (`worker-safety/proc.c`). Everything omp starts then
+  started through `posix_spawn` with responsibility disclaimed (`src/integrations/headless/proc.c`). Everything omp starts then
   reports the owner as responsible, at any depth, through `setsid`, `setpgid` and reparenting to launchd. omp's own
   per-user daemon disclaims itself, so it is not the attempt's and it survived. The owner's own short-lived queries
   (`ps`, `lsof`) are excluded.
@@ -208,6 +210,35 @@ process is signalled. The probe's `crash` and `unproven` scenarios were rerun on
 - A real model or provider, and a real `kata`.
 - Compaction, and subagents' own processes. Subagents run inside omp, so their commands are attributed like the main
   agent's.
-- The production host (S10), the daemon (S11) and the loop's use of the owner. None of them exists yet.
+- The daemon (S11) starting a loop's owners itself, and Linux or Windows attribution.
 - Several attempts sharing one checkout. Each attempt is attributed through its own owner, but a suspect in a shared
   checkout would block every attempt there.
+
+## The production host (S10)
+
+`src/integrations/headless-host.ts` is the `ExecutionHost` for `roundhouse run --host headless` (macOS only; elsewhere the
+loop refuses to start, nothing claimed). It keeps the contract above, with these choices:
+
+- **Files.** Each attempt is a folder, `<state dir>/workers/<attempt>/` (the attempt is the run's launch token): `spec.json`
+  (what the owner runs), `owner.lock`, `owner.json`, `journal.jsonl`, `lineage.json`, `services.jsonl`, `omp<N>.stderr`
+  and `owner.log` (`src/integrations/headless/worker.ts`). The owner's socket is under the temp dir, in a folder only the
+  user can open. The session finds its services registry in `ROUNDHOUSE_SERVICES`.
+- **Start.** The loop writes the spec, then starts `proc exec-disclaimed bun owner.ts <spec>` detached, in a session of its
+  own, so killing the loop, its supervisor or a client leaves the owner, omp and its command running. The helper is
+  compiled from `proc.c` with `cc` once per source into `<state home>/bin/`. A launch is done once the owner records
+  omp's start; an owner that can't start omp records `failed`, removes its lock and ends, so a failed launch leaves no
+  process. A launch with no answer in 30 s is a timeout: the loop adopts it later only by its launch token.
+- **Bounded output.** Each launch's stderr keeps 1 MiB and the journal 32 MiB. Past them omp's output is counted in the
+  record (`dropped`), not kept; owner events are always journaled, and attached clients still get every frame.
+- **Outcomes.** A clean exit finalizes as any session does. An uncertain exit whose cleanup was proven (`replaceable`)
+  finalizes as a failed session: the worktree is kept, the claim is released and it counts as an infrastructure
+  failure. Nothing reopens it or sends its prompt again, and the owner doesn't linger for a `recover` (`lingerMs` 0). A
+  `blocked` cleanup or a lost owner blocks the run: the claim, worktree and attempt folder stay, the reason names what
+  to check (the cleanup's `why`, or the owner's last lineage), and a blocked run stays blocked across loop restarts.
+- **Continuity.** A restarted loop follows a live worker by its attempt folder: one owner, one omp, one prompt. A client
+  (`roundhouse worker follow`) only observes; killing it changes nothing. `roundhouse worker abort` cancels the current
+  turn of one worker through the owner's frame gate.
+- **Evidence.** `test/integration/headless.test.js` drives `run --host headless` with `tern` absent from PATH, a fake
+  rpc-ui omp and the real owner and helper: the generator and evaluator workflow, killing the loop, a client and the
+  owner, background children and a registered service on a crash, a failed launch and an unproven cleanup.
+  `test/src/loop/host-lifecycle.test.js` runs S07's lifecycle suite on this host in-process.

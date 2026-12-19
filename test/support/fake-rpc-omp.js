@@ -16,15 +16,27 @@
 //   { "do": "crash", "code": N }            exits N now, mid-turn, with no prompt_result
 //   { "do": "hang" }                        never finishes the turn (the heartbeat is still answered)
 // The tool's own stdout is discarded (it would be omp's protocol stream); its stderr is inherited.
+// Session mode (env FAKE_SESSION_OMP = the loop fixture's terminal fake omp, test/support/loop-fixture.js): the prompt frame's
+// message is run as that fake's prompt (this process's arguments minus `--mode rpc-ui`, then the message), so its release/land/exit
+// controls decide the turn: exit 0 ends it with prompt_result, any other exit is a crash mid-turn. Stdin EOF kills only the fake's
+// own process, as omp's death does; what it started stays.
 import { readFileSync, writeFileSync } from "node:fs";
 
+const sessionOmp = process.env.FAKE_SESSION_OMP;
+let session = null;
 const script = process.env.FAKE_RPC_JSON ? JSON.parse(process.env.FAKE_RPC_JSON) : process.env.FAKE_RPC ? JSON.parse(readFileSync(process.env.FAKE_RPC, "utf8")) : {};
 const emit = (f) => process.stdout.write(`${JSON.stringify(f)}\n`);
 
-async function turn(id) {
+async function turn(id, message) {
 	emit({ type: "response", command: "prompt", id, success: true });
 	emit({ type: "agent_start" });
 	emit({ type: "turn_start" });
+	if (sessionOmp) {
+		const args = process.argv.slice(2).filter((a, i, all) => a !== "rpc-ui" && !(a === "--mode" && all[i + 1] === "rpc-ui"));
+		session = Bun.spawn([sessionOmp, ...args, message], { stdio: ["ignore", "ignore", "inherit"] });
+		const code = await session.exited;
+		if (code !== 0) process.exit(code);
+	}
 	let calls = 0;
 	for (const step of script.steps ?? []) {
 		if (step.do === "sh") {
@@ -54,7 +66,8 @@ for await (const chunk of process.stdin) {
 		buf = buf.slice(i + 1);
 		const f = JSON.parse(line);
 		if (f.type === "get_state") emit({ type: "response", command: "get_state", id: f.id, success: true, data: { isStreaming: false } });
-		else if (f.type === "prompt") void turn(f.id); // any other frame (abort, a permission answer) is ignored
+		else if (f.type === "prompt") void turn(f.id, f.message); // any other frame (abort, a permission answer) is ignored
 	}
 }
+session?.kill("SIGKILL");
 process.exit(0); // stdin closed (its owner is gone): like omp, stop whatever the turn was doing

@@ -26,6 +26,7 @@ export interface HeadlessHostDeps {
 }
 
 const MiB = 1024 * 1024;
+export const NO_ORPHANS = "BUN_FEATURE_FLAG_NO_ORPHANS";
 // A path that exists; throws on any other failure (an unreadable folder is "can't be asked", never "absent").
 function has(path: string): boolean {
 	try { statSync(path); return true; } catch (e) { if (errCode(e) === "ENOENT") return false; throw e; }
@@ -69,7 +70,9 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 			throw e;
 		}
 		const env: Record<string, string> = { [SERVICES_VAR]: f.services };
-		for (const [k, v] of Object.entries({ ...deps.env, ...invocation.vars })) if (v !== undefined) env[k] = v;
+		// Not BUN_FEATURE_FLAG_NO_ORPHANS (a loop run under `bun --no-orphans` has it): it ties a Bun process to its parent,
+		// and omp and what it starts must outlive this loop as the owner does.
+		for (const [k, v] of Object.entries({ ...deps.env, ...invocation.vars })) if (v !== undefined && k !== NO_ORPHANS) env[k] = v;
 		const spec: OwnerSpec = {
 			attempt: token, dir, socket: socketPath(token, uid), cwd, argv: invocation.argv, env,
 			prompt: invocation.rpc.prompt, start: invocation.rpc.start, resume: invocation.rpc.resume,

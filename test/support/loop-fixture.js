@@ -6,7 +6,7 @@ import { test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { makeGateway } from "../../src/integrations/gateway.ts";
 import { signalLoop } from "../../src/loop/signals.ts";
 import { findShell } from "../../src/runtime/platform.ts";
@@ -201,6 +201,8 @@ exit 0
 // an evaluator publishes that commit with the loop's own `roundhouse merge` (its output in merge-<id>.log) and closes the issue.
 const fakeOmp = `#!/bin/sh
 [ "$1 $2" = "auth-gateway stdio" ] && exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-gateway.js"))}
+# --mode rpc-ui (the headless host): test/support/fake-rpc-omp.js speaks the protocol and, on the owner's prompt frame, runs this same script as a terminal session, so release/land/exit/started act as below.
+case " $* " in *" --mode rpc-ui "*) FAKE_SESSION_OMP=$0 exec ${JSON.stringify(bun)} ${JSON.stringify(join(import.meta.dir, "fake-rpc-omp.js"))} "$@" ;; esac
 if [ "$1" = --version ]; then
 	[ -e "$FAKE_DIR/omp-version-fails" ] && { echo "omp crashed" >&2; exit 1; }
 	[ -e "$FAKE_DIR/omp-version" ] && { cat "$FAKE_DIR/omp-version"; exit 0; }
@@ -212,6 +214,7 @@ if [ "$1" = worktree ]; then
 	src=; path=; commit=; next=
 	for a; do [ "$next" = C ] && src=$a; next=; [ "$a" = -C ] && next=C; path=$commit; commit=$a; done
 	git -C "$src" worktree add -q -f --detach "$path" "$commit" || exit
+	[ -e "$FAKE_DIR/break-omp" ] && [ "\${path##*/}" != .main-check ] && chmod a-x "$0" # a session's worktree made: the next launch of omp finds no executable (its PATH has no other omp)
 	[ -e "$FAKE_DIR/clone-fallback" ] && { echo "warning: worktree clone fell back to plain checkout: not supported" >&2; exit 0; }
 	git -C "$src" ls-files --others --ignored --exclude-standard | while IFS= read -r f; do
 		case $f in */) continue ;; esac
@@ -252,6 +255,8 @@ echo "$(pwd) $ROUNDHOUSE_MANAGED $ROUNDHOUSE_SESSION $(command -v roundhouse)" >
 printf '%s' "$PATH" > "$FAKE_DIR/omp-$id.path"
 printf '%s\n' "$@" > "$FAKE_DIR/omp-$id.argv.tmp"
 mv "$FAKE_DIR/omp-$id.argv.tmp" "$FAKE_DIR/omp-$id.argv"
+echo "$$" >> "$FAKE_DIR/omp-$id.starts"
+[ -e "$FAKE_DIR/script-$id" ] && . "$FAKE_DIR/script-$id" # extra steps a process test scripts (background children, a crash: exit N)
 t="$FAKE_DIR/no-transcript.jsonl"
 if [ -e "$FAKE_DIR/cost-$id" ]; then
 	t="$FAKE_DIR/t-$id-$$.jsonl"
@@ -339,7 +344,7 @@ export function refuseFileLinks() {
 // ownTool: run a private copy of the tool, so a test can change its source under a running loop.
 // name: the repo's folder name (the Tern block shows sections by it).
 // model: a git model (test/support/git-model.js) the repo is made in, for an in-process loop that runs no git (test/support/loop-harness.js).
-export async function fixture(config = {}, { ownTool = false, name = "repo", model = null } = {}) {
+export async function fixture(config = {}, { ownTool = false, name = "repo", model = null, tern = true } = {}) {
 	const dir = realpathSync(mkdtempSync(join(base, "fx-")));
 	const repo = join(dir, name), bin = join(dir, "bin"), fake = join(dir, "fake");
 	for (const d of [repo, bin, join(fake, "tabs"), join(dir, "home")]) mkdirSync(d, { recursive: true });
@@ -352,7 +357,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 	const tool = ownTool ? join(dir, "tool") : join(import.meta.dir, "../..");
 	if (ownTool) { for (const d of [...TOOL_DIRS, "package.json", "plugin.toml"]) cpSync(join(import.meta.dir, "../..", d), join(tool, d), { recursive: true }); }
 	put(join(bin, "kata"), fakeKata);
-	put(join(bin, "tern"), fakeTern);
+	if (tern) put(join(bin, "tern"), fakeTern);
 	put(join(bin, "omp"), fakeOmp);
 	for (const name of ["caffeinate", "loginctl"]) put(join(bin, name), "#!/bin/sh\nexit 0\n");
 	put(join(bin, "ioreg"), `#!/bin/sh\necho '  "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes})'\n`); // unlocked, as macOS reads it
@@ -370,7 +375,7 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		USERPROFILE: join(dir, "home"), APPDATA: join(dir, "home", "AppData", "Roaming"), LOCALAPPDATA: join(dir, "home", "AppData", "Local"),
 	} : {};
 	const env = noFsmonitor({
-		...winEnv, PATH: [bin, guard, process.env.PATH].join(delimiter), HOME: join(dir, "home"), FAKE_DIR: fake,
+		...winEnv, PATH: (tern ? [bin, guard, process.env.PATH] : [bin, dirname(bun), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).join(delimiter), HOME: join(dir, "home"), FAKE_DIR: fake,
 		PI_CODING_AGENT_SESSION_DIR: fake, // omp's session directory: the fake omp writes its transcripts there, the only place ompUsage reads
 		ROUNDHOUSE_TIME_SCALE: "0.05", // the loop's 1-5 s polls take 50-250 ms
 		ROUNDHOUSE_ROUNDS: join(fake, "rounds.log"), // fx.rounds() waits on these
@@ -414,10 +419,12 @@ export async function fixture(config = {}, { ownTool = false, name = "repo", mod
 		release: (id = "g1") => writeFileSync(join(fake, `release-${id}`), ""),
 		// detached: its own process group, which cleanup() kills whole, so a loop the wrapper started is gone
 		// even if it was killed before writing loop.lock/owner.json (kill9 finds the loop only through that).
-		spawn(args, stdin = "ignore", extraEnv = {}, cwd = repo) {
+		// noOrphans false: a loop whose owner and omp must outlive it (headless workers, test/integration/headless.test.js): the flag
+		// would end an owner whose loop was killed, as the production owner never is.
+		spawn(args, stdin = "ignore", extraEnv = {}, cwd = repo, noOrphans = true) {
 			// --no-orphans: a loop whose test run was killed exits (and kills its children) rather than run on, and
 			// once its fixture is removed find the real kata, tern and omp on PATH
-			const p = Bun.spawn([bun, "--no-orphans", join(tool, "bin/roundhouse"), ...args], { cwd, env: { ...env, ...extraEnv }, stdin, stdout: "pipe", stderr: "pipe", detached: !windows });
+			const p = Bun.spawn([bun, ...(noOrphans ? ["--no-orphans"] : []), join(tool, "bin/roundhouse"), ...args], { cwd, env: { ...env, ...extraEnv }, stdin, stdout: "pipe", stderr: "pipe", detached: !windows });
 			const run = { p, out: "", err: "", send: (text) => { p.stdin.write(text); p.stdin.flush(); } };
 			const pump = async (stream, key) => { const dec = new TextDecoder(); for await (const c of stream) run[key] += dec.decode(c, { stream: true }); };
 			run.pumped = Promise.all([pump(p.stdout, "out"), pump(p.stderr, "err")]);
