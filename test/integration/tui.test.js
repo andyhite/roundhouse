@@ -195,12 +195,16 @@ async function fleet({ empty = false } = {}) {
 	return { fx, views, open, hold: (name) => writeFileSync(join(home, `hold-${name}`), ""), release: (name) => rmSync(join(home, `hold-${name}`)) };
 }
 const shot = (t, name) => { const dir = process.env.TUI_EVIDENCE; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
-// Selects the table's row of name (a project row's name follows its fold mark).
+// Selects the table's row of name (a project row's name follows its fold mark), waiting for each move to draw: a loaded
+// machine draws later than a fixed pause, and a stale screen would walk past the row.
 async function pick(t, name) {
 	await t.send("\x1b[H"); // Home
+	await t.settle(300);
 	for (let i = 0; i < 12; i++) {
-		if (chosen(t).startsWith(name)) return;
+		const was = chosen(t);
+		if (was.startsWith(name)) return;
 		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t) !== was, 5_000).catch(() => { throw new Error(`no row ${name}\n${t.screen()}`); });
 	}
 	throw new Error(`no row ${name}\n${t.screen()}`);
 }
