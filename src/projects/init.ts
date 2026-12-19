@@ -34,6 +34,7 @@ import { readJson, readJsonSafe } from "../runtime/files.ts";
 import { lockLocation, lockTool, noLockTool, ternVersion, toolFindings } from "../runtime/platform.ts";
 import { runCommand } from "../runtime/command.ts";
 import { linkTool, removeLegacyKataLink } from "../integrations/links.ts";
+import { readRegistry } from "./registry.ts";
 
 const usage = "usage: roundhouse init [--check <command>] [--project <name>] [--worktrees <path>] [--reconnect <uuid> | --new]";
 const tool = TOOL;
@@ -47,10 +48,11 @@ const FLAGS: Record<string, "check" | "project" | "worktrees" | "reconnect" | un
 
 // The warnings (each with its fix) and next steps a run reports, apart, for src/projects/project.ts to hand the Tern block.
 export interface InitSteps { warnings: string[]; next: string[] }
-// flock: how the identity's setup lock is asked for (withSetupLock's default: fileLock).
-export interface InitDeps extends CliDeps { symlink?: typeof symlinkSync; report?: (steps: InitSteps) => void; flock?: Flock }
+// flock: how the identity's setup lock is asked for (withSetupLock's default: fileLock). expect: the listed project the
+// checkout must still be (src/projects/project.ts setup --expect); checked under that lock before anything is written.
+export interface InitDeps extends CliDeps { symlink?: typeof symlinkSync; report?: (steps: InitSteps) => void; flock?: Flock; expect?: string }
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {}, flock }: InitDeps): Promise<number> {
+export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, symlink = symlinkSync, report = () => {}, flock, expect }: InitDeps): Promise<number> {
 	// A refusal says what this run left on disk, so a rerun (or a cleanup) starts from what's really there.
 	const wrote: string[] = [];
 	let code = 0;
@@ -126,7 +128,17 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		};
 		if (opts.reconnect !== undefined || fresh) await identity();
 		else {
-			const s = await withSetupLock(checkout, () => projectState(checkout, { env, run }), { env, flock });
+			const s = await withSetupLock(checkout, async () => {
+				const s = await projectState(checkout, { env, run });
+				// The preflight's checkout can be swapped before init runs (setup awaits git status between): read it again here.
+				if (expect !== undefined) {
+					let listed = false;
+					try { listed = readRegistry(env, platform).projects.some((m) => m.id === expect); } catch (e) { fail(`can't read the project list: ${messageOf(e)}.`); }
+					if (!listed) fail(`project ${expect} isn't listed any more.`);
+					if (!s.ok || s.id !== expect || s.moved || real(here) !== main) fail(`${here} isn't project ${expect}'s checkout any more${s.ok ? ` (it holds ${s.id})` : ""}.`);
+				}
+				return s;
+			}, { env, flock });
 			if (!s.ok && s.kind !== "absent") fail(`${s.why}. ${s.next}`);
 		}
 		// kata: the project this repo's issues live in.

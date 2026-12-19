@@ -26,7 +26,8 @@
 //   its failure (exit 1); field is "project" when init refused the project name (another checkout's kata project), so the
 //   block asks for another, else null. --expect binds it to a listed project (the Dashboard's Set up): unless UUID is still
 //   listed, its record's checkout still holds it and DIR is that checkout, it refuses (exit 1) before writing anything, so a
-//   checkout that moved, was replaced or was removed while the form was open is never set up in its place.
+//   checkout that moved, was replaced or was removed while the form was open is never set up in its place. That check runs
+//   before git status, then again in init under its setup lock before init's first write (a swap in between is refused too).
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -212,8 +213,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 		const check = opt.get("--check"), name = opt.get("--project"), expected = opt.get("--expect");
 		if (!dir || !check || (expected !== undefined && !isUuid(expected))) return out({ ok: false, error: usage }, 2);
-		// Why dir isn't where the listed project `expected` is now, or null. Read before any write.
-		// shortcut: checked once before init, not again under init's setup lock; a swap in that instant isn't caught.
+		// Why dir isn't where the listed project `expected` is now, or null. Read before any write; init checks it again.
 		const notThere = async (id: string): Promise<string | null> => {
 			let listed: boolean;
 			try { listed = readRegistry(env, platform).projects.some((m) => m.id === id); } catch (e) { return `can't read the project list: ${messageOf(e)}.`; }
@@ -245,7 +245,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (!before) return out({ ok: false, wrote: [], output: "", error: `${dir} isn't a git checkout.` }, 1);
 		const so: string[] = [], se: string[] = [];
 		let code: number, steps: InitSteps = { warnings: [], next: [] };
-		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, flock, stdout: (t) => so.push(t), stderr: (t) => se.push(t), report: (r) => { steps = r; } }); } catch (e) { code = 1; se.push(messageOf(e)); }
+		try { code = await init({ argv: ["init", "--check", check.trim(), ...(name ? ["--project", name.trim()] : [])], cwd: dir, env, run, flock, expect: expected, stdout: (t) => so.push(t), stderr: (t) => se.push(t), report: (r) => { steps = r; } }); } catch (e) { code = 1; se.push(messageOf(e)); }
 		const o = so.join("\n").trim(), er = se.join("\n").trim();
 		const after = (await status()) ?? new Map<string, string>();
 		const wrote = [...after.keys()].filter((f) => before.get(f) !== after.get(f)).sort();

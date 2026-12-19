@@ -294,6 +294,39 @@ test("setup --expect: a listed project's checkout that moved, was replaced, remo
 	expect(existsSync(join(old, ".kata.toml"))).toBe(false);
 });
 
+test("setup --expect: a checkout swapped, or the project unlisted, while setup reads git status is refused under init's lock with nothing written", async () => {
+	const { w, home, code, repo, project } = fixture();
+	const UA = "aaaaaaaa-0000-4000-8000-00000000000a", UB = "bbbbbbbb-0000-4000-8000-00000000000b";
+	const list = (...ids) => { mkdirSync(stateDir(w.env), { recursive: true }); writeFileSync(join(stateDir(w.env), REGISTRY_FILE), JSON.stringify({ version: 1, revision: 1, projects: ids.map((id) => ({ id, name: null, slots: null, host: null, added: "x" })), intents: {}, imports: [] })); };
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ zeta: ["/elsewhere/zeta"] }));
+	const kataBefore = readFileSync(join(home, "fake-kata-projects.json"), "utf8");
+	// during: what happens to the checkout at dir while setup's first git status runs (after the preflight passed); what
+	// it leaves at dir must be all that's there after the refusal
+	const tree = (d) => readdirSync(d, { recursive: true }).sort().map((f) => [f, existsSync(join(d, f, ".")) ? null : readFileSync(join(d, f), "utf8")]);
+	const swapped = async (name, during, why) => {
+		const dir = repo(join(code, name)).dir;
+		identify(dir, w.env, UA);
+		list(UA);
+		let left = null;
+		w.override((cmd, opts) => { if (!left && cmd[1] === "status" && opts.cwd === dir) { during(dir); left = tree(dir); } return undefined; });
+		const r = await project("setup", dir, "--check", "true", "--project", name, "--expect", UA);
+		expect(left).not.toBe(null);
+		expect([r.code, r.json.ok, r.json.field]).toEqual([1, false, null]);
+		expect(r.json.error).toContain(why);
+		expect(r.json.error).toEndWith("Nothing changed.");
+		expect(r.json.wrote).toEqual([]);
+		expect(tree(dir)).toEqual(left); // no config, binding or identity
+		expect(readFileSync(join(home, "fake-kata-projects.json"), "utf8")).toBe(kataBefore); // kata bound nothing
+		expect(existsSync(join(home, ".omp"))).toBe(false); // no prompt links
+	};
+	// B, a plain checkout, replaces A at its path
+	await swapped("plain", (d) => { rmSync(d, { recursive: true }); mkdirSync(join(d, ".git"), { recursive: true }); }, `isn't project ${UA}'s checkout any more`);
+	// B with an identity of its own
+	await swapped("other", (d) => { rmSync(d, { recursive: true }); mkdirSync(join(d, ".git"), { recursive: true }); identify(d, w.env, UB); }, `(it holds ${UB})`);
+	// A stays, but it is removed from the list meanwhile
+	await swapped("unlisted", () => list(UB), `project ${UA} isn't listed any more.`);
+});
+
 test("check-move: a checkout bound to the same kata project, by alias (~, symlink, trailing slash) or itself, answers its main checkout", async () => {
 	const { w, home, code, repo, project } = fixture();
 	writeFileSync(join(home, "fake-kata-strict"), "");
