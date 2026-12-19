@@ -11,10 +11,13 @@
 // With no loop running, leftover run records count as the next loop's startup recovery will leave them
 // (src/loop/loop.ts): claiming as blocked (no slot, issue not launched), claimed or launching before its tab opened as
 // gone, with the claim released when it is still theirs.
+// --checkout <uuid> (the Dashboard's Start preview): refused, before any of the project's config, state or queue is read,
+// unless the checkout cwd is in holds that identity now (another project may have taken the listed path).
 // --json prints the same as one object (the Tern block's Start preview): { slots, inUse: [{role, id}],
 // main: { broken: sha | null }, paused, launch: [{role, id, title, preset (the omp preset its role starts on, when one is configured)}], skipped: [{id, title, why}], notChecked, tiers (with judgeType systemone): [{tier, selector, listed: found | not found | not checked}],
 // source (with one configured): the last sync pass (src/issues/sources.ts sourceState) },
-// or { error } with exit 1 (paths under HOME in it with ~: the block shows it). It never runs the source command.
+// or { error } with exit 1 (paths under HOME in it with ~: the block shows it), with refused: "checkout" for a --checkout
+// mismatch. It never runs the source command.
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs, usage } from "../cli/args.ts";
@@ -61,7 +64,7 @@ async function tierLookup(route: RouteConfig, { spawn, env }: { spawn: LoopSpawn
 	});
 }
 
-// argv as after `roundhouse` (--dry-run [--slots N] [--json]); returns the exit code. Its commands run in cwd with env
+// argv as after `roundhouse` (--dry-run [--slots N] [--json] [--checkout <uuid>]); returns the exit code. Its commands run in cwd with env
 // through run, and it prints through stdout/stderr, so tests run it in-process (test/support/loop-harness.js).
 export interface DryRunDeps {
 	argv: string[];
@@ -80,7 +83,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	// A dry run only reads: a control beside it would be silently dropped.
 	if (args.stop || args.pause || args.resume) { stderr(`--dry-run takes no --stop, --pause or --resume: it changes nothing.\n${usage}`); return 2; }
 	try { await report({ args, cwd, env, run, spawn, stdout }); return 0; } catch (e) {
-		if (args.json) stdout(JSON.stringify({ error: homeText(messageOf(e), env.HOME) }));
+		if (args.json) stdout(JSON.stringify({ error: homeText(messageOf(e), env.HOME), ...(isObject(e) && e.refused === "checkout" && { refused: "checkout" }) }));
 		else stderr(messageOf(e));
 		return 1;
 	}
@@ -91,6 +94,9 @@ async function report({ args, cwd, env, run, spawn, stdout }: { args: LoopArgs; 
 	if (!checkout) throw new Error("Run roundhouse inside the project's git repository.");
 	// Read only: a repo with no usable state is one the loop refuses to start in, so say that instead of previewing a launch.
 	const state = await projectState(checkout, { env, run });
+	if (args.checkout && state.id !== args.checkout) throw Object.assign(new Error(state.ok || state.id
+		? `${state.root} is project ${state.id} now, not ${args.checkout}: its checkout moved or was replaced. Nothing of it was read. Point ${args.checkout} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again.`
+		: `${state.root} can't be confirmed as project ${args.checkout}: ${state.why}. ${state.next}`), { refused: "checkout" });
 	if (!state.ok) throw new Error(`The loop would refuse to start: ${state.why}. ${state.next}`);
 	const { root, dir } = state;
 	const { kata } = commands(run, { cwd: root, env });

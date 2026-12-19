@@ -162,7 +162,7 @@ describe("the Dashboard's actions", () => {
 	test("a start's preview runs in the project's checkout at its slots and confirms on the basis it was made for", async () => {
 		const w = world("/r"), p = previewing(w, "charlie");
 		await Bun.sleep(0);
-		expect(p.calls).toEqual([[["rh", "--dry-run", "--json", "--slots", "3"], "/r/charlie"]]);
+		expect(p.calls).toEqual([[["rh", "--dry-run", "--json", "--slots", "3", "--checkout", IDS.charlie], "/r/charlie"]]);
 		p.set(viewsOf(w)); // a new read of the same facts: nothing it starts from changed
 		p.answer(LAUNCH);
 		const { dialog } = await p.done;
@@ -187,6 +187,14 @@ describe("the Dashboard's actions", () => {
 		p.set(viewsOf(w).filter((v) => v.settings.name !== "charlie"));
 		p.answer(LAUNCH);
 		expect(await p.done).toEqual({ notice: "That project is no longer listed." });
+	});
+
+	test("a preview refused because another project now holds the checkout shows none of it and offers no Start, though its view is unchanged", async () => {
+		const w = world("/r"), p = previewing(w, "charlie");
+		p.set(viewsOf(w)); // the same feed and facts: only the dry run can tell the path changed hands
+		const error = `/r/charlie is project ${IDS.delta} now, not ${IDS.charlie}: its checkout moved or was replaced.`;
+		p.answer({ code: 1, out: JSON.stringify({ error, refused: "checkout" }), err: "" });
+		expect(await p.done).toEqual({ notice: `charlie wasn't previewed or started: ${error}` });
 	});
 
 	test("keys: a opens the menu, Stop… then Stop now sends a detach on the shown basis; a disabled choice says why and sends nothing", () => {

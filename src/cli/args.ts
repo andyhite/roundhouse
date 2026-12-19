@@ -22,7 +22,7 @@ const helpGroup = (title: string, entries: [string, string][]) => `${title}\n${e
 const EVERYDAY = helpGroup("Everyday:", [
 	["doctor [--json]", "read-only: is this repo ready for the loop, and what needs you (exit 1 when something does)"],
 	["status [--json | --watch [--interval SECONDS]]", "read-only: saved sessions, main check and recent outcomes (--watch redraws every --interval seconds, at least 0.5, default 2; not with --json)"],
-	["--dry-run [--slots N] [--json]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 2; --json: as one object)"],
+	["--dry-run [--slots N] [--json] [--checkout <uuid>]", "read-only, no Tern needed: what the loop would launch now and why each other open issue is skipped, with N slots (default: the running loop's own count, else 2; --json: as one object; --checkout: refused, nothing of the project read, unless this checkout holds that project's identity now)"],
 	["waiting", "JSON: the issues waiting on you, each with its question, and the issues with a proposed change to approve, each with its diff"],
 	["reply <id> [--budget <usd>] [--accept <key>]… [--checkout <uuid>] [-m <text>]", "post your reply (from stdin without -m) and put the issue back where it was (--checkout: refused, nothing posted, unless this checkout holds that project's identity now)"],
 	["answer <run id> --ask <ask id> [--generation <g>] [-m <text>]", "answer a running session's live omp question (from stdin without -m); sent only while its agent still asks that very question, never over an approval or dialog, and it never interrupts; bound to the run of its omp the state file names (--generation: refused unless that is <g>)"],
@@ -215,7 +215,7 @@ export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
 	}
 	if (out.confirm || out.revision !== null) return refuse("--confirm and --revision go with --run <run id>.");
 	if (out.owner !== null && !(headless && out.issue)) return refuse("--owner goes with --run <run id>, --boost or run --issue|--epic.");
-	if (out.checkout && !headless) return refuse("--checkout goes with run, --run <run id> or --boost: roundhouse run --issue <id> --checkout <uuid>.");
+	if (out.checkout && !headless && !out.dryRun) return refuse("--checkout goes with run, --run <run id>, --boost or --dry-run: roundhouse run --issue <id> --checkout <uuid>.");
 	if (Number(out.stop) + Number(out.pause) + Number(out.resume) + Number(setSlots) > 1) return refuse("one control at a time: --stop, --pause, --resume or --slots N.");
 	if (out.json && !out.dryRun) return refuse("--json goes with --dry-run.");
 	if (headless && !out.help) {

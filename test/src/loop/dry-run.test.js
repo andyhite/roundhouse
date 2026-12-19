@@ -105,6 +105,26 @@ test("--json gives the same as one object, and an error as { error }", async () 
 	expect(JSON.parse(r.out).error).toContain(".roundhouse/config.json isn't valid JSON");
 }, 60_000);
 
+// 4xhq: the Dashboard's preview names the project it was asked for; another valid project at that path is refused before any
+// of its config, state or queue is read, and nothing is offered to confirm. Unscoped, the same checkout previews as before.
+test("--checkout refuses another valid project at the path without reading its queue; its own id and no --checkout preview as before", async () => {
+	const a = await fixture(), b = await fixture();
+	const idOf = (fx) => JSON.parse(readFileSync(join(fx.repo, ".roundhouse/state.json"), "utf8")).id;
+	seed(b, [issue("b1", { title: "B's secret issue" })]);
+	expect(idOf(a)).not.toBe(idOf(b));
+	let r = await dryRun(b, ["--json", "--checkout", idOf(a)]);
+	expect(r.code).toBe(1);
+	expect(JSON.parse(r.out)).toEqual({ error: expect.stringContaining(`is project ${idOf(b)} now, not ${idOf(a)}: its checkout moved or was replaced. Nothing of it was read.`), refused: "checkout" });
+	expect(r.out).not.toContain("b1");
+	r = await dryRun(b, ["--checkout", idOf(a)]);
+	expect([r.code, r.out]).toEqual([1, ""]);
+	expect(r.err).toContain(`not ${idOf(a)}`);
+	expect(b.lines("kata.log")).toEqual([]); // its queue was never listed
+	for (const args of [["--json", "--checkout", idOf(b)], ["--json"]])
+		expect(JSON.parse((await dryRun(b, args)).out).launch).toEqual([{ role: "generator", id: "b1", title: "B's secret issue" }]);
+	readOnly(b);
+}, 60_000);
+
 // g0xz: what the loop's settlePublished would close (or ask you about) instead of launching an evaluator.
 test("an issue for review whose branch main has, published, is skipped as the loop would settle it, not launched", async () => {
 	const fx = await fixture();

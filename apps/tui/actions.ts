@@ -78,12 +78,14 @@ export async function runOp(op: Op, deps: OpsDeps): Promise<Done> {
 				const v = deps.view(op.id);
 				if (!v) return { notice: "That project is no longer listed." };
 				if (!v.settings.path) return { dialog: startDialog(v, null, "its checkout is missing") };
-				const r = await deps.run([...deps.roundhouse, "--dry-run", "--json", "--slots", String(v.settings.slots ?? 2)], { cwd: v.settings.path, timeout: 30_000 });
+				// --checkout: another project that took this path since the view was read is refused before any of it is read
+				const r = await deps.run([...deps.roundhouse, "--dry-run", "--json", "--slots", String(v.settings.slots ?? 2), "--checkout", v.id], { cwd: v.settings.path, timeout: 30_000 });
 				const now = deps.view(op.id);
 				if (!now) return { notice: "That project is no longer listed." };
 				if (now.actions.start.basis !== v.actions.start.basis) return { notice: `${v.settings.name} changed while its preview ran, so it was dropped: choose Start… again for a fresh one.` };
 				let dry: unknown = null;
 				try { dry = JSON.parse(r.out); } catch { /* not JSON: said below */ }
+				if (isRecord(dry) && dry.refused === "checkout") return { notice: `${v.settings.name} wasn't previewed or started: ${String(dry.error)}` };
 				return { dialog: startDialog(v, dry, dry === null ? (r.err || r.out || `exit ${r.code}`).split("\n")[0] ?? null : null) };
 			}
 			case "setup": {
