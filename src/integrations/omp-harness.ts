@@ -51,7 +51,7 @@ export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier,
 		// preset it starts on (null: omp's default preset), and the concrete model omp's roles under that preset map it to in
 		// the worktree, once now so the record (and log.jsonl) keep what ran if the roles or presets change later.
 		resolve: async (rec) => { Object.assign(rec, resolveModel(rec.model, selectorRole(rec.model) === null ? null : presetRoles(await readOmpModels(run, rec.wt), rec.preset))); }, // a concrete selector needs no roles
-		invocation(rec, { project, sentBack }) {
+		invocation(rec, { project, sentBack, transport }) {
 			const { role, id } = rec;
 			// omp's ask.timeout bounds the session's question to you (omp/prompts/roundhouse-next.md, Rule 2); the prompt reads
 			// ROUNDHOUSE_ASK_TIMEOUT to skip the ask at 0. compaction.methodOrder soft: only the summarizing model sees what
@@ -97,8 +97,12 @@ export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier,
 			rec.ompSession = randomUUID();
 			// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>;
 			// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before).
-			const argv = ["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, MANAGED_EXTENSION), "--session-id", rec.ompSession, `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`];
-			return { argv, vars, envFile };
+			const prompt = `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`;
+			const program = ["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, MANAGED_EXTENSION)];
+			// Headless (docs/standalone/worker-safety.md): omp --mode rpc-ui under the attempt's owner, which sends the prompt
+			// once and names the session itself: --session-id on the first launch, --resume when a person reopens it.
+			if (transport === "rpc-ui") return { argv: [...program, "--mode", "rpc-ui"], vars, envFile, rpc: { prompt, start: ["--session-id", rec.ompSession], resume: ["--resume", rec.ompSession] } };
+			return { argv: [...program, "--session-id", rec.ompSession, prompt], vars, envFile };
 		},
 		usage, spent,
 		// The run's overlay (its path names the run) and its omp session id: both stay in the command a Tern restart runs

@@ -1,4 +1,4 @@
-// The worker-safety probe's stand-ins for what sits above an owner (owner.js), each a process of its own so the probe can kill
+// The worker-safety probe's stand-ins for what sits above an owner (src/integrations/headless/owner.ts), each a process of its own so the probe can kill
 // it alone:
 //
 //   bun participant.js supervisor <spec.json> <out dir>   starts a loop as its child and waits
@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 import { appendFileSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { workerFiles } from "../../../src/integrations/headless/worker.ts";
 
 const [role, specFile, out, name = role, from = "0"] = process.argv.slice(2);
 const spec = JSON.parse(readFileSync(specFile, "utf8"));
@@ -20,7 +21,7 @@ if (role === "supervisor") {
 } else {
 	if (role === "loop") {
 		const log = openSync(join(out, "owner.log"), "a");
-		spawn(spec.helper, ["exec-disclaimed", process.execPath, join(import.meta.dir, "owner.js"), specFile], { detached: true, stdio: ["ignore", log, log] }).unref();
+		spawn(spec.helper, ["exec-disclaimed", process.execPath, join(import.meta.dir, "../../../src/integrations/headless/owner.ts"), specFile], { detached: true, stdio: ["ignore", log, log] }).unref();
 	}
 	await attach(name, Number(from));
 }
@@ -28,7 +29,7 @@ setInterval(() => {}, 1 << 30);
 
 // Attach by attempt: the record names the socket; the owner checks the attempt before it answers.
 async function attach(who, since) {
-	const rec = join(spec.dir, `${spec.attempt}.owner.json`);
+	const rec = workerFiles(spec.dir).record;
 	for (let i = 0; i < 200; i++) {
 		try {
 			const r = JSON.parse(readFileSync(rec, "utf8"));

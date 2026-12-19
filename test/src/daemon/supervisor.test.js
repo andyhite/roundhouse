@@ -60,14 +60,14 @@ function world() {
 	};
 	const loops = () => { try { return JSON.parse(readFileSync(join(home, "loops.json"), "utf8")).loops; } catch { return {}; } };
 	const sup = (over = {}) => { const s = makeSupervisor({ ...deps, ...over }); cleanup.push(() => s.close()); return s; };
-	// What a loop does: take its lock (owner.json naming its pid, run and the launch id it was given), and exit (stopped.json
-	// first for a stop). takeLock(p, a launch's pid) is that launch's loop, its own pid the wrapper's + CHILD, which it
-	// returns; any other pid is a loop started by hand, naming no launch.
-	const takeLock = (p, pid) => {
+	// What a loop does: take its lock (owner.json naming its pid, run, its host when given and the launch id it was given),
+	// and exit (stopped.json first for a stop). takeLock(p, a launch's pid) is that launch's loop, its own pid the wrapper's
+	// + CHILD, which it returns; any other pid is a loop started by hand, naming no launch.
+	const takeLock = (p, pid, host) => {
 		const l = launches.find((x) => x.pid === pid), loop = l ? pid + CHILD : pid;
 		live.add(loop);
 		mkdirSync(join(p.st, "loop.lock"), { recursive: true });
-		writeFileSync(join(p.st, "loop.lock/owner.json"), JSON.stringify({ pid: loop, protocol: 2, token: `t${pid}`, run: pid * 10, ...(l ? { launch: l.launch } : {}) }));
+		writeFileSync(join(p.st, "loop.lock/owner.json"), JSON.stringify({ pid: loop, protocol: 2, token: `t${pid}`, run: pid * 10, ...(l ? { launch: l.launch } : {}), ...(host ? { host } : {}) }));
 		return loop;
 	};
 	const exitLoop = (p, pid, code, { stopped = false, said = "" } = {}) => {
@@ -146,13 +146,33 @@ describe("starting and adopting", () => {
 });
 
 describe("hosts: chosen once, never switched silently", () => {
-	test("explicit host, then the member's preference, then the client's interface: a CLI client with no preference gets headless, which is unsupported", async () => {
-		const w = world(), a = w.project("alpha", { host: null }), b = w.project("beta", { host: "tern" }), s = w.sup();
-		expect(await kind(s.act("start", { id: a.id, client: "cli" }))).toBe("unsupported");
-		expect(await kind(s.act("start", { id: a.id, host: "headless", ...w.client() }))).toBe("unsupported");
+	test("explicit host, then the member's preference, then the client's interface: a CLI client with no preference gets headless", async () => {
+		const w = world(), a = w.project("alpha", { host: null }), b = w.project("beta", { host: "tern" }), c = w.project("gamma", { host: null }), s = w.sup();
+		expect((await s.act("start", { id: a.id, client: "cli" })).desired.host).toBe("headless");
 		expect((await s.act("start", { id: b.id, client: "cli" })).desired.host).toBe("tern");
-		expect((await s.act("start", { id: a.id, client: "tern" })).desired.host).toBe("tern");
-		expect(w.loops()[a.id].host).toBe("tern");
+		expect((await s.act("start", { id: c.id, client: "tern" })).desired.host).toBe("tern");
+		expect(w.loops()[a.id].host).toBe("headless");
+	});
+
+	test("a headless start launches `run --host headless` with no session, and keeps that host across a relaunch", async () => {
+		const w = world(), a = w.project("alpha", { host: "headless", slots: 3 }), s = w.sup();
+		await s.act("start", { id: a.id, ...w.client() });
+		await s.reconcile(a.id);
+		expect(w.launches.map((l) => argsOf(l))).toEqual([["run", "--host", "headless", "--checkout", a.id, "--slots", "3"]]);
+		w.takeLock(a, w.launches[0].pid, "headless");
+		await w.advance(s, 1000, a.id);
+		expect((await s.list()).loops[0].desired.host).toBe("headless");
+	});
+
+	test("a running loop's host is its lock's: headless there is adopted by a headless start and refused to a tern one; no host recorded is tern", async () => {
+		const w = world(), a = w.project("alpha", { host: null }), b = w.project("beta", { host: null }), s = w.sup();
+		w.live.add(701); w.takeLock(a, 701, "headless");
+		const e = await s.act("start", { id: a.id, host: "tern", ...w.client() }).catch((x) => x.error);
+		expect(e.message).toContain("loop 701 already runs");
+		expect(e.message).toContain("on host headless");
+		expect((await s.act("start", { id: a.id, host: "headless", ...w.client() })).did).toBe("adopted");
+		w.live.add(702); w.takeLock(b, 702);
+		expect((await kind(s.act("start", { id: b.id, host: "headless", ...w.client() })))).toBe("refused");
 	});
 
 	test("a start on another host than the wanted or running loop's is refused, naming the owner", async () => {

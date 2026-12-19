@@ -14,8 +14,9 @@
 //   bin/roundhouse's, a wrapper whose child is the loop that takes the lock: it says only whether the launch lives.
 //   The launch's id (run --launch, written into the lock it takes) is what says a lock owner is that launch's loop.
 // - The host is chosen at start (explicit, else the member's preference, else the client's interface: tern for the
-//   Tern plugin, headless otherwise) and never changes while the loop is wanted or runs: another host is refused, a
-//   headless one unsupported (the loop has no headless host yet).
+//   Tern plugin, headless otherwise) and never changes while the loop is wanted or runs: another host is refused. A
+//   headless loop is launched as `run --host headless` (no Tern session); a running loop's host is the one its lock
+//   records (info.host; absent: an older loop, Tern).
 // - pause/resume act on the loop's admission (its paused file, as roundhouse --pause writes it) and persist, so a
 //   relaunch or restart starts paused (run --pause). drain and detach persist stopped intent; restart detaches and starts
 //   again at once, keeping host, mode and pause. A Runs-only loop (mode runs: run --runs) has no scheduling to pause; its
@@ -250,7 +251,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			return;
 		}
 		await save(id, { launch: { at, pid: null, id: launchId }, since: at }); // intent first: a crash from here on is reconciled, not repeated
-		const argv = [...roundhouse, "run", "--session", d.session, "--checkout", id, "--launch", launchId, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
+		const argv = [...roundhouse, "run", ...(d.host === "headless" ? ["--host", "headless"] : ["--session", d.session]), "--checkout", id, "--launch", launchId, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
 		const stderrFile = join(st, "loop.stderr");
 		let child: Launched;
 		try { child = spawn(argv, { cwd: where.path, env, stderr: stderrFile }); } catch (e) {
@@ -300,10 +301,9 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			const host = ask.host ?? member.host ?? (ask.client === "tern" ? "tern" : "headless");
 			const mode = ask.mode ?? "continuous";
 			if (mode === "runs" && ask.paused) throw refused("a Runs-only loop has no scheduling to pause", "Pause a Run with roundhouse --run <run id> --pause.");
-			const running = owner ? "tern" : null; // every loop today is a Tern request (run --session)
+			const running = owner ? (owner.host === "headless" ? "headless" : "tern") : null;
 			if (was?.run && was.host !== host) throw refused(`${id}'s loop is wanted on host ${was.host}, not ${host}`, `Drain it (loops.drain), then start it on ${host}; a host never changes under a running loop.`);
 			if (running && running !== host) throw refused(`loop ${pid} already runs ${id} on host ${running}`, `Drain it (loops.drain), then start it on ${host}.`);
-			if (host === "headless") throw new MethodError(rpcError("unsupported", "the headless host isn't available yet: a loop's sessions run in Tern", "Start it with host tern, or set the project's host preference to tern."));
 			if (was?.run && was.mode !== mode) throw refused(`${id}'s loop runs ${was.mode === "runs" ? "its saved Runs alone" : "continuously"}`, "Drain it, then start it in the other mode.");
 			if (owner && !was?.run && was?.stop === "drain") throw refused(`loop ${pid} of ${id} is draining`, "Start it again once it has exited.");
 			if (was?.run) did = "already";

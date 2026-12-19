@@ -60,7 +60,7 @@ export function memoryHostWorld() {
 			const change = () => { const { promise, resolve } = Promise.withResolvers(); listeners.add(resolve); return promise.finally(() => listeners.delete(resolve)); };
 			const ask = () => { if (lost) throw new Error("the memory host can't be asked"); };
 			const host = {
-				kind: "memory", instance: "test", noun: "process", place: "the memory host", adoptsLegacy: false,
+				kind: "memory", instance: "test", transport: "terminal", noun: "process", place: "the memory host", adoptsLegacy: false,
 				async launch({ cwd, invocation }) {
 					ask();
 					const token = invocation.vars[LAUNCH_VAR];
@@ -152,7 +152,8 @@ export function lifecycleWorld(hostWorld) {
 			const { host, start, stop } = hostWorld.host({ dir, time, after, gone: () => dead, alert });
 			const harness = {
 				kind: "fake", adoptsLegacy: false, resolve: async () => {}, usage: () => null, marks: (rec) => [`--run ${rec.runId}`],
-				invocation: (rec) => ({ argv: ["agent", rec.id, "--run", rec.runId], vars: { ROUNDHOUSE_SESSION: rec.session, [LAUNCH_VAR]: rec.attempt.launchToken }, envFile: "" }),
+				invocation: (rec, { transport }) => ({ argv: ["agent", rec.id, "--run", rec.runId], vars: { ROUNDHOUSE_SESSION: rec.session, [LAUNCH_VAR]: rec.attempt.launchToken }, envFile: "",
+					...(transport === "rpc-ui" && { rpc: { prompt: `go ${rec.id}`, start: ["--session", rec.runId], resume: ["--resume", rec.runId] } }) }),
 			};
 			const paint = (t) => t;
 			const records = makeRecords(join(dir, "runs")), save = records.save.bind(records);

@@ -1,32 +1,33 @@
 // The worker-safety probe (roundhouse#j9wk, docs/standalone/worker-safety.md): whether a per-attempt stdio owner
-// (test/integration/worker-safety/owner.js) closes the five gaps S02 found in `omp --mode rpc-ui`
+// (src/integrations/headless/owner.ts) closes the five gaps S02 found in `omp --mode rpc-ui`
 // (docs/standalone/transport.md#missing-guarantees-block-s08) before S08 builds on it. Not a test file: it runs the real
 // installed omp and the real managed extension, and prints one JSON report (pass or fail per guarantee, with the process
 // identities and execution counts behind each) to stdout, paths under its temp dir and HOME redacted. Run it by hand:
 //
 //   bun test/integration/worker-safety-probe.js [--keep] [scenario…]     # scenarios: own, loss, exit, crash, unproven, inbox
 //
-// macOS only: attribution uses process responsibility (worker-safety/proc.c, compiled here with cc).
+// macOS only: attribution uses process responsibility (src/integrations/headless/proc.c, compiled by ensureHelper with cc).
 // Isolation, as test/integration/transport-probe.js: a temp HOME, omp agent dir, git repo with a roundhouse identity, fake
 // kata (test/support/fake-loop-kata.js) and the run sidecars src/loop/runs.ts writes; every PI_, OMP_, ROUNDHOUSE_, KATA_,
 // TERN_ and XDG_ variable of the caller's dropped; a scripted OpenAI-compatible model on 127.0.0.1 (no account, no cost); an
 // `omp` shim answering only `omp usage --json`. Nothing touches the live project, the user's omp, daemon or Tern.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { ensureHelper } from "../../src/integrations/headless/helper.ts";
+import { workerFiles } from "../../src/integrations/headless/worker.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const argv = process.argv.slice(2), keep = argv.includes("--keep"), only = argv.filter((a) => !a.startsWith("--"));
 const tmp = realpathSync(mkdtempSync("/var/tmp/rh-ws-"));
-const dirs = { home: join(tmp, "home"), agent: join(tmp, "agent"), repo: join(tmp, "repo"), bin: join(tmp, "bin"), fake: join(tmp, "fake"), runs: join(tmp, "runs"), sock: join(tmp, "s"), parts: join(tmp, "p"), elsewhere: join(tmp, "elsewhere") };
+const dirs = { home: join(tmp, "home"), agent: join(tmp, "agent"), repo: join(tmp, "repo"), bin: join(tmp, "bin"), fake: join(tmp, "fake"), runs: join(tmp, "runs"), workers: join(tmp, "w"), sock: join(tmp, "s"), parts: join(tmp, "p"), elsewhere: join(tmp, "elsewhere") };
 for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
 mkdirSync(join(dirs.agent, "prompts"));
 symlinkSync(join(repoRoot, "omp/prompts/roundhouse-next.md"), join(dirs.agent, "prompts/roundhouse-next.md"));
 const EXT = join(repoRoot, "omp/extensions/roundhouse.ts"), OMP = Bun.which("omp"), HERE = join(import.meta.dir, "worker-safety");
-const HELPER = join(tmp, "proc");
-const cc = Bun.spawnSync(["cc", "-o", HELPER, join(HERE, "proc.c")], { stderr: "pipe" });
-if (cc.exitCode !== 0) throw new Error(`cc failed (the probe needs the Xcode command line tools): ${cc.stderr}`);
+const OWNER = join(repoRoot, "src/integrations/headless/owner.ts");
+const HELPER = ensureHelper({ HOME: join(tmp, "home"), XDG_STATE_HOME: join(tmp, "state") }, "darwin"); // throws without the Xcode command line tools
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ── the scripted model (as transport-probe.js) ──────────────────────────────────────────────
@@ -129,17 +130,21 @@ function attempt({ prompt = "work", args = [], config = {} } = {}) {
 	writeFileSync(run.inbox, "");
 	const out = join(dirs.parts, runId.slice(0, 8));
 	mkdirSync(out);
+	const adir = join(dirs.workers, runId.slice(0, 8)), files = workerFiles(adir);
+	mkdirSync(adir);
 	const spec = {
-		attempt: runId, dir: dirs.runs, socket: join(dirs.sock, `${runId.slice(0, 8)}.sock`), cwd: dirs.repo, session: run.ompSession, prompt,
+		attempt: runId, dir: adir, socket: join(dirs.sock, `${runId.slice(0, 8)}.sock`), cwd: dirs.repo, prompt,
 		argv: [OMP, "--mode", "rpc-ui", "--model", "probe/scripted", "--config", run.config, "-e", EXT, ...args],
-		env: { ...cleanEnv(), ...run.vars }, helper: HELPER, services: join(dirs.fake, `${runId}.services`), heartbeatMs: 1000, sampleMs: 250, lingerMs: 120_000,
+		start: ["--session-id", run.ompSession], resume: ["--resume", run.ompSession],
+		env: { ...cleanEnv(), ...run.vars }, helper: HELPER, heartbeatMs: 1000, sampleMs: 250, lingerMs: 120_000, stderrCap: 1 << 20, journalCap: 1 << 28,
 	};
 	writeFileSync(join(out, "spec.json"), JSON.stringify(spec));
 	const a = {
 		run, spec, out, specFile: join(out, "spec.json"),
-		record: () => readJson(join(dirs.runs, `${runId}.owner.json`)),
-		journal: () => lines(join(dirs.runs, `${runId}.journal.jsonl`)),
-		lineage: () => readJson(join(dirs.runs, `${runId}.lineage.json`)),
+		files,
+		record: () => readJson(files.record),
+		journal: () => lines(files.journal),
+		lineage: () => readJson(files.lineage),
 		pid: (name) => Number(readFileSync(join(out, `${name}.pid`), "utf8")),
 		participant: (role, name = role, from = 0) => Bun.spawn([process.execPath, join(HERE, "participant.js"), role, a.specFile, out, name, String(from)], { stdio: ["ignore", "ignore", "ignore"] }),
 		frames: (name) => lines(join(out, `${name}.frames.jsonl`)),
@@ -213,7 +218,7 @@ const scenarios = {
 			kills.push({ killed: who, gone: !aliveAs(ids[who]), ownerAlive: aliveAs(ids.owner), ompSame: aliveAs(ids.omp), commandSame: aliveAs(ids.command) });
 		}
 		// A second owner for the live attempt is refused; the attempt has one omp.
-		const second = Bun.spawnSync([HELPER, "exec-disclaimed", process.execPath, join(HERE, "owner.js"), a.specFile], { stderr: "pipe" });
+		const second = Bun.spawnSync([HELPER, "exec-disclaimed", process.execPath, OWNER, a.specFile], { stderr: "pipe" });
 		const ompsOfAttempt = sh(HELPER, "responsible", ...pidsOf(OMP).map(String)).split("\n").filter((l) => l.endsWith(` ${ids.owner.pid}`)).length;
 		const wrongAttempt = await a.ctl({ op: "attach", attempt: randomUUID() });
 		// Reconnect by attempt from the start of the journal: the client gets what it missed, then the live turn.
@@ -232,7 +237,7 @@ const scenarios = {
 			secondOwnerRefused: second.exitCode === 3,
 			otherAttemptRefused: wrongAttempt.ok === false,
 			toolResultReachedModelOnce: model.requests.slice(before).filter((q) => q.text.includes("tool_call_id")).length === 1,
-			finishedCleanly: rec.status === "finished" && !existsSync(join(dirs.runs, `${a.spec.attempt}.owner.lock`)),
+			finishedCleanly: rec.status === "finished" && !existsSync(a.files.lock),
 		};
 		return { guarantees, identities: ids, kills, secondOwner: second.stderr.toString().trim(), wrongAttempt: wrongAttempt.why, commandLog: counts, requests: model.requests.length - before, launches: rec.launches.length, exitAfterTurnMs: exitAfterTurn(a) };
 	},
@@ -251,13 +256,13 @@ const scenarios = {
 		const t0 = Date.now();
 		const ompExitMs = await waitFor(() => !aliveAs(omp) && Date.now() - t0, 15_000, "omp to notice").catch(() => null);
 		await sleep(500);
-		const second = Bun.spawnSync([HELPER, "exec-disclaimed", process.execPath, join(HERE, "owner.js"), a.specFile], { stderr: "pipe" });
+		const second = Bun.spawnSync([HELPER, "exec-disclaimed", process.execPath, OWNER, a.specFile], { stderr: "pipe" });
 		const last = a.lineage();
 		const remains = (last?.processes ?? []).map((p) => ({ pid: p.pid, command: p.command, alive: aliveAs(p) }));
 		const guarantees = {
 			recoveryRefused: second.exitCode === 3 && /lost its owner/.test(second.stderr.toString()),
 			lastLineageReported: remains.some((p) => p.pid === command.pid),
-			noNewWorker: !pidsOf(a.spec.session).length || pidsOf(a.spec.session).every((p) => p === omp.pid),
+			noNewWorker: !pidsOf(a.run.ompSession).length || pidsOf(a.run.ompSession).every((p) => p === omp.pid),
 		};
 		const commandSurvivedOwner = aliveAs(command);
 		for (const p of remains) if (p.alive) try { process.kill(p.pid, "SIGKILL"); } catch {}
@@ -357,7 +362,7 @@ const scenarios = {
 		const counter = join(dirs.fake, "crash.count"), t = { svc: tag("301"), esc: tag("302"), bg: tag("303"), cmd: tag("304"), other: tag("305") };
 		const a = attempt();
 		model.steps.push(
-			{ tool: "bash", args: { command: `/bin/sleep ${t.svc} >/dev/null 2>&1 & echo "{\\"pid\\":$!}" >> ${a.spec.services}; nohup /bin/sleep ${t.bg} >/dev/null 2>&1 & echo started` } },
+			{ tool: "bash", args: { command: `/bin/sleep ${t.svc} >/dev/null 2>&1 & echo "{\\"pid\\":$!}" >> ${a.files.services}; nohup /bin/sleep ${t.bg} >/dev/null 2>&1 & echo started` } },
 			{ tool: "bash", args: { command: `/usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exec "/bin/sleep", "${t.esc}"' >/dev/null 2>&1; echo run >> ${counter}; /bin/sleep ${t.cmd}; echo done >> ${counter}` } },
 			{ text: "never reached" },
 		);
@@ -465,7 +470,7 @@ const scenarios = {
 			suspectReported: rec.cleanup.suspects.some((s) => s.pid === lost.pid),
 			suspectNotHarmed: aliveAs(lost),
 			provenOnesStillKilled: !aliveAs(cmd),
-			attemptStaysClaimed: existsSync(join(dirs.runs, `${a.spec.attempt}.owner.lock`)),
+			attemptStaysClaimed: existsSync(a.files.lock),
 		};
 		try { process.kill(lost.pid, "SIGKILL"); } catch {}
 		try { process.kill(rec.owner.pid, "SIGKILL"); } catch {}
@@ -539,7 +544,7 @@ try {
 } finally {
 	server.stop(true);
 	// owners still lingering for a recovery nobody will send
-	for (const f of Bun.spawnSync(["ls", dirs.runs]).stdout.toString().split("\n").filter((x) => x.endsWith(".owner.json"))) { const r = readJson(join(dirs.runs, f)); if (r?.owner && startOf(r.owner.pid) === r.owner.start) try { process.kill(r.owner.pid, "SIGKILL"); } catch {} }
+	for (const d of readdirSync(dirs.workers)) { const r = readJson(workerFiles(join(dirs.workers, d)).record); if (r?.owner && startOf(r.owner.pid) === r.owner.start) try { process.kill(r.owner.pid, "SIGKILL"); } catch {} }
 	if (!keep) rmSync(tmp, { recursive: true, force: true });
 }
 report.table = Object.fromEntries(Object.entries(report.scenarios).flatMap(([s, r]) => Object.entries(r.guarantees ?? { error: false }).map(([g, v]) => [`${s}.${g}`, v ? "pass" : "fail"])));

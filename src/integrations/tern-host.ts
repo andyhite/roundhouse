@@ -227,7 +227,7 @@ export function makeTernHost({ session: ternSession, window, platform, tool, roo
 	const daemonWait = { what: "Tern", why: "Tern's session daemon isn't running", back: "Tern is running again" };
 	const windowWait = { what: window === "" ? "a Tern window" : `Tern window ${window}`, why: window === "" ? "Tern couldn't open a tab while none is open" : `Tern can't open a tab while no window has key ${window}`, back: window === "" ? "A Tern window is open" : `Tern window ${window} is open` };
 	return {
-		kind: "tern", instance: window === "" ? ternSession : `${ternSession} (window ${window})`, noun: "tab",
+		kind: "tern", instance: window === "" ? ternSession : `${ternSession} (window ${window})`, transport: "terminal", noun: "tab",
 		place: window === "" ? `session ${ternSession}` : `session ${ternSession} of window ${window}`, adoptsLegacy: true,
 		start, view, launch, carrying, at, presence, exit, label, abandon,
 		// A launch on another window key's sessions is out of reach: its tab would read as gone here. The session name may

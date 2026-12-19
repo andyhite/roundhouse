@@ -524,8 +524,9 @@ export async function fixture(config, { realGit = false, ...opts } = {}) {
 // p.kill(signal) (a signal to the loop), stop() (drains, as --stop does); and handle, startLoop's. asked: the test
 // stopped, signalled or awaited its exit; waitFor fails at once on a loop that exited unasked, rather than time out.
 // platform: the OS the loop is told it runs on; macOS by default, whose keep-awake and screen-lock tools the fixture fakes.
+// headless: `run --host headless` (no Tern session); spawnOwner: the fake that starts a headless worker's owner.
 // symlink: the loop's fs.symlinkSync, or a stand-in (refuseFileLinks: Windows without symlink rights).
-export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform = "darwin", symlink, bun } = {}) {
+export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform = "darwin", symlink, bun, headless = false, spawnOwner } = {}) {
 	const file = join(fx.state, "feed.jsonl"), from = existsSync(file) ? statSync(file).size : 0;
 	const loop = { printed: "", err: "" };
 	// The machine's startup lock (fileLock on a file) as the kernel keeps it: fx.locks, file → its holder; a test holds
@@ -538,7 +539,7 @@ export function startLoop(fx, args = ["--slots", "1"], { flock: lock, platform =
 	};
 	const handle = start({
 		// loop.via(cmd, opts, run), when a test sets it, sees each of the loop's own commands (run: the fixture's)
-		argv: ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: (cmd, opts) => (loop.via ? loop.via(cmd, opts, fx.loopRun) : fx.loopRun(cmd, opts)), spawn: fx.loopSpawn, clock: fx.clock, flock: lock ?? flock, exit: () => {}, platform, ...(symlink && { symlink }), ...(bun && { bun }),
+		argv: headless ? ["run", "--host", "headless", ...args] : ["run", "--session", "pane", ...args], cwd: fx.repo, env: fx.env, run: (cmd, opts) => (loop.via ? loop.via(cmd, opts, fx.loopRun) : fx.loopRun(cmd, opts)), spawn: fx.loopSpawn, clock: fx.clock, flock: lock ?? flock, exit: () => {}, platform, ...(symlink && { symlink }), ...(bun && { bun }), ...(spawnOwner && { spawnOwner }),
 		stdout: (text) => { loop.printed += `${text}\n`; }, stderr: (text) => { loop.err += `${text?.stack ?? text}\n`; },
 	});
 	const fed = () => (existsSync(file) ? readFileSync(file).subarray(from).toString().split("\n").filter(Boolean).map((l) => `${JSON.parse(l).text}\n`).join("") : "");

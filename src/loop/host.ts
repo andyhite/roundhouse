@@ -16,8 +16,16 @@ import type { OmpUsage, RunRecord } from "./records.ts";
 export const LAUNCH_VAR = "ROUNDHOUSE_LAUNCH";
 
 // What a harness prepared for one launch: the program, the variables it runs with, and the file holding them too (a
-// host that can't set variables on a command line, as on Windows, has the program read them there).
-export interface Invocation { argv: string[]; vars: Record<string, string>; envFile: string }
+// host that can't set variables on a command line, as on Windows, has the program read them there). On an rpc-ui host
+// (ExecutionHost.transport) the program takes no prompt and no session argument: rpc carries the launch prompt the
+// host's owner sends once, and the arguments naming the session for a first launch (start) and for reopening it
+// (resume), which the owner appends.
+export interface Invocation { argv: string[]; vars: Record<string, string>; envFile: string; rpc?: { prompt: string; start: string[]; resume: string[] } }
+// How a host runs the program: as a terminal's program (the prompt an argument), or headless over rpc-ui (Invocation.rpc).
+export type Transport = "terminal" | "rpc-ui";
+// An exit the host can't vouch for: what its process left can't be proven gone, so the run is blocked for a person
+// (its claim, worktree and handle kept), never finalized or replaced.
+export interface BlockedExit { blocked: string }
 
 // What a host knows of a handle now: there (running, or exited with its status still to be had, and shown to be the
 // attempt's), gone (closed, no status), other (the handle runs something else: another launch, or nothing that shows the
@@ -32,6 +40,8 @@ export interface ExecutionHost {
 	kind: string;
 	// Where this loop's sessions run (Tern: the session named by --session).
 	instance: string;
+	// How it runs a harness's program (Invocation).
+	transport: Transport;
 	// How messages name a handle and where it runs ("tab", "session pane").
 	noun: string; place: string;
 	// Whether records saved before attempts were (every one a Tern tab running omp) are this host's to adopt.
@@ -48,9 +58,9 @@ export interface ExecutionHost {
 	// Whether handle is still the attempt's. A token-bearing attempt is there only on positive evidence: the handle's
 	// command shows its token, or every mark; the host asks afresh when what it holds can't show the command.
 	presence(handle: string, identity: Identity): Promise<Presence>;
-	// The status the session's process exited with, -1 once its handle is gone with none. Waits while the host can't
-	// be asked: an exit is only ever evidence.
-	exit(rec: Pick<RunRecord, "tab" | "statusFile">): Promise<number>;
+	// The status the session's process exited with, -1 once its handle is gone with none, or a BlockedExit when the host
+	// can't prove what the session left. Waits while the host can't be asked: an exit is only ever evidence.
+	exit(rec: Pick<RunRecord, "tab" | "statusFile">): Promise<number | BlockedExit>;
 	// Names the handle; null, or why it couldn't (the session runs on unnamed).
 	label(handle: string, name: string): Promise<string | null>;
 	// Closes the handle; throws when the host refused.
@@ -75,9 +85,9 @@ export interface Harness {
 	probe(selector: string): Promise<void>;
 	// Fixes the model the session runs (rec.model, rec.preset, rec.modelRole, rec.resolved) as it is now, in the worktree.
 	resolve(rec: RunRecord): Promise<void>;
-	// Writes the session's files and returns what to launch. project: the kata project; sentBack: a generator the
-	// evaluator sent back.
-	invocation(rec: RunRecord, o: { project: string | null; sentBack: boolean }): Invocation;
+	// Writes the session's files and returns what to launch for a host of this transport. project: the kata project;
+	// sentBack: a generator the evaluator sent back.
+	invocation(rec: RunRecord, o: { project: string | null; sentBack: boolean; transport: Transport }): Invocation;
 	// What the session spent, once it ended.
 	usage(rec: RunRecord): OmpUsage | null;
 	// The words only this attempt's invocation carries besides its launch token (Identity.marks); [] when none can tell.

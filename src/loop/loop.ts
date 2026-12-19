@@ -74,6 +74,8 @@ import { checkJudges, gatewayModels, makeGateway, selectorListed } from "../inte
 import { OMP_LOGIN, OMP_MISSING, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.ts";
 import { makeOmpHarness } from "../integrations/omp-harness.ts";
 import { makeTernHost } from "../integrations/tern-host.ts";
+import { makeHeadlessHost } from "../integrations/headless-host.ts";
+import { ensureHelper } from "../integrations/headless/helper.ts";
 
 import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus, issuesOf, waitsOnYou } from "../issues/status.ts";
 import { submittedWork } from "../publish/published.ts";
@@ -100,7 +102,8 @@ import { bunProblem, featureLine, lockTool, inhibitorCommand, platformFeatures, 
 
 import { appendFeed } from "../status/feed.ts";
 import { readReported, sessionAlert, usageLimitOf } from "../status/reported.ts";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { spawn as nodeSpawn } from "node:child_process";
 import { requireState } from "../runtime/project-state.ts";
 import { createHash } from "node:crypto";
 import type { Config } from "../config/load.ts";
@@ -185,6 +188,7 @@ export interface LoopDeps {
 	kill?: (pid: number, signal: string) => unknown;
 	symlink?: typeof symlinkSync;
 	bun?: { version: string; path: string };
+	spawnOwner?: SpawnOwner; // starts a headless worker's owner process (the headless host's); tests fake it
 }
 // What the loop is once startLoop returns it: its signals and cleanups, and, once startup is done, the controls (stop … state).
 export interface LoopHandle {
@@ -207,7 +211,18 @@ export interface LoopHandle {
 }
 // TypeScript can't pick one of Bun.spawn's overloads for options that are only known as a union, so the real one is typed by LoopSpawn here.
 export const bunSpawn = Bun.spawn as unknown as LoopSpawn;
-export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = bunSpawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, kill = (p, signal) => process.kill(p, signal), symlink = symlinkSync, bun = { version: Bun.version, path: process.execPath } }: LoopDeps): LoopHandle {
+export type SpawnOwner = (argv: string[], o: { log: string }) => { pid: number };
+// The owner outlives this loop: its own session (detached), no stdin, its output appended to the attempt's log file.
+const realSpawnOwner: SpawnOwner = (argv, { log }) => {
+	const fd = openSync(log, "a");
+	try {
+		const child = nodeSpawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", fd, fd] });
+		child.unref();
+		if (child.pid === undefined) throw new Error(`${argv[0]} did not start`);
+		return { pid: child.pid };
+	} finally { closeSync(fd); }
+};
+export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = runCommand, spawn = bunSpawn, clock = realClock, pid = process.pid, flock = fileLock, exit = (code) => process.exit(code), stdout = console.log, stderr = console.error, platform = process.platform, kill = (p, signal) => process.kill(p, signal), symlink = symlinkSync, bun = { version: Bun.version, path: process.execPath }, spawnOwner = realSpawnOwner }: LoopDeps): LoopHandle {
 	let resolveExit: (code: number) => void = () => {};
 	const handle: LoopHandle = { exited: new Promise<number>((r) => { resolveExit = r; }), handlers: {}, cleanups: [], ready: Promise.resolve(), signal: () => {}, cleanup: () => {}, end: () => {} };
 	// A signal before the loop handles it meets its default action, as a process's would: the loop ends.
@@ -220,7 +235,7 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 		resolveExit(code);
 		exit(code);
 	};
-	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, exit, stdout, stderr, platform, kill, symlink, bun }, handle).catch((e) => {
+	handle.ready = loop({ argv, cwd, env, run, spawn, clock, pid, flock, exit, stdout, stderr, platform, kill, symlink, bun, spawnOwner }, handle).catch((e) => {
 		if (e === STOPPED) return;
 		handle.error = e;
 		stderr(e);
@@ -238,7 +253,7 @@ interface Request { id: string; pub: Submitted }
 const isGone = (e: unknown) => [2, 3, 4].includes(Number(isObject(e) ? e.status : NaN));
 const STOPPED = Symbol("stopped"); // what a startup exit throws, so nothing after it runs (process.exit doesn't return)
 
-async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform, kill, symlink, bun }: Required<LoopDeps>, handle: LoopHandle): Promise<void> {
+async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock, stdout, stderr, platform, kill, symlink, bun, spawnOwner }: Required<LoopDeps>, handle: LoopHandle): Promise<void> {
 	// Once it has exited nothing more happens, as with a process that's gone: no output, timers or commands.
 	const gone = () => handle.code !== undefined;
 	const exit = (code: number) => handle.end(code);
@@ -260,7 +275,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const loopArgs: ModelArgs = args.issue ? { judgeModel: args.judgeModel } : args;
 	const runModels = args.issue ? { generator: args.generatorModel ?? args.model ?? null, evaluator: args.evaluatorModel ?? args.model ?? null } : null;
 	// bare `roundhouse --slots N`: a control, like --pause
-	const control = args.slotsGiven && !args.session && !args.dryRun;
+	// a Run's loop names a Tern session, or is headless (which has none); only a bare control has neither
+	const isRun = Boolean(args.session) || args.host === "headless";
+	const control = args.slotsGiven && !isRun && !args.dryRun;
 	const tool = TOOL;
 	// The loop's polling periods (not its 60 s tick or the judge's thresholds), scaled down by the tests.
 	const ms = (n: number) => n * (Number(env.ROUNDHOUSE_TIME_SCALE) || 1);
@@ -327,7 +344,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// block shows it on a stopped project), until a loop gets through startup or a running one exits. retryable: it may
 	// pass on its own (a probe's timeout, connection error or 5xx), so supervision starts the loop again after its backoff.
 	function fail(text: string, { retryable = false } = {}): never {
-		if (args.session) feed([text], "error");
+		if (isRun) feed([text], "error");
 		stderr(text);
 		if (!(args.stop || args.pause || args.resume || control || args.boost)) saveStartError(text, retryable);
 		quit(1);
@@ -477,9 +494,11 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		}
 		quit(0);
 	}
-	if (!args.session && !args.boost) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here; --boost is a control, below
+	if (!isRun && !args.boost) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here; --boost is a control, below
 	// Only doctor and init checked the Bun version; an old Bun starts the loop into the subprocess-wait bug the minimum exists for.
 	{ const old = bunProblem(bun); if (old) fail(`${old.text} ${old.next} Nothing was claimed.`); }
+	// The headless host needs its compiled process helper (macOS only): learned before anything is claimed.
+	if (args.host === "headless") try { ensureHelper(env, platform); } catch (e) { fail(`${messageOf(e)} Nothing was claimed.`); }
 
 	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(messageOf(e)); } })();
 	// Before anything is claimed: main must hold the config its checks and merges read (trunkRefusal in src/projects/setup.ts).
@@ -638,7 +657,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	if (args.paused && !(await liveOwner())) try { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); } catch (e) { fail(`Couldn't start paused: ${messageOf(e)}. Nothing was claimed.`); }
 	{
 		// launch: the daemon's launch id (run --launch), which tells its supervisor this lock is that launch's loop
-		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, hash: startHash, continuous, launch: args.launch } }); // roundhouse status --json reads slots, session, hash and continuous; --pause names run
+		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, host: args.host, run: runStart, hash: startHash, continuous, launch: args.launch } }); // roundhouse status --json reads slots, session, host, hash and continuous; --pause names run
 		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 		lockToken = got.token;
 	}
@@ -854,14 +873,17 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// ── host, runs and admission ────────────────────────────────────────────────────────────────
 	// The session named by --session.
 	const ternSession = args.session ?? ""; // set: only a --boost or Run control gets here without one, and they have exited
+	const runsCmd = args.host === "headless" ? "roundhouse run --host headless --runs" : `roundhouse run --session ${ternSession} --runs`;
 	const occupied = () => [...running.values()].filter((r) => !r.scope).length; // the loop's slots: a Run's sessions hold none
 	const ids = () => [...running.values(), ...pending.values()].map((r) => r.id);
 	// Where sessions run, the Tern host (src/integrations/tern-host.ts: tabs in that session, its view started just before
 	// recovery), and what they run, the omp harness (above); the runs: claim, launch, finalization
 	// and recovery (src/loop/runs.ts), and what each fill may claim (src/loop/admission.ts) are parts of their own too.
 	// The Tern window whose sessions the host targets: the key of the one the loop was started in, else the first's.
-	const host = makeTernHost({ session: ternSession, window: env.TERN_WINDOW_KEY ?? "", platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, cleanups: handle.cleanups,
-		broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)) });
+	const host = args.host === "headless"
+		? makeHeadlessHost({ statusDir, platform, uid: process.getuid?.() ?? 0, tool, env, helper: () => ensureHelper(env, platform), spawnOwner, run, time, ms, alert })
+		: makeTernHost({ session: ternSession, window: env.TERN_WINDOW_KEY ?? "", platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, cleanups: handle.cleanups,
+			broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)) });
 	const { reserve, unreserve, launch, block, finalizeRun, recover, finalizing, windowWait, checkWindow } = makeRuns({
 		config, env, root, statusDir, wtDir, host, harness, release: { version: toolVersion(tool), hash: startHash }, records, counters, landings, logFile, runStart, running, pending, finished,
 		time, ms, after, run, must, kataDo, as, escalate, showIssue, next, worktree, keepEvidence, submittedHead, checkMain, checkLandings, followPulls, admit, finishIfDone, tick,
@@ -1309,7 +1331,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// A loop's stop or detach never ends a Run: each stays saved, as said here, for the next loop (run --runs for them alone).
 	function runsLeft() {
 		const left = readScopes(statusDir).scopes;
-		return left.length ? ` ${left.length === 1 ? "Run" : "Runs"} ${left.map((s) => `${s.id} of ${s.issue}`).join(", ")} ${left.length === 1 ? "stays" : "stay"} saved: the next loop runs ${left.length === 1 ? "it" : "them"} (roundhouse run --session ${ternSession} --runs for the Runs alone).` : "";
+		return left.length ? ` ${left.length === 1 ? "Run" : "Runs"} ${left.map((s) => `${s.id} of ${s.issue}`).join(", ")} ${left.length === 1 ? "stays" : "stay"} saved: the next loop runs ${left.length === 1 ? "it" : "them"} (${runsCmd} for the Runs alone).` : "";
 	}
 	// roundhouse --stop --now (the block's Stop now), or a second Ctrl-C. A claim in flight (or startup recovery) is let
 	// finish instead of refusing: nobody may be at a keyboard to ask again.
@@ -1351,7 +1373,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	else if (inhibitor) try { const p = spawn(inhibitor, { stdio: ["ignore", "ignore", "ignore"] }); handle.cleanups.push(() => p.kill()); }
 	catch (e) { say(yellow(`${inhibitor[0]} couldn't start (${messageOf(e)}): the machine may sleep while sessions run.`)); }
 	started = true;
-	say(`${bold(`${name} loop`)}  ${dim(`${continuous ? `${slots} slot${slots === 1 ? "" : "s"}` : "scheduling off: Runs only"} · tabs in Tern session ${ternSession}`)}`);
+	say(`${bold(`${name} loop`)}  ${dim(`${continuous ? `${slots} slot${slots === 1 ? "" : "s"}` : "scheduling off: Runs only"} · ${args.host === "headless" ? "workers headless" : `tabs in Tern session ${ternSession}`}`)}`);
 
 	// ── recovery of what an earlier loop left ───────────────────────────────────────────────────
 	{

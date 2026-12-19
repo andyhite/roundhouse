@@ -31,7 +31,7 @@ describe("args", () => {
 		expect(parseArgs(["run", "--session", "T"]).launch).toBeNull();
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		refused([
-			[["run"], "run needs --session <name>."],
+			[["run"], "run needs --session <name> (or --host headless)."],
 			[["run", "--session"], "--session takes a session name.\n"],
 			[["run", "--session", "--slots"], '--session takes a session name, not "--slots".'],
 			[["--session", "T"], "--session goes with run"],
@@ -48,6 +48,20 @@ describe("args", () => {
 		]);
 		// every refusal still ends with the usage
 		expect(parseArgs(["--nope"]).error).toEndWith(usage);
+	});
+	test("--host: tern (default) or headless, only with run; headless needs no --session", () => {
+		expect(parseArgs(["run", "--session", "T"]).host).toBe("tern");
+		expect(parseArgs(["run", "--host", "tern", "--session", "T"]).host).toBe("tern");
+		expect(parseArgs(["run", "--host", "headless", "--slots", "3"])).toMatchObject({ host: "headless", session: null, slots: 3, paused: false });
+		expect(parseArgs(["run", "--host", "headless", "--session", "T", "--runs"])).toMatchObject({ host: "headless", session: "T", runs: true });
+		expect(parseArgs(["--slots", "2"]).host).toBe("tern");
+		refused([
+			[["run", "--host", "tern"], "run needs --session <name> (or --host headless)."],
+			[["run", "--host", "docker", "--session", "T"], '--host takes tern or headless, not "docker".'],
+			[["run", "--host"], "--host takes tern or headless.\n"],
+			[["--host", "headless"], "--host goes with run"],
+			[["--host", "headless", "--slots", "2"], "--host goes with run"],
+		]);
 	});
 	test("a Run: --issue or --epic once, --workers only with --epic (default 1), neither with --slots", () => {
 		expect(parseArgs(["run", "--session", "T", "--issue", "a1"])).toMatchObject({ issue: "a1", epic: false, workers: null });

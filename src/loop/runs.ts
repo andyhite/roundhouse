@@ -253,7 +253,7 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 		if (sentBack) rec.cause = causeOf(shown).returned;
 		// The attempt (src/loop/host.ts), with a fresh launch token, is on the record before anything spawns.
 		rec.attempt = attemptOf(host, harness, randomUUID(), release);
-		const invocation = harness.invocation(rec, { project, sentBack });
+		const invocation = harness.invocation(rec, { project, sentBack, transport: host.transport });
 		// From here the session may be running: a loop that dies before the handle is saved leaves a launching record that
 		// recovery adopts only by its launch token, else blocks, never one it frees.
 		rec.launch.started = true;
@@ -398,9 +398,10 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 			...(r.notes ?? []).map((n) => `       ${dim("·")} ${n}`)];
 	}
 	// Keeps observing until the exit is recorded: a failed save or host hiccup schedules another look, never a silent stop.
+	// An exit the host can't vouch for (BlockedExit) blocks the run: nothing of it is finalized, released or replaced.
 	function watchExit(rec: RunRecord) {
 		rec.alerted = null;
-		const observe = () => host.exit(rec).then((code) => ended(rec, code)).catch((e: unknown) => {
+		const observe = () => host.exit(rec).then((code) => (typeof code === "number" ? ended(rec, code) : block(rec, code.blocked))).catch((e: unknown) => {
 			say(red(`${rec.id}: ${messageOf(e)}`));
 			after(observe, ms(5000));
 		});
