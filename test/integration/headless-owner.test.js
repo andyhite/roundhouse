@@ -7,6 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { makeHeadlessHost } from "../../src/integrations/headless-host.ts";
+import { follow, request } from "../../src/integrations/headless/client.ts";
 import { ensureHelper } from "../../src/integrations/headless/helper.ts";
 import { workerDir, workerFiles } from "../../src/integrations/headless/worker.ts";
 import { realSpawnOwner } from "../../src/loop/loop.ts";
@@ -47,7 +48,7 @@ d("the headless stdio owner", () => {
 			attempt: name, dir, socket: join(tmp, "s", `${name}.sock`), cwd: tmp, prompt: "go",
 			argv: [process.execPath, FAKE, "--mode", "rpc-ui"], start: ["--session-id", name], resume: ["--resume", name],
 			env: { PATH: process.env.PATH, HOME: tmp, FAKE_RPC: join(tmp, `${name}.script.json`) },
-			helper, heartbeatMs: 200, sampleMs: 200, lingerMs: 0, stderrCap: 1 << 20, journalCap: 1 << 24, ...over,
+			helper, heartbeatMs: 200, sampleMs: 200, lingerMs: 0, stderrCap: 1 << 20, journalCap: 1 << 24, clientCap: 1 << 22, ...over,
 		};
 		writeFileSync(files.spec, JSON.stringify(spec));
 		const run = () => spawn(helper, ["exec-disclaimed", process.execPath, OWNER, files.spec], { detached: true, stdio: ["ignore", "ignore", "ignore"], env: ownerEnv });
@@ -118,6 +119,71 @@ d("the headless stdio owner", () => {
 		expect(events.at(-1)).toMatchObject({ owner: "end" }); // owner events are kept past the cap
 		expect(events.filter((f) => f.omp).length).toBeLessThan(o.journal().length);
 	}, 30_000);
+
+	// A follower that stops reading (nc into a pipe nobody reads until `go` exists) next to a healthy one, on multibyte
+	// output far past small caps: the owner holds the stalled one to clientCap, feeds it from the journal once it reads
+	// again, names what the journal didn't keep as gaps, and neither follower changes anything for the worker.
+	test("a stalled follower is held to clientCap and catches up with its gaps named; a healthy one gets every frame", async () => {
+		// ~4 MB of frames (900 UTF-8 bytes of text each); clientCap well above one read of omp's stdout, far below the output.
+		// The process sampler blocks the owner while it scans (ps), and omp's output meanwhile arrives as one burst: it is
+		// held off here (sampleMs) so a healthy follower is never behind by more than its cap.
+		const text = "é漢🙂".repeat(100), count = 4000, journalCap = 20_000, clientCap = 1_000_000;
+		const go = join(tmp, "followers.go"), release = join(tmp, "followers.release");
+		const o = start("followers", { steps: [{ do: "sleep", ms: 1000 }, { do: "frames", count, text }, { do: "sh", cmd: `while [ ! -e ${release} ]; do sleep 0.1; done` }] }, { journalCap, clientCap, sampleMs: 60_000 });
+		const socket = o.spec.socket;
+		await waitFor(() => existsSync(socket), 10_000, "the owner's socket");
+		const attach = JSON.stringify({ op: "attach", attempt: "followers", from: 0 });
+		const framesOf = (file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l)).filter((f) => f.reply !== true) : []); // the last piece may be torn
+		const healthyOut = join(tmp, "followers.healthy"), stalledOut = join(tmp, "followers.stalled");
+		const healthyNc = spawn("sh", ["-c", `(echo '${attach}'; sleep 60) | nc -U ${socket} > ${healthyOut}`], { detached: true, stdio: "ignore" });
+		const stalled = spawn("sh", ["-c", `(echo '${attach}'; sleep 60) | nc -U ${socket} | (while [ ! -e ${go} ]; do sleep 0.1; done; cat > ${stalledOut})`], { detached: true, stdio: "ignore" });
+		await waitFor(() => framesOf(healthyOut).some((f) => f.omp?.n === count - 1), 20_000, "the healthy follower to get the last frame");
+		const status = await request(socket, "followers", { op: "status" });
+		const queued = status.followers.map((f) => f.queued);
+		expect(Math.max(...queued)).toBeGreaterThan(0); // the stalled one is behind ...
+		expect(Math.max(...queued)).toBeLessThanOrEqual(clientCap); // ... by no more than its cap
+		// A follower attaching now gets the journal paced, then a gap for what it no longer holds, then the live turn.
+		const late = [];
+		const l = follow(socket, "followers", 0, (f) => { if (f.reply !== true) late.push(f); });
+		writeFileSync(go, "");
+		const caughtUp = (fs) => fs.some((f) => f.omp?.type === "tool_execution_start");
+		const stalledFrames = () => framesOf(stalledOut);
+		try {
+			await waitFor(() => caughtUp(stalledFrames()) && caughtUp(late), 20_000, "the stalled and late followers to catch up");
+			writeFileSync(release, "");
+			expect(await o.exit).toBe(0);
+			await l.done;
+			await waitFor(() => stalledFrames().at(-1)?.owner === "end" && framesOf(healthyOut).at(-1)?.owner === "end", 10_000, "the followers to get the end");
+		} finally { for (const p of [stalled, healthyNc]) try { process.kill(-p.pid, "SIGKILL"); } catch {} }
+		const healthy = framesOf(healthyOut);
+
+		const r = o.record();
+		expect(r).toMatchObject({ status: "finished", launches: [{ exit: { code: 0, inTurn: false } }] });
+		expect(o.journal().filter((f) => f.owner === "prompt")).toHaveLength(1);
+		expect(r.dropped.journal).toBeGreaterThan(0);
+		// The healthy follower got every frame, every seq once, the text whole; it ends with the end.
+		const last = healthy.at(-1);
+		expect(last.owner).toBe("end");
+		expect(healthy.map((f) => f.seq)).toEqual(Array.from({ length: last.seq }, (_, i) => i + 1));
+		expect(healthy.filter((f) => f.omp?.type === "message_update" && f.omp.text === text)).toHaveLength(count);
+		// The journal keeps omp's frames within journalCap in bytes, and the lifecycle events past it.
+		const lines = readFileSync(o.files.journal, "utf8").split("\n").filter(Boolean);
+		expect(lines.filter((l) => JSON.parse(l).omp && !JSON.parse(l).owner).reduce((n, l) => n + Buffer.byteLength(l) + 1, 0)).toBeLessThanOrEqual(journalCap);
+		expect(o.journal().map((f) => f.owner).filter(Boolean)).toEqual(["start", "launch", "prompt", "journal-full", "exit", "end"]);
+		// The stalled and late followers: every seq up to the end either arrived once, in order, or is inside a named gap.
+		for (const frames of [stalledFrames(), late]) {
+			const seen = new Set();
+			let at = 0;
+			for (const f of frames) {
+				if (f.gap) { expect(f.gap.after).toBe(at); expect(f.gap.missed).toBe(f.gap.next - at - 1); for (let s = at + 1; s < f.gap.next; s++) seen.add(s); at = f.gap.next - 1; continue; }
+				expect(f.seq).toBe(at + 1);
+				seen.add(f.seq); at = f.seq;
+			}
+			expect(frames.some((f) => f.gap)).toBe(true);
+			expect(at).toBe(last.seq);
+			expect(seen.size).toBe(last.seq);
+		}
+	}, 60_000);
 
 	test("a killed owner: the lock stays, omp exits, a second owner is refused", async () => {
 		const o = start("killed", { steps: [{ do: "sh", cmd: `/bin/sleep 304.${TAG}` }] });

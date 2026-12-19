@@ -6,7 +6,7 @@
 //   spec.json      what the owner runs (OwnerSpec), written by the host before it starts the owner
 //   owner.lock     "<pid> <start>" of the owner that holds the attempt; kept when the attempt is blocked or the owner died
 //   owner.json     the owner's record (OwnerRecord): identities, each launch and exit, status, outcome, cleanup
-//   journal.jsonl  every omp frame and owner event, numbered; bounded by spec.journalCap
+//   journal.jsonl  every omp frame and owner event, numbered; bounded in bytes by spec.journalCap (lifecycle events: plus a reserve)
 //   lineage.json   the attempt's processes at the owner's last complete scan, for a person once the owner is gone
 //   services.jsonl the intentional-services registry ({"pid":<pid>} a line), created empty by the owner
 //   omp<N>.stderr  launch N's stderr, bounded by spec.stderrCap
@@ -40,7 +40,8 @@ export interface OwnerSpec {
 	sampleMs: number;
 	lingerMs: number; // how long an owner whose omp exited uncertain waits for an explicit recover before it ends
 	stderrCap: number; // bytes of each launch's stderr kept
-	journalCap: number; // bytes of journal kept; past it only owner events are written
+	journalCap: number; // bytes of journal kept for omp's frames and clients' frames; owner lifecycle events get JOURNAL_RESERVE more
+	clientCap: number; // bytes the owner queues for one client; a client behind it is paced from the journal (gapFrame)
 }
 
 export type OwnerStatus = "starting" | "running" | "finished" | "interrupted" | "replaceable" | "blocked" | "reopened" | "failed";
@@ -70,6 +71,10 @@ export interface OwnerRecord {
 	ended?: string; // when the owner ended: nothing of the attempt is observed any more
 	dropped?: { stderr: number; journal: number }; // bytes the caps kept out
 }
+
+// A follower is told, in its stream, of frames it will never get: those after `after` and before `next` weren't kept
+// (the journal's cap took them before the follower read them). The record's `dropped.journal` counts their bytes.
+export const gapFrame = (after: number, next: number) => ({ gap: { after, next, missed: next - after - 1 }, why: "the journal's cap kept these frames out before this follower read them" });
 
 export const workersDir = (statusDir: string): string => join(statusDir, "workers");
 export const workerDir = (statusDir: string, attempt: string): string => join(workersDir(statusDir), attempt);

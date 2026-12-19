@@ -79,7 +79,7 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 		const spec: OwnerSpec = {
 			attempt: token, dir, socket: socketPath(token, uid), cwd, argv: invocation.argv, env,
 			prompt: invocation.rpc.prompt, start: invocation.rpc.start, resume: invocation.rpc.resume,
-			helper, heartbeatMs: 1000, sampleMs: 250, lingerMs: 0, stderrCap: MiB, journalCap: 32 * MiB,
+			helper, heartbeatMs: 1000, sampleMs: 250, lingerMs: 0, stderrCap: MiB, journalCap: 32 * MiB, clientCap: 4 * MiB,
 		};
 		let pid: number;
 		try {

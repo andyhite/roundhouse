@@ -13,6 +13,7 @@
 //   { "do": "write", "path", "text" }       writes a file
 //   { "do": "stderr", "bytes": N }          writes N bytes of "x" to stderr
 //   { "do": "sleep", "ms": N }              waits
+//   { "do": "frames", "count": N, "text" }  emits N {"type":"message_update","n":i,"text"} frames, 10 at a time 2 ms apart
 //   { "do": "crash", "code": N }            exits N now, mid-turn, with no prompt_result
 //   { "do": "hang" }                        never finishes the turn (the heartbeat is still answered)
 // The tool's own stdout is discarded (it would be omp's protocol stream); its stderr is inherited.
@@ -47,6 +48,7 @@ async function turn(id, message) {
 		} else if (step.do === "write") writeFileSync(step.path, step.text ?? "");
 		else if (step.do === "stderr") process.stderr.write("x".repeat(step.bytes));
 		else if (step.do === "sleep") await Bun.sleep(step.ms);
+		else if (step.do === "frames") for (let n = 0; n < step.count; n++) { emit({ type: "message_update", n, text: step.text }); if (n % 10 === 9) await Bun.sleep(2); }
 		else if (step.do === "crash") process.exit(step.code ?? 1);
 		else if (step.do === "hang") await new Promise(() => {});
 		else throw new Error(`unknown step ${JSON.stringify(step)}`);

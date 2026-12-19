@@ -54,7 +54,7 @@ function owner(socket, { journal = [], sendReply, closeAfterJournal = false }) {
 				seen.push(msg);
 				if (msg.op === "attach") {
 					c.write(`${JSON.stringify({ reply: true, op: "attach", ok: true })}\n`);
-					for (const f of journal.filter((f) => f.seq > msg.from)) c.write(`${JSON.stringify(f)}\n`);
+					for (const f of journal.filter((f) => !(f.seq <= msg.from))) c.write(`${JSON.stringify(f)}\n`); // a gap frame has no seq
 					if (closeAfterJournal) c.end();
 				} else if (msg.op === "send") c.write(`${JSON.stringify({ reply: true, op: "send", ...sendReply })}\n`);
 			}
@@ -108,18 +108,42 @@ test("show: the record, why a blocked attempt's cleanup could not prove it clean
 	expect(JSON.parse((await w.cmd("show", "b1", "--json")).out)).toMatchObject({ attempt: "b1", status: "blocked", alive: "dead", cwd: "/wt/b1" });
 });
 
-test("follow prints each journal frame after --from as a JSON line until the owner ends; abort sends an abort frame", async () => {
+test("follow prints each journal frame after --from as a JSON line until the attempt's end; abort sends an abort frame", async () => {
 	const w = await world();
 	const socket = join(mkdtempSync("/tmp/rhw-"), "o.sock");
 	cleanup.push(() => rmSync(join(socket, ".."), { recursive: true, force: true }));
 	w.attempt("c1", { socket });
-	const frames = [{ seq: 1, type: "event", n: 1 }, { seq: 2, type: "event", n: 2 }, { seq: 3, type: "event", n: 3 }];
+	const frames = [{ seq: 1, type: "event", n: 1 }, { seq: 2, type: "event", n: 2 }, { seq: 3, owner: "end" }];
 	await owner(socket, { journal: frames, closeAfterJournal: true });
 	const all = await w.cmd("follow", "c1");
 	expect(all.code).toBe(0);
 	expect(all.out.split("\n").map((l) => JSON.parse(l).seq)).toEqual([1, 2, 3]);
 	expect((await w.cmd("follow", "c1", "--from", "2")).out.split("\n").map((l) => JSON.parse(l).seq)).toEqual([3]);
 	expect(await w.cmd("follow", "c1", "--from", "x")).toMatchObject({ code: 2 });
+});
+
+test("follow: a gap is printed and named; a connection lost before the end says how to resume; an ended owner's journal file is the rest", async () => {
+	const w = await world();
+	const socket = join(mkdtempSync("/tmp/rhw-"), "o.sock");
+	cleanup.push(() => rmSync(join(socket, ".."), { recursive: true, force: true }));
+	const dir = w.attempt("g1", { socket });
+	// The owner sends a gap (frames 3 and 4 weren't kept) and closes before the end, while the attempt runs.
+	await owner(socket, { journal: [{ seq: 1 }, { seq: 2 }, { gap: { after: 2, next: 5, missed: 2 }, why: "cap" }, { seq: 5 }], closeAfterJournal: true });
+	const cut = await w.cmd("follow", "g1");
+	expect(cut.code).toBe(1);
+	expect(cut.out.split("\n").map((l) => JSON.parse(l))).toEqual([{ seq: 1 }, { seq: 2 }, { gap: { after: 2, next: 5, missed: 2 }, why: "cap" }, { seq: 5 }]);
+	expect(cut.err).toContain("2 frame(s) after 2 weren't kept");
+	expect(cut.err).toContain("after seq 5; resume with: roundhouse worker follow g1 --from 5");
+	// Its owner ended meanwhile: the same follow reads the rest from the journal file, naming what that file doesn't hold.
+	w.attempt("g1", { socket, ended: "2026-12-18T10:00:00Z", status: "finished" });
+	writeFileSync(join(dir, "journal.jsonl"), [{ seq: 1 }, { seq: 2 }, { seq: 5 }, { seq: 6 }, { seq: 9, owner: "end" }].map((f) => `${JSON.stringify(f)}\n`).join("") + '{"seq":10,"to');
+	const rest = await w.cmd("follow", "g1");
+	expect(rest.code).toBe(0);
+	expect(rest.out.split("\n").map((l) => JSON.parse(l))).toEqual([{ seq: 1 }, { seq: 2 }, { gap: { after: 2, next: 5, missed: 2 }, why: "cap" }, { seq: 5 }, { seq: 6 }, { gap: { after: 6, next: 9, missed: 2 }, why: expect.any(String) }, { seq: 9, owner: "end" }]);
+	// No owner to reach at all: the journal file alone, after --from.
+	w.attempt("g2", { socket: join(w.base, "gone.sock"), ended: "2026-12-18T10:00:00Z", status: "finished" });
+	writeFileSync(join(w.workers, "g2", "journal.jsonl"), [{ seq: 1 }, { seq: 2, owner: "end" }].map((f) => `${JSON.stringify(f)}\n`).join(""));
+	expect(await w.cmd("follow", "g2", "--from", "1")).toMatchObject({ code: 0, out: JSON.stringify({ seq: 2, owner: "end" }) });
 });
 
 test("abort: the owner's acceptance prints and exits 0; its refusal is printed and exits 1; an unknown write exits 3; an owner that isn't there exits 1", async () => {

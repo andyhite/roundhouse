@@ -254,8 +254,14 @@ loop refuses to start, nothing claimed). It keeps the contract above, with these
   it again. Following an attempt, the host asks whether the owner lives before it reads the record, so an owner that
   ends between the two is seen ended, not lost; a dead owner never leaves the loop waiting, and a record that never
   ended with no lock left blocks the run too.
-- **Bounded output.** Each launch's stderr keeps 1 MiB and the journal 32 MiB. Past them omp's output is counted in the
-  record (`dropped`), not kept; owner events are always journaled, and attached clients still get every frame.
+- **Bounded output.** Each launch's stderr keeps 1 MiB. The journal keeps omp's frames and clients' forwarded or refused
+  frames up to 32 MiB, counted in UTF-8 bytes, and the owner's lifecycle events (start, launch, prompt, exit, cleanup,
+  end, …) up to 1 MiB more, so the exit evidence stays (the record holds it too). Past them output is counted in the
+  record (`dropped`), not kept, and the first drop is journaled once (`journal-full`). Each client has at most 4 MiB
+  queued (`clientCap`), frames only while it is under half of that: a client that falls behind, and every attach's
+  replay, is fed from the journal as its socket drains, never all at once, and frames the journal doesn't hold reach it
+  as a gap frame. A client that keeps up gets every frame live, kept or not; a slow one never slows omp, the owner or
+  another client.
 - **Outcomes.** A clean exit finalizes as any session does. An uncertain exit whose cleanup was proven (`replaceable`)
   finalizes as a failed session: the worktree is kept, the claim is released and it counts as an infrastructure
   failure. Nothing reopens it or sends its prompt again, and the owner doesn't linger for a `recover` (`lingerMs` 0). A
