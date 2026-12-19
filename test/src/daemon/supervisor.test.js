@@ -839,15 +839,55 @@ describe("daemon restart, stop and stale data", () => {
 	test("a no-op leaves a receipt even with no entry: no-op drain, start, then the delayed drain retry doesn't stop the loop", async () => {
 		const w = world(), a = w.project("alpha"), s = w.sup();
 		const noop = await s.act("drain", { id: a.id, op: "d1", revision: 0, ...w.client() });
-		expect(noop).toEqual({ id: a.id, did: "already", revision: 0, desired: null });
-		expect(a.id in w.loops()).toBe(false); // no entry made for it
-		await s.act("start", { id: a.id, op: "s1", revision: 0, ...w.client() });
+		expect(noop).toMatchObject({ id: a.id, did: "already", revision: 1, desired: { run: false, stop: null, effects: [] } });
+		expect(w.loops()[a.id]).toMatchObject({ run: false, revision: 1 }); // the no-op's own revision: its retry can't pass for a fresh drain
+		await s.act("start", { id: a.id, op: "s1", revision: 1, ...w.client() });
 		expect(await s.act("drain", { id: a.id, op: "d1", revision: 0, ...w.client() })).toEqual(noop);
 		s.close();
 		expect(await w.sup().act("drain", { id: a.id, op: "d1", revision: 0, ...w.client() })).toEqual(noop);
-		expect(w.loops()[a.id]).toMatchObject({ run: true, revision: 1 });
+		expect(w.loops()[a.id]).toMatchObject({ run: true, revision: 2 });
 		expect(w.signals).toHaveLength(0);
 	});
+
+	// The no-op's receipt evicted by another checkout's ops, the daemon restarted, then a loop started by hand (no
+	// loops.start) takes the lock: the old retry is stale, signals nothing and changes nothing; a fresh control still works.
+	for (const [name, verb, signal] of [["no prior entry", "drain", "SIGTERM"], ["a stopped entry", "detach", "SIGUSR1"]]) {
+		test(`an expired no-op ${verb} on ${name} never stops a loop started by hand later`, async () => {
+			const w = world(), a = w.project("alpha"), b = w.project("beta"), s = w.sup();
+			let rev = 0;
+			if (name === "a stopped entry") {
+				await s.act("start", { id: a.id, ...w.client() });
+				await s.reconcile(a.id);
+				const pid = w.launches[0].pid;
+				w.takeLock(a, pid);
+				await w.advance(s, 1000, a.id);
+				await s.act("drain", { id: a.id, ...w.client() });
+				w.exitLoop(a, pid, 0, { stopped: true });
+				await w.advance(s, 1000, a.id);
+				rev = w.loops()[a.id].revision;
+				expect(w.loops()[a.id]).toMatchObject({ run: false, stop: "drain", effects: [] });
+				w.signals.length = 0;
+			}
+			const noop = await s.act(verb, { id: a.id, op: "old", revision: rev, ...w.client() });
+			expect(noop).toMatchObject({ did: "already", revision: rev + 1 });
+			// unrelated churn: OPS_KEEP receipts on beta evict alpha's
+			await s.act("start", { id: b.id, op: "b0", revision: 0, ...w.client() });
+			for (let i = 0; i < OPS_KEEP; i++) await s.act("resume", { id: b.id, op: `b${i + 1}`, revision: 1, ...w.client() });
+			expect(JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8")).ops.some((r) => r.op === "old")).toBe(false);
+			s.close();
+			const s2 = w.sup();
+			w.live.add(555);
+			w.takeLock(a, 555); // started by hand, not through loops.start
+			await s2.reconcile(a.id);
+			const before = w.loops()[a.id];
+			expect(await kind(s2.act(verb, { id: a.id, op: "old", revision: rev, ...w.client() }))).toBe("stale");
+			expect(w.signals.filter((x) => x.pid === 555)).toEqual([]);
+			expect(w.loops()[a.id]).toEqual(before);
+			// a fresh, deliberate control on the current revision still reaches that loop
+			expect(await s2.act(verb, { id: a.id, op: "new", revision: rev + 1, ...w.client() })).toMatchObject({ did: verb === "drain" ? "draining" : "detached", revision: rev + 2 });
+			expect(w.signals.filter((x) => x.pid === 555).map((x) => x.name)).toEqual([signal]);
+		});
+	}
 
 	test(`receipts are bounded to the newest ${OPS_KEEP}: a retry whose receipt has gone is stale, never run again`, async () => {
 		const w = world(), a = w.project("alpha"), s = w.sup();

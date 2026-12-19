@@ -33,7 +33,8 @@
 // checkout, client and every input): the same action again returns its first result, after any later action and across
 // a daemon restart; the id on any other action is refused. Receipts are kept in loops.json, the newest OPS_KEEP; a retry
 // whose receipt has gone meets its revision check (stale) instead of running again, which is why an op needs a revision.
-// Its result is the state after delivery: desired.effects lists any effect still owed.
+// That holds for a no-op drain or detach too: with an op it moves the revision on itself, since a loop started by hand
+// later moves none. Its result is the state after delivery: desired.effects lists any effect still owed.
 // An action taken from a view (views.act) also carries what the view showed (expect): the owner generation (a hash of
 // the live owner's lock token, else of the pending launch's id: observed.owner, never the token) and, for a start or
 // restart, the checkout and launch settings it would run with. They are checked in the checkout's queue against the live
@@ -345,7 +346,12 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 				did = was!.paused === paused ? "already" : kind === "pause" ? "paused" : "resumed";
 				if (did !== "already") next = { ...was!, paused, effects: [...was!.effects, ...owe(kind)] };
 			} else if (kind === "drain" || kind === "detach") {
-				if (!was?.run && !owner && !starting) did = "already";
+				if (!was?.run && !owner && !starting) {
+					did = "already";
+					// an op's no-op moves the revision on (its entry made if none): a retry whose receipt has gone is then
+					// stale, never a stop of a loop taken up since (one started by hand names no revision of ours)
+					if (ask.op !== undefined) next = was ?? defaults();
+				}
 				else {
 					did = kind === "drain" ? "draining" : "detached";
 					next = { ...(was ?? defaults()), run: false, stop: kind, restart: null, effects: [...(was?.effects ?? []), ...owe(kind)], error: null };
