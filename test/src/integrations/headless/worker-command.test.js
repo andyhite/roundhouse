@@ -122,7 +122,7 @@ test("follow prints each journal frame after --from as a JSON line until the own
 	expect(await w.cmd("follow", "c1", "--from", "x")).toMatchObject({ code: 2 });
 });
 
-test("abort: the owner's acceptance prints and exits 0; its refusal is printed and exits 1; an owner that isn't there exits 1", async () => {
+test("abort: the owner's acceptance prints and exits 0; its refusal is printed and exits 1; an unknown write exits 3; an owner that isn't there exits 1", async () => {
 	const w = await world();
 	const dir = mkdtempSync("/tmp/rhw-");
 	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -138,4 +138,8 @@ test("abort: the owner's acceptance prints and exits 0; its refusal is printed a
 	expect(refused.code).toBe(1);
 	expect(refused.err).toContain("abort is only sent in a turn");
 	expect((await w.cmd("abort", "d3")).code).toBe(1);
+	const unknownSocket = join(dir, "unknown.sock");
+	w.attempt("d4", { socket: unknownSocket });
+	await owner(unknownSocket, { sendReply: { ok: false, delivery: "unknown", why: "the write to omp's input didn't finish" } });
+	expect(await w.cmd("abort", "d4")).toMatchObject({ code: 3, err: expect.stringContaining("didn't finish") });
 });

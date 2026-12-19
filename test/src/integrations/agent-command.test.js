@@ -31,7 +31,7 @@ function world() {
 	writeFileSync(join(state, "workers", "tok-2", "owner.json"), JSON.stringify({ attempt: "tok-2", owner: { pid: 1, start: "x" }, socket: join(dir, "owner.sock"), launches: [], status: "running", outcome: null, cleanup: null }));
 	let t = 1_000_000;
 	const out = [], err = [], calls = [], sent = [];
-	const w = { dir, state, runs, sessions, r1, r2, out, err, calls, sent, onSleep: () => {}, pending: [], sendAnswer: { ok: true } };
+	const w = { dir, state, runs, sessions, r1, r2, out, err, calls, sent, msgs: [], onSleep: () => {}, onStatus: () => {}, pending: [], sendAnswer: { ok: true } };
 	w.tern = { inspect: { code: 0, out: JSON.stringify({ sessions: [{ name: "loop", tabs: [{ blocks: [{ id: 12, cwd: dir, args: ["env", "ROUNDHOUSE_LAUNCH=tok-1", "omp"] }] }] }], detached: [] }), err: "" }, focus: { code: 0, out: "", err: "" } };
 	const run = async (cmd) => {
 		if (cmd[0] === "tern") { calls.push(cmd); return { signal: null, timedOut: false, ...w.tern[cmd[1]] }; }
@@ -40,8 +40,8 @@ function world() {
 	};
 	const request = async (socket, att, msg) => {
 		expect({ socket, att }).toEqual({ socket: join(dir, "owner.sock"), att: "tok-2" });
-		if (msg.op === "status") return { reply: true, op: "status", ok: true, pendingUi: w.pending };
-		sent.push(msg.frame);
+		if (msg.op === "status") { await w.onStatus(); return { reply: true, op: "status", ok: true, launch: 0, pendingUi: w.pending }; }
+		sent.push(msg.frame); w.msgs.push(msg);
 		return { reply: true, op: "send", ...w.sendAnswer };
 	};
 	w.report = (r, o) => writeFileSync(r.stateFile, JSON.stringify(o));
@@ -127,8 +127,9 @@ test("a permission is decided with the request's own option, once, on a headless
 	try {
 		w.report(w.r2, approving);
 		w.pending = [["p1", { approval: true, method: "select", title: "Allow tool: bash", options: OPTIONS }]];
-		expect(await w.result(["permission", "r2", "--request", "p1", "--allow-session"])).toEqual({ code: 0, out: ["Approve bash for this session: sent to a2's agent."], err: [] });
+		expect(await w.result(["permission", "r2", "--request", "p1", "--allow-session"])).toEqual({ code: 0, out: ["Approve bash for this session: written to a2's agent's input (omp hasn't confirmed it yet)."], err: [] });
 		expect(w.sent).toEqual([{ type: "extension_ui_response", id: "p1", value: "Approve bash for this session" }]);
+		expect(w.msgs[0]).toMatchObject({ op: "send", launch: 0, generation: "g1" }); // the owner rechecks what the decision was checked against
 		// another client decided it first: the owner's gate refuses the second
 		w.sendAnswer = { ok: false, why: "that approval isn't pending now" };
 		expect(await w.result(["permission", "r2", "--request", "p1", "--deny"])).toEqual({ code: 1, out: [], err: ["a2's agent's owner refused it: that approval isn't pending now. Nothing was sent."] });
@@ -142,6 +143,29 @@ test("a permission is decided with the request's own option, once, on a headless
 		await refused(["permission", "r1", "--request", "p1", "--deny"], "a1's agent runs in a Tern tab, whose tool approvals are decided there: roundhouse agent open r1. Nothing was sent.");
 		expect(w.sent).toEqual([]);
 		expect((await w.result(["permission", "r2", "--request", "p1", "--deny", "--allow-once"])).code).toBe(2);
+	} finally { w.done(); }
+});
+
+test("a permission reports what the owner did with it: stale, not written, or unknown, never success; omp relaunched mid-ask sends nothing", async () => {
+	const w = world();
+	try {
+		w.report(w.r2, approving);
+		w.pending = [["p1", { approval: true, method: "select", options: OPTIONS }]];
+		const argv = ["permission", "r2", "--request", "p1", "--deny", "--generation", "g1"];
+		// the state file moved to another run between the --generation check and the owner's status
+		w.onStatus = () => w.report(w.r2, { ...approving, generation: "g2" });
+		expect(await w.result(argv)).toEqual({ code: 1, out: [], err: ["a2's omp was relaunched while it was asked (generation g2 now, not g1): look at it again. Nothing was sent."] });
+		expect(w.sent).toEqual([]);
+		w.onStatus = () => {};
+		w.report(w.r2, approving);
+		w.sendAnswer = { ok: false, delivery: "stale", why: "omp was relaunched (launch 1 now, not 0)" };
+		expect(await w.result(argv)).toEqual({ code: 1, out: [], err: ["a2's omp changed before the decision was written: omp was relaunched (launch 1 now, not 0). Look at it again. Nothing was sent."] });
+		w.sendAnswer = { ok: false, delivery: "failed", why: "omp's input refused the write, so nothing reached omp" };
+		expect(await w.result(argv)).toEqual({ code: 1, out: [], err: ["a2's agent's owner couldn't write it: omp's input refused the write, so nothing reached omp. Nothing was sent."] });
+		w.sendAnswer = { ok: false, delivery: "unknown", why: "the write to omp's input didn't finish" };
+		expect(await w.result(argv)).toEqual({ code: 3, out: [], err: ["a2's agent's owner wrote it, but the write to omp's input didn't finish. Look at it again: roundhouse agent show r2."] });
+		expect(await w.result(argv, { request: async (_s, _a, msg) => { if (msg.op === "status") return { reply: true, op: "status", ok: true, launch: 0, pendingUi: w.pending }; throw new Error("the owner closed the socket"); } }))
+			.toEqual({ code: 3, out: [], err: ["a2's agent's worker owner can't be asked (the owner closed the socket): whether it got the decision is unknown."] });
 	} finally { w.done(); }
 });
 

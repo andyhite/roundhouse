@@ -14,7 +14,8 @@
 //   when a stdin frame arrives, so the owner sends a get_state heartbeat. It never closes stdin or signals omp to finish.
 // - One delivery path: messages reach the agent only through the inbox (src/loop/inbox.ts). A client's prompt, steer or
 //   follow_up is refused, and so is a reply to anything but a pending permission, which is the human's: the omp harness's
-//   gate decides (rpcFrameRefusal in src/integrations/omp-rpc.ts).
+//   gate decides (rpcFrameRefusal in src/integrations/omp-rpc.ts). What a client sends is revalidated and written by
+//   delivery.ts, which says whether it was written, failed or its outcome is unknown, and never replays it.
 // - omp exiting in a turn leaves the outcome uncertain: the owner kills the attempt's processes (responsible pid = owner,
 //   minus registered services and their descendants), then lists suspects it can't attribute (parent launchd, cwd in the
 //   checkout, started after the launch, not the owner's). Replacement is allowed only when a complete final scan finds
@@ -27,8 +28,9 @@
 import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { isRecord } from "../../runtime/files.ts";
-import { rpcFrameRefusal } from "../omp-rpc.ts";
+import { readReported } from "../../status/reported.ts";
 import { makeCleanup, refuseRecover } from "./cleanup.ts";
+import { forward, type Gate, type PendingUi } from "./delivery.ts";
 import { liveness, psStart, readLock, readRecord, SERVICES_VAR, workerFiles, type Cleanup, type OwnerLaunch, type OwnerRecord, type OwnerSpec, type ProcessId } from "./worker.ts";
 
 const STRINGS = ["attempt", "dir", "socket", "cwd", "helper"] as const;
@@ -106,7 +108,12 @@ function ownerMain(spec: OwnerSpec): void {
 
 	// ── omp ────────────────────────────────────────────────────────────────────────────────
 	let omp: Omp | null = null, turn: string | null = null, hbTimer: ReturnType<typeof setInterval> | undefined, lingerTimer: ReturnType<typeof setTimeout> | undefined, n = 0;
-	const pendingUi = new Map<string, { approval: boolean; method: string; title?: string; options?: string[] }>(); // dialog extension_ui_request id still unanswered (an approval's title and options, which a client's choice must be one of)
+	const pendingUi = new Map<string, PendingUi>(); // dialog extension_ui_request id still unanswered (an approval's title and options, which a client's choice must be one of)
+	const gate: Gate = {
+		pending: pendingUi, reserved: new Map(),
+		launch: () => (omp && omp.exitCode === null ? { index: record.launches.length - 1, sink: omp.stdin } : null),
+		generation: () => { const g = readReported(spec.env.ROUNDHOUSE_STATE)?.generation; return typeof g === "string" ? g : null; },
+	};
 	const tools = new Set<unknown>(); // tool calls started and not ended
 	const send = (frame: unknown): boolean => { try { omp?.stdin.write(`${JSON.stringify(frame)}\n`); void omp?.stdin.flush(); return true; } catch { return false; } };
 
@@ -176,7 +183,7 @@ function ownerMain(spec: OwnerSpec): void {
 		if (f.type === "prompt_result") turn = null;
 		if (f.type === "tool_execution_start") tools.add(f.toolCallId);
 		if (f.type === "tool_execution_end") tools.delete(f.toolCallId);
-		if (f.type === "extension_ui_request" && f.method === "cancel") pendingUi.delete(String(f.targetId));
+		if (f.type === "extension_ui_request" && f.method === "cancel") { pendingUi.delete(String(f.targetId)); gate.reserved.delete(String(f.targetId)); }
 		else if (f.type === "extension_ui_request" && typeof f.id === "string" && typeof f.method === "string" && DIALOGS[f.method]) {
 			const options = Array.isArray(f.options) && f.options.every((o) => typeof o === "string") ? f.options.map(String) : undefined;
 			pendingUi.set(f.id, { approval: !!f.approval, method: f.method, ...(typeof f.title === "string" && { title: f.title }), ...(options && { options }) });
@@ -188,7 +195,7 @@ function ownerMain(spec: OwnerSpec): void {
 		l.exit = { code, signal, at: now(), inTurn: turn !== null, toolsRunning: tools.size };
 		const uncertain = turn !== null || tools.size > 0 || code !== 0;
 		journal({ owner: "exit", code, signal, uncertain });
-		turn = null; tools.clear(); pendingUi.clear();
+		turn = null; tools.clear(); pendingUi.clear(); gate.reserved.clear();
 		if (!uncertain) { record.status = "finished"; save(); return finish(); }
 		record.status = "interrupted"; record.outcome = "uncertain"; save();
 		const first = record.launches[0];
@@ -243,14 +250,14 @@ function ownerMain(spec: OwnerSpec): void {
 			return;
 		}
 		if (!clients.has(s)) return reply(s, { op, ok: false, why: "attach first" });
-		if (op === "status") return reply(s, { op, ok: true, record, pendingUi: [...pendingUi], tools: tools.size, turn });
+		if (op === "status") return reply(s, { op, ok: true, record, launch: gate.launch()?.index ?? null, pendingUi: [...pendingUi], tools: tools.size, turn });
 		if (op === "send") {
 			const f = isRecord(m.frame) ? m.frame : {};
-			const why = rpcFrameRefusal(f, [...pendingUi].map(([id, u]) => ({ id, approval: u.approval, ...(u.approval && u.options && { options: u.options }) })), omp?.exitCode === null);
-			if (why) { journal({ owner: "refused", frame: f, why }); return reply(s, { op, ok: false, why }); }
-			if (f.type === "extension_ui_response") pendingUi.delete(String(f.id));
-			send(f); journal({ owner: "forwarded", frame: f });
-			return reply(s, { op, ok: true });
+			void forward(gate, m).then((r) => {
+				journal(r.ok ? { owner: "forwarded", frame: f } : r.delivery === "refused" || r.delivery === "stale" ? { owner: "refused", frame: f, why: r.why } : { owner: "undelivered", frame: f, delivery: r.delivery, why: r.why });
+				reply(s, { op, ...r });
+			});
+			return;
 		}
 		if (op === "recover") {
 			const why = refuseRecover(record, m.ack);

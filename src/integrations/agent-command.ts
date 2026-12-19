@@ -16,7 +16,10 @@
 //   agent open <attempt>                      shows the session's Tern tab in its window; Tern only
 // A steer and a permission are bound to the generation (the run of the session's omp) the state file names: --generation
 // refuses them when that isn't G, and the inbox line carries it, so a relaunched omp refuses it with a receipt rather than
-// take it. main(deps) returns the exit code: 0 done, 1 refused, unavailable or unsupported (why on stderr, nothing sent), 2 usage.
+// take it. A permission carries that generation and the owner's launch it was checked against to the owner, which
+// rechecks both, and the request, as it writes (headless/delivery.ts). main(deps) returns the exit code: 0 done (a
+// permission: written to omp's input, which hasn't confirmed it), 1 refused, stale, unavailable or unsupported (why on
+// stderr, nothing sent), 2 usage, 3 a permission whose delivery is unknown (never sent again).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { isObject } from "../config/load.ts";
@@ -98,19 +101,20 @@ export function agentOf(rec: RunRecord, sessions: string, requests?: PermissionR
 	};
 }
 
-// The headless owner's pending approvals for rec: [] when none, null when the owner can't be asked.
-async function pendingRequests(rec: RunRecord, stateDir: string, request: typeof ownerRequest): Promise<PermissionRequest[] | null> {
+// The headless owner's running launch and pending approvals for rec (requests [] when none), or null when the owner can't be asked.
+async function pendingRequests(rec: RunRecord, stateDir: string, request: typeof ownerRequest): Promise<{ launch: number | null; requests: PermissionRequest[] } | null> {
 	if (!rec.tab) return null;
 	try {
 		const owner = readRecord(workerDir(stateDir, rec.tab));
 		if (!owner) return null;
 		const r = await request(owner.socket, rec.tab, { op: "status" }, 5_000);
 		if (r.ok !== true || !Array.isArray(r.pendingUi)) return null;
-		return r.pendingUi.flatMap((p: unknown): PermissionRequest[] => {
+		const requests = r.pendingUi.flatMap((p: unknown): PermissionRequest[] => {
 			const [id, u] = Array.isArray(p) ? p : [];
 			return typeof id === "string" && isObject(u) && u.approval === true
 				? [{ id, title: str(u.title), options: Array.isArray(u.options) ? u.options.filter((o): o is string => typeof o === "string") : [] }] : [];
 		});
+		return { launch: typeof r.launch === "number" ? r.launch : null, requests };
 	} catch { return null; }
 }
 
@@ -194,7 +198,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 
 	if (sub === "show") {
 		const live = hostOf(rec) === "headless" && rec.state !== "done" ? await pendingRequests(rec, s.dir, request) : null;
-		const a = agentOf(rec, sessions, live ?? undefined);
+		const a = agentOf(rec, sessions, live?.requests);
 		if (json) stdout(JSON.stringify(a)); else for (const l of agentText(a)) stdout(l);
 		return 0;
 	}
@@ -284,16 +288,24 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (relaunched) { stderr(relaunched); return 1; }
 		const pending = await pendingRequests(rec, s.dir, request);
 		if (pending === null) { stderr(`${who}'s worker owner can't be asked (roundhouse worker show ${rec.tab ?? ""}). Nothing was sent.`); return 1; }
-		const r = pending.find((p) => p.id === req);
+		const r = pending.requests.find((p) => p.id === req);
 		if (!r) { stderr(`Request ${req} isn't pending for ${who} now (decided, cancelled, a question rather than an approval, or its omp was relaunched). Nothing was sent.`); return 1; }
 		const value = optionFor(choice, r.options);
 		if (value === null) { stderr(`Request ${req} offers no ${choice} option${r.options.length ? ` (it offers ${r.options.map((o) => JSON.stringify(o)).join(", ")})` : ""}. Nothing was sent.`); return 1; }
+		// omp relaunched while the owner was asked: the request read belongs to a run this decision wasn't checked against
+		const after = str(readReported(rec.stateFile)?.generation);
+		if (after !== current) { stderr(`${rec.id}'s omp was relaunched while it was asked (generation ${after ?? "unknown"} now, not ${current ?? "unknown"}): look at it again. Nothing was sent.`); return 1; }
 		try {
 			const owner = readRecord(workerDir(s.dir, rec.tab ?? ""));
-			const got = owner ? await request(owner.socket, rec.tab ?? "", { op: "send", frame: { type: "extension_ui_response", id: req, value } }) : { ok: false, why: "its owner has no record" };
-			if (got.ok === true) { stdout(`${value}: sent to ${who}.`); return 0; }
-			stderr(`${who}'s owner refused it: ${String(got.why)}. Nothing was sent.`);
-		} catch (e) { stderr(`${who}'s worker owner can't be asked (${messageOf(e)}): whether it got the decision is unknown.`); }
+			const msg = { op: "send", ...(pending.launch !== null && { launch: pending.launch }), ...(current && { generation: current }), frame: { type: "extension_ui_response", id: req, value } };
+			const got = owner ? await request(owner.socket, rec.tab ?? "", msg) : { ok: false, why: "its owner has no record" };
+			const why = String(got.why);
+			if (got.ok === true) { stdout(`${value}: written to ${who}'s input (omp hasn't confirmed it yet).`); return 0; }
+			if (got.delivery === "unknown") { stderr(`${who}'s owner wrote it, but ${why}. Look at it again: roundhouse agent show ${rec.runId}.`); return 3; }
+			stderr(got.delivery === "stale" ? `${rec.id}'s omp changed before the decision was written: ${why}. Look at it again. Nothing was sent.`
+				: got.delivery === "failed" ? `${who}'s owner couldn't write it: ${why}. Nothing was sent.`
+				: `${who}'s owner refused it: ${why}. Nothing was sent.`);
+		} catch (e) { stderr(`${who}'s worker owner can't be asked (${messageOf(e)}): whether it got the decision is unknown.`); return 3; }
 		return 1;
 	}
 

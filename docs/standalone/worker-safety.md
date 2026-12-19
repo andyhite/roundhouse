@@ -94,6 +94,13 @@ process is signalled. The probe's `crash` and `unproven` scenarios were rerun on
   permission (the human's). It refuses `prompt`, `steer` and `follow_up` ("messages go through the inbox"), saying so
   while a permission is pending. It also refuses a transport answer to a question. The owner sends the launch prompt
   itself, once.
+- **What a send's reply means.** A client's `send` may name the launch (`status` reports the running one as `launch`)
+  and the session's state-file generation it looked at; the owner refuses it as stale when either changed. An answer
+  to a permission reserves that request, so a competing answer is refused. The reply's `delivery` says what became of
+  it: `written` (flushed into omp's stdin while that launch still ran; omp hasn't confirmed reading or applying it),
+  `refused` or `stale` (nothing written), `failed` (the write threw: nothing reached omp, and the request is pending
+  again) or `unknown` (the flush failed or omp exited first: some of it may have reached omp). An unknown one is never
+  written again and its request stays reserved.
 
 ### Completion
 

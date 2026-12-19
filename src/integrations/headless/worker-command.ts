@@ -5,7 +5,8 @@
 //   worker show <attempt> [--json]       the owner's record, and why its cleanup blocked
 //   worker follow <attempt> [--from N]   the attempt's journal and live frames as JSON lines until the owner ends; ending
 //                                        the follow (Ctrl-C) changes nothing for the worker
-//   worker abort <attempt>               cancels the worker's current turn only, through the owner's frame gate; exit 1 when refused
+//   worker abort <attempt>               cancels the worker's current turn only, through the owner's frame gate; exit 1 when
+//                                        refused or not written, 3 when the write's outcome is unknown (delivery.ts)
 // main(deps) returns the exit code, printing through stdout/stderr, so tests run it in-process.
 import { readdirSync, readFileSync } from "node:fs";
 import { errCode, isRecord } from "../../runtime/files.ts";
@@ -92,11 +93,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		return 0;
 	}
 
-	// abort: the owner's gate decides; a refusal is its own words
+	// abort: the owner's gate decides and writes it (delivery.ts); a refusal is its own words, an unknown outcome exits 3
 	try {
 		const reply = await request(rec.socket, rec.attempt, { op: "send", frame: { type: "abort" } });
-		if (reply.ok === true) { stdout(`Asked worker ${attempt} to abort its current turn.`); return 0; }
+		if (reply.ok === true) { stdout(`Wrote abort to worker ${attempt}'s omp (it hasn't confirmed it yet).`); return 0; }
 		stderr(`worker ${attempt}: ${typeof reply.error === "string" ? reply.error : typeof reply.why === "string" ? reply.why : JSON.stringify(reply)}`);
+		if (reply.delivery === "unknown") return 3;
 	} catch (e) { stderr(`worker ${attempt}: ${messageOf(e)}`); }
 	return 1;
 }
