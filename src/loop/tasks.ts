@@ -29,7 +29,7 @@
 // makeTasks is the loop's part (src/loop/loop.ts); main is `roundhouse task run <name> [--force]`; taskRows is status's.
 import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { requireState } from "../runtime/project-state.ts";
+import { isUuid, notProject, requireState } from "../runtime/project-state.ts";
 import { TOOL } from "../runtime/tool-root.ts";
 import { runCommand, commands } from "../runtime/command.ts";
 import { CONFIG, isObject, readConfig } from "../config/load.ts";
@@ -63,7 +63,7 @@ export interface RunTaskDeps {
 // status's row of a task.
 export interface TaskRow { name: string; every: number | null; at: string | null; last: TaskRecord | null; next: number }
 
-export const usage = "usage: roundhouse task run <name> [--force]";
+export const usage = "usage: roundhouse task run <name> [--force] [--checkout <uuid>]";
 const GRACE = 10_000;
 export const taskBranch = (name: string): string => `roundhouse/task-${name}`;
 const dirOf = (statusDir: string) => join(statusDir, "tasks");
@@ -332,11 +332,14 @@ export function taskWhen(row: Pick<TaskRow, "last" | "next">, now: number): stri
 	return `${last}; next ${row.next <= now ? "now" : when(row.next)}`;
 }
 
-// roundhouse task run <name> [--force]: argv as after `roundhouse`; flock and clock as runTask's.
+// roundhouse task run <name> [--force] [--checkout <uuid>]: argv as after `roundhouse`; flock and clock as runTask's.
+// --checkout (the terminal Settings page's Run now): refused, nothing run, unless cwd's checkout holds that project now.
 export interface TaskMainDeps { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: Run; stdout?: (text: string) => void; stderr?: (text: string) => void; flock?: RunTaskDeps["flock"]; clock?: Timers }
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, flock = fileLock, clock = { now: Date.now, setTimeout, clearTimeout } }: TaskMainDeps): Promise<number> {
 	const [, verb, name, ...rest] = argv;
-	if (verb !== "run" || !name || name.startsWith("-") || rest.some((a) => a !== "--force")) { stderr(usage); return 2; }
+	const ci = rest.indexOf("--checkout"), want = ci >= 0 ? rest[ci + 1] : null;
+	if (verb !== "run" || !name || name.startsWith("-") || (ci >= 0 && !isUuid(want)) || rest.some((a, i) => a !== "--force" && !(ci >= 0 && (i === ci || i === ci + 1)))) { stderr(usage); return 2; }
+	if (want) { const why = await notProject(run, cwd, env, want); if (why) { stderr(`roundhouse task: ${why} Nothing ran.`); return 1; } }
 	let root: string, common: string, statusDir: string, config: Config;
 	try {
 		({ root, common, dir: statusDir } = await requireState(run, cwd, { env }));

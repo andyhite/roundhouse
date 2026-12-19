@@ -22,6 +22,8 @@
 //   one-step write's shape, since no leaf can be first.
 // set --text <key> <text>: the value is what a settings field holds, read by the key's schema (fromText) instead of JSON.
 // set --new <key> <value>: refused when the key is set already (for tasks.<name>, when a task or draft of that name exists).
+// --checkout <uuid> (any verb; the terminal Settings page passes its project's id): refused (exit 1, nothing read or
+//   changed) unless the checkout cwd is in holds that identity now (notProject in src/runtime/project-state.ts).
 // Tasks (project-only): every task main's file holds, and every draft, has a row per leaf (TASK_SCHEMA:
 //   tasks.<name>.every … .issue.labels), and the project report's `tasks` says of each { name, task (as the file or draft
 //   holds it), draft, line (its last run and next due, as status words them), running (a run holds it now), wait (ms a
@@ -41,7 +43,7 @@ import { BOARD, BOUNDS, CHECKS, CONFIG, DEFAULTS, errorMessage, isObject, LIMITS
 import type { Config, ConfigSources } from "./load.ts";
 import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
-import { checkoutOf, projectState, requireState } from "../runtime/project-state.ts";
+import { checkoutOf, isUuid, notProject, projectState, requireState } from "../runtime/project-state.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { settingsView } from "./settings.ts";
 import type { ProjectPage } from "./settings.ts";
@@ -62,7 +64,7 @@ export type ConfigDeps = { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv
 // Where a config is read from: cwd, the environment, the command runner and the pid check.
 type WhereDeps = { cwd: string; env: NodeJS.ProcessEnv; run: RunCommand; alive?: Alive };
 
-const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [--names JSON] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key>";
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [--names JSON] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key> (each takes --checkout <uuid>)";
 // A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse/config.json).
 function fail(text: string, code = 1, why: string | null = null): never { throw Object.assign(new Error(text), { code, why }); }
 const ROUTE_TIERS = ["auto", ...TIERS];
@@ -246,7 +248,7 @@ async function report(deps: WhereDeps, userScope: boolean): Promise<ConfigReport
 	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys, tasks };
 }
 
-export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }: ConfigDeps): Promise<number> {
+export async function main({ argv: given0, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }: ConfigDeps): Promise<number> {
 	const must = async (cmd: string[], opts: CommandOptions = {}): Promise<string> => {
 		const r = await run(cmd, { cwd, env, ...opts });
 		if (r.code) fail(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
@@ -254,6 +256,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	};
 	let tmp: string | null = null;
 	try {
+		// --checkout <uuid>: taken out wherever it stands, checked below once the managed-session refusal has had its say
+		const ci = given0.indexOf("--checkout"), bound = ci > 0 ? given0[ci + 1] : null;
+		if (ci > 0 && !isUuid(bound)) fail(usage, 2);
+		const argv = ci > 0 ? [...given0.slice(0, ci), ...given0.slice(ci + 2)] : given0;
 		const [, verb, ...given] = argv;
 		const write = verb === "set" || verb === "unset";
 		// A project-only key (tasks.<name>… or a schema key the user config doesn't take) may leave out --project.
@@ -268,6 +274,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			if (rest.length !== (verb === "set" ? 3 : 2) || (flags.length && verb !== "set") || !["--user", "--project"].includes(rest[0]) || !rest[1] || rest[1].split(".").some((k) => !k)) fail(usage, 2);
 		} else if (verb !== "view" && !argv.slice(1).every((a) => a === "--user" || a === "--json")) fail(usage, 2);
 		if (write && env.ROUNDHOUSE_MANAGED === "1") fail("roundhouse config set and unset are the human's: they refuse in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
+		if (bound) { const why = await notProject(run, cwd, env, bound); if (why) fail(`${why} Nothing changed.`); }
 
 		if (verb === "view") {
 			const deps = { env, run, alive };

@@ -14,6 +14,7 @@ import { BIN, TOOL } from "../../src/runtime/tool-root.ts";
 import type { App } from "./app.ts"; // erased: loads no OpenTUI
 import { follow, type Feed } from "./feeds.ts";
 import { issueOps } from "./ops.ts";
+import { settingsOps } from "./settings.ts";
 import { prepare } from "./launch.ts";
 import { start } from "./state.ts";
 
@@ -54,7 +55,9 @@ const { runApp } = await import("./app.ts");
 // release's pinned runtime/bun) and this release's real path: bin/roundhouse's `env bun` shebang would take PATH's.
 const roundhouse = [process.execPath, join(TOOL, BIN, "roundhouse")];
 const actions = { write: () => daemonConnect({ env, platform, role: "writer", client: "tui", start: false, timeout: 10_000 }), run: runCommand, roundhouse };
-const ui = runApp(renderer, start(page), feeds, connect, ({ path, project }) => issueOps({ run: runCommand, cwd: path, project, env, roundhouse }), actions);
+// Settings: Global's in HOME on the user config; a project's in its checkout, bound to its id (--checkout).
+const settingsFor = (at: { path: string; project: string } | null) => settingsOps({ run: runCommand, cwd: at?.path ?? env.HOME ?? "/", env, roundhouse, page: at?.path ?? "global", checkout: at?.project ?? null });
+const ui = runApp(renderer, start(page), feeds, connect, ({ path, project }) => issueOps({ run: runCommand, cwd: path, project, env, roundhouse }), settingsFor, actions);
 app = ui;
 // While a guided command has the terminal (Unblock or Plan with agent), Ctrl-C's SIGINT is that command's: this process
 // stays, and takes the terminal back once it exits.

@@ -28,15 +28,19 @@
 // you or the session the row names. Until the project's view is read nothing is selected (never a neighbour standing in
 // for it); then arrive() selects it, opens a session's overlay, or, when it can't be reached, opens as far as it can (a
 // request answered falls back to its issue) and says why on the page's notice line.
+// A Settings page (`,` from the Dashboard: Global; from a Project: its own) keeps its category and row selected, its
+// filter, the text row being typed in and each row's last refusal; its drafts are Nav's, keyed by scope and row, and its
+// writes are effects (SettingEdit) answered through settledSetting(). X on it or on a Project opens the Restart confirmation.
 import { browse0, groupsFor, LAYOUTS, SORTS, CLOSED, type Browse, type ViewOpts } from "./browser.ts";
 import { SORTS as COLUMNS, addDialog, findDialog, scrolled, type Dialog as DashDialog, type Op, type Sheet, type Sort } from "./dashboard.ts";
 import { TABS, type PubField, type Tab } from "./inspector.ts";
 import { oneLine } from "./text.ts";
+import { argvOf, idOf, shown as shownSections, valueText, type Model, type Part, type Row as SRow, type Section as SSection } from "./settings.ts";
 import type { RunOp } from "./ops.ts";
 import type { ApprovalScope } from "../../src/integrations/omp-rpc.ts";
 import { permitChoices, type AgentInfo, type SessionRef } from "./agents.ts";
 
-export type Region = "projects" | "needs" | "activity" | "issues" | "queue" | "detail";
+export type Region = "projects" | "needs" | "activity" | "issues" | "queue" | "detail" | "cats" | "rows";
 export type Dest = "issues" | "queue" | "needs"; // a Project page's lists, each its own region
 export const DESTS: { id: Dest; label: string }[] = [{ id: "issues", label: "Issues" }, { id: "queue", label: "Queue" }, { id: "needs", label: "Needs you" }];
 export interface Pick { key: string; at: number }
@@ -69,7 +73,15 @@ export interface ProjectPage extends Common {
 export type Goal = { kind: "issue"; issue: string } | { kind: "need"; need: string | null; issue: string | null } | { kind: "session"; issue: string; attempt: string };
 export interface Open { id: string; goal: Goal | null }
 export type DashboardPage = Common & { kind: "dashboard"; sort: Sort; folded: string[] };
-export type Page = DashboardPage | ProjectPage;
+// The Settings page (./settings.ts): scope "global" (the user config) or a project's id. Its regions are the categories
+// (the view's sections) and the selected one's rows; filter narrows both. editing: the text row taking keys; confirm: the
+// row a second press acts on (Remove task); busy: the row whose write runs and its submission's number; errors: each
+// row's last refusal, shown under it (its draft kept, in Nav.drafts under draftKey(scope, row id)).
+export interface SettingsPage extends Common {
+	kind: "settings"; scope: string; filter: string; find: boolean; editing: string | null; confirm: string | null;
+	busy: { row: string; sent: number } | null; errors: Record<string, string>; notice: string | null;
+}
+export type Page = DashboardPage | ProjectPage | SettingsPage;
 // rev is the draft's last change, stamped from seq so it never repeats, even after a cleared draft starts over: a
 // post's answer clears only the revision it sent, never text typed since.
 export interface Draft { text: string; reply: string | null; rev: number }
@@ -94,19 +106,21 @@ export const widthOf = (cols: number): Width => (cols >= 120 ? "wide" : cols >= 
 export const FLOOR = { cols: 80, rows: 24 };
 export const fits = (cols: number, rows: number) => cols >= FLOOR.cols && rows >= FLOOR.rows;
 // Below the floor only quit and resize are heard: Ctrl+C quits; q too, unless it would be typed into a hidden field
-// (a dialog, a search, a steer's draft), where quitting would drop what is being written.
+// (a dialog, a search or filter, a steer's draft, a setting being edited), where quitting would drop what is being written.
 export const mayQuit = (nav: Nav, k: { name?: string; ctrl?: boolean; meta?: boolean }) => {
 	const p = top(nav);
-	return (k.ctrl === true && k.name === "c") || (k.name === "q" && !k.ctrl && !k.meta && !nav.dialog && nav.session?.mode !== "steer" && !(p.kind === "project" && (p.dialog || p.find)));
+	return (k.ctrl === true && k.name === "c") || (k.name === "q" && !k.ctrl && !k.meta && !nav.dialog && nav.session?.mode !== "steer"
+		&& !(p.kind === "project" && (p.dialog || p.find)) && !(p.kind === "settings" && (p.editing !== null || p.find)));
 };
 
-export const dashboard = (): Page => ({ kind: "dashboard", region: "projects", sel: {}, sort: { col: "order", desc: false }, folded: [] });
+export const dashboard = (): DashboardPage => ({ kind: "dashboard", region: "projects", sel: {}, sort: { col: "order", desc: false }, folded: [] });
 // A goal's row is picked by key at no place (-1): a list that lacks it selects nothing rather than its first row.
 export const project = (id: string, goal: Goal | null = null): ProjectPage => {
 	const dest: Dest = goal?.kind === "need" ? "needs" : "issues", key = !goal ? null : goal.kind === "need" ? goal.need ?? "" : goal.issue;
 	return { kind: "project", id, inspector: false, dest, goal, region: dest, sel: key === null ? {} : { [dest]: { key, at: -1 } },
 		browse: browse0(), find: false, tab: "issue", expanded: [], linking: null, dialog: null, notice: null };
 };
+export const settings = (scope: string): SettingsPage => ({ kind: "settings", scope, region: "cats", sel: {}, filter: "", find: false, editing: null, confirm: null, busy: null, errors: {}, notice: null });
 export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null, seq: 0, session: null });
 export const top = (nav: Nav): Page => nav.pages[nav.pages.length - 1];
 export const draftKey = (projectId: string, issue: string) => `${projectId}\t${issue}`;
@@ -131,6 +145,7 @@ export const UNBOUND_ANSWER = "Its omp hasn't said which run it is (its generati
 export const beside = (page: ProjectPage, width: Width) => width !== "narrow" && (page.dest !== "issues" || page.browse.opts.layout === "tree" || page.browse.opts.layout === "list");
 export function regions(page: Page, width: Width): Region[] {
 	if (page.kind === "dashboard") return ["projects", "needs", "activity"];
+	if (page.kind === "settings") return ["cats", "rows"];
 	return beside(page, width) ? [page.dest, "detail"] : page.inspector ? ["detail"] : [page.dest];
 }
 export function focus(page: Page, width: Width): Region {
@@ -197,6 +212,8 @@ export interface Ctx {
 	sheet?: (d: DashDialog) => Sheet; // how the open Dashboard dialog is laid out on the screen now
 	session?: () => SessionRef | { why: string }; // the session i opens here (the selected row's, issue's or attempt's), or why none
 	agent?: (project: string, attempt: string) => AgentInfo | null; // its `agent show` as last read, null until read
+	settings?: Model | null; // the open Settings page's model, null until read
+	restart?: (scope: string) => DashDialog | string; // the Restart confirmation of a project ("global": every one whose settings changed), or why none
 }
 // An edit the app runs for a Project page (./ops.ts), whose answer it hands back to settled() with its submission's
 // number (sent); rev: the draft revision it sends, the only one its success clears.
@@ -219,7 +236,10 @@ export type AgentEdit =
 // target: the issue, null for every one waiting on a reply (unblock --all)
 export type Foreground = { kind: "foreground"; project: string; command: "unblock" | "plan"; target: string | null };
 // nextAgent: go to the next session waiting on you (the app lists them: `agent list --waiting`, ./agents.ts nextWaiting)
-export type Effect = Edit | AgentEdit | Foreground | { kind: "labels"; project: string } | { kind: "nextAgent" };
+export type Effect = Edit | AgentEdit | Foreground | SettingEdit | { kind: "labels"; project: string } | { kind: "nextAgent" };
+// A Settings write (./settings.ts SettingsOps.write): project is the page's scope; drafts: the drafts its success clears
+// when still at the revision sent; then: the row the page edits next once it succeeded.
+export interface SettingEdit { kind: "setting"; sent: number; project: string; row: string; label: string; argv: string[]; timeout: number; drafts: { id: string; rev: number }[]; then: string | null }
 // quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an edit to
 // run; op: a loop action to send (./actions.ts); notice: a line to show.
 export type Scroll = { lines: number } | { pages: number } | "start" | "end";
@@ -379,6 +399,7 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	if (nav.session) return inSession(nav, nav.session, key, ctx);
 	if (nav.dialog) return inDialog(nav, nav.dialog, key, ctx);
 	if (page.kind === "project" && ctx.project && (page.dialog || page.find)) return projectModal(nav, page, key, ctx.project, put);
+	if (page.kind === "settings" && (page.find || page.editing)) return settingsKey(nav, { ...page, notice: null }, region, key, ctx, put) ?? { nav };
 	if (key.name === "q") return { nav, quit: true };
 	if (key.sequence === "?") return { nav: { ...nav, help: !nav.help } };
 	if (nav.help) return { nav: key.name === "escape" ? { ...nav, help: false } : nav };
@@ -389,6 +410,10 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	if (key.sequence === "w") return { nav, effect: { kind: "nextAgent" } };
 	if (page.kind === "project" && ctx.project) {
 		const out = projectKey(nav, { ...page, notice: null }, region, key, ctx, ctx.project, put);
+		if (out) return out;
+	}
+	if (page.kind === "settings") {
+		const out = settingsKey(nav, { ...page, notice: null }, region, key, ctx, put);
 		if (out) return out;
 	}
 	if (key.name === "tab") {
@@ -411,7 +436,7 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 			const to = ctx.open(region, row);
 			return to ? { nav: { ...nav, pages: [...nav.pages, project(to.id, to.goal)] } } : { nav };
 		}
-		if (region !== "detail") return { nav: put({ ...page, region: "detail", inspector: !beside(page, ctx.width) || page.inspector }) };
+		if (page.kind === "project" && region !== "detail") return { nav: put({ ...page, region: "detail", inspector: !beside(page, ctx.width) || page.inspector }) };
 		return { nav };
 	}
 	if (key.name === "escape" || key.name === "backspace") {
@@ -425,6 +450,7 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	if (ch === "A") return ctx.all ? { nav: { ...nav, dialog: ctx.all() } } : { nav };
 	if (ch === "n" || ch === "+") return { nav: { ...nav, dialog: addDialog() } };
 	if (ch === "/") return { nav: { ...nav, dialog: findDialog() } };
+	if (ch === ",") return { nav: { ...nav, pages: [...nav.pages, settings("global")] } };
 	if (ch === "s" || ch === "S") {
 		const col = ch === "s" ? COLUMNS[(COLUMNS.indexOf(page.sort.col) + 1) % COLUMNS.length] : page.sort.col;
 		return { nav: put({ ...page, sort: { col, desc: ch === "S" ? !page.sort.desc : false } }), notice: `Sorted by ${col}${ch === "S" && !page.sort.desc ? ", descending" : ""}` };
@@ -466,6 +492,8 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 	if (dest) return { nav: put({ ...page, dest, region: dest, inspector: false, linking: null }) };
 	if (s === "/") return { nav: put({ ...page, find: true, dest: "issues", region: "issues", inspector: false }) };
 	if (s === "v") return { nav: dialog({ kind: "view", draft: structuredClone(b.opts), field: 0, ...fresh }) };
+	if (s === ",") return { nav: { ...nav, pages: [...nav.pages, settings(page.id)] } };
+	if (s === "X") return restartOf(nav, ctx, page.id, (notice) => put({ ...page, notice }));
 	if (page.linking && key.name === "escape") return { nav: put({ ...page, linking: null }) };
 	// Comment drops the reply target, Reply on a comment sets it; the text written so far stays either way
 	const comment = (on: string, reply: string | null): Outcome => {
@@ -560,6 +588,109 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 	return null;
 }
 const browseOf = (page: ProjectPage, x: Partial<Browse>): ProjectPage => ({ ...page, browse: { ...page.browse, ...x } });
+
+// The Restart confirmation for scope (a project's id, or "global"), or why there is none, as a notice through say.
+const restartOf = (nav: Nav, ctx: Ctx, scope: string, say: (why: string) => Nav): Outcome => {
+	const d = ctx.restart?.(scope) ?? "Restart isn't available here.";
+	return typeof d === "string" ? { nav: say(d) } : { nav: { ...nav, dialog: d } };
+};
+
+// The Settings page's sections and rows shown now (the filter's), the selected category's rows and the selected row.
+export function settingsShown(page: SettingsPage, m: Model | null): { sections: SSection[]; rows: SRow[]; row: SRow | null } {
+	const sections = shownSections(m, page.filter), cat = selectedKey(page, "cats", sections.map((s) => s.id));
+	const rows = sections.find((s) => s.id === cat)?.rows ?? [];
+	return { sections, rows, row: rows[selected(page, "rows", rows.map((r) => r.id))] ?? null };
+}
+const rowIn = (m: Model | null, id: string) => m?.sections.flatMap((s) => s.rows).find((r) => r.id === id) ?? null;
+
+// A Settings page's keys (see SettingsPage); null hands the key on (moves, Tab, Back). A value changed with Space, ←→ or
+// typing is a draft until Save (Enter or s) writes it; r reverts the draft, x resets (unsets) what this page's file sets.
+// An action row runs its write (Turn on routing, Add task, Run now; Remove asks for a second press); its needs are the
+// draft rows it writes together. A write's refusal stays under its row, the draft kept (settledSetting).
+function settingsKey(nav: Nav, page0: SettingsPage, region: Region, key: Key, ctx: Ctx, put: (p: Page) => Nav): Outcome | null {
+	const m = ctx.settings ?? null, text = typed(key), s = key.sequence;
+	// a pending Remove asks again after any other key
+	let page: SettingsPage = key.name === "return" ? page0 : { ...page0, confirm: null };
+	const dk = (id: string) => draftKey(page.scope, id), draftText = (id: string) => nav.drafts[dk(id)]?.text;
+	const say = (notice: string): Outcome => ({ nav: put({ ...page, notice }) });
+	const refuse = (row: SRow, why: string): Outcome => ({ nav: put({ ...page, errors: { ...page.errors, [row.id]: why } }) });
+	const edit = (id: string, t: string): Outcome => {
+		const seq = nav.seq + 1, { [id]: _gone, ...errors } = page.errors;
+		return { nav: { ...put({ ...page, errors }), seq, drafts: { ...nav.drafts, [dk(id)]: { text: t, reply: null, rev: seq } } } };
+	};
+	const send = (row: SRow, argv: string[], o: { timeout?: number; clears?: string[]; then?: Part | Part[] }): Outcome => {
+		if (page.busy) return say("Wait: the last change is still being written.");
+		const sent = nav.seq + 1, { [row.id]: _gone, ...errors } = page.errors;
+		const drafts = (o.clears ?? []).flatMap((id) => { const d = nav.drafts[dk(id)]; return d ? [{ id, rev: d.rev }] : []; });
+		const then = o.then ? idOf(o.then, (id) => draftText(id) ?? "") : null;
+		return { nav: { ...put({ ...page, busy: { row: row.id, sent }, errors, confirm: null, editing: null }), seq: sent },
+			effect: { kind: "setting", sent, project: page.scope, row: row.id, label: row.label, argv, timeout: o.timeout ?? 30_000, drafts, then } };
+	};
+	const save = (row: SRow): Outcome => {
+		if (row.disabled) return refuse(row, row.disabled);
+		if (row.draft) return say(`${row.label} is written together with the others by the action below it.`);
+		const d = draftText(row.id);
+		if (d === undefined || d === valueText(row.control)) return say(`Nothing to save: ${row.label} is as the file has it.`);
+		const a = row.swaps ? row.swaps[d] ?? null : row.control.k === "choice" && d === "" ? row.unset : row.set;
+		if (!a) return refuse(row, "This value can't be written from here.");
+		return send(row, argvOf(a, (id) => draftText(id) ?? "", d), { clears: [row.id], then: row.swaps ? row.then[d] : undefined });
+	};
+	const act = (row: SRow, act: string): Outcome => {
+		if (row.disabled) return refuse(row, row.disabled);
+		if (act === "restart" || act === "restart-all") return restartOf(nav, ctx, page.scope, (notice) => put({ ...page, notice }));
+		if (act === "task-run" && row.task) return send(row, ["task", "run", row.task], { timeout: row.wait ?? 600_000 });
+		if (row.confirm && page.confirm !== row.id) return { nav: put({ ...page, confirm: row.id }) };
+		const missing = row.needs.filter((id) => !(draftText(id) ?? "").trim());
+		if (missing.length) return refuse(row, `Fill in ${missing.map((id) => rowIn(m, id)?.label ?? id).join(", ")} first.`);
+		if (!row.run) return refuse(row, "This action can't run from here.");
+		return send(row, argvOf(row.run, (id) => draftText(id) ?? ""), { clears: row.needs, then: row.then[""] });
+	};
+
+	if (page.find) { // the filter: every key types, Esc clears it, Enter ↓ or Tab goes back to the rows
+		if (key.name === "escape") return { nav: put({ ...page, find: false, filter: "" }) };
+		if (key.name === "return" || key.name === "down" || key.name === "tab") return { nav: put({ ...page, find: false }) };
+		if (key.name === "backspace") return { nav: put({ ...page, filter: chopped(page.filter) }) };
+		return text !== null ? { nav: put({ ...page, filter: page.filter + line(text) }) } : { nav };
+	}
+	if (page.editing) { // a text row's field: Enter saves, Esc or Tab leaves it (the draft kept)
+		const id = page.editing, row = rowIn(m, id), base = draftText(id) ?? (row ? valueText(row.control) : "");
+		if (key.name === "escape" || key.name === "tab") return { nav: put({ ...page, editing: null }) };
+		if (key.name === "return") { page = { ...page, editing: null }; return row && !row.draft ? save(row) : { nav: put(page) }; }
+		if (key.name === "backspace") return edit(id, chopped(base));
+		return text !== null ? edit(id, base + line(text)) : { nav };
+	}
+	if (s === "/") return { nav: put({ ...page, find: true }) };
+	if (s === "X") return restartOf(nav, ctx, page.scope, (notice) => put({ ...page, notice }));
+	if (key.name === "escape" || key.name === "backspace") {
+		if (page0.confirm) return { nav: put(page) };
+		if (page.filter) return { nav: put({ ...page, filter: "" }) };
+		return null; // Back
+	}
+	if (region === "cats") return key.name === "return" || key.name === "right" ? { nav: put({ ...page, region: "rows" }) } : null;
+	const { row } = settingsShown(page, m);
+	if (!row) return key.name === "left" ? { nav: put({ ...page, region: "cats" }) } : key.name === "return" ? { nav } : null;
+	const c = row.control;
+	if ((c.k === "switch" || c.k === "choice" || c.k === "number") && (key.name === "left" || key.name === "right" || key.name === "space" || s === " ")) {
+		if (row.disabled) return refuse(row, row.disabled);
+		const cur = draftText(row.id) ?? valueText(c), by = key.name === "left" ? -1 : 1;
+		if (c.k === "switch") return edit(row.id, String(cur !== "true"));
+		if (c.k === "choice") return edit(row.id, cycle(c.options.map((o) => o.value), cur, by));
+		return edit(row.id, String(Math.min(c.max ?? Infinity, Math.max(c.min ?? -Infinity, (Number(cur) || 0) + by * c.step))));
+	}
+	if (key.name === "left") return { nav: put({ ...page, region: "cats" }) };
+	if (key.name === "return") return c.k === "action" ? act(row, c.act) : c.k === "text" ? (row.disabled ? refuse(row, row.disabled) : { nav: put({ ...page, editing: row.id }) }) : save(row);
+	if (s === "s") return c.k === "action" ? { nav: put(page) } : save(row);
+	if (s === "r") { // Revert: the field shows what the file has again
+		const { [dk(row.id)]: _draft, ...drafts } = nav.drafts, { [row.id]: _error, ...errors } = page.errors;
+		return { nav: { ...put({ ...page, errors }), drafts } };
+	}
+	if (s === "x") {
+		if (row.disabled) return refuse(row, row.disabled);
+		if (!row.changed || !row.unset) return say(`Nothing to reset: this page's file doesn't set ${row.label}.`);
+		return send(row, argvOf(row.unset, (id) => draftText(id) ?? ""), { clears: [row.id] });
+	}
+	return null;
+}
 
 // Keys while the search field or a dialog has them all (but Ctrl-C).
 function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put: (p: Page) => Nav): Outcome {
@@ -757,6 +888,24 @@ export function settled(nav: Nav, effect: Edit, result: { ok: true; message: str
 		if (d?.busy !== effect.sent) return { ...p, notice };
 		if (result.ok) return { ...p, dialog: null, notice: result.message };
 		return { ...p, dialog: { ...d, busy: null, error: result.error } };
+	});
+	return { ...nav, pages, drafts };
+}
+// A Settings write's answer goes to its page while it still waits on that submission: a refusal stays under the row (its
+// draft kept), a success clears the drafts it wrote (still at the revision sent) and moves to the row it edits next, if
+// any (a task's first field). Any other page of that scope only gets the line as a notice.
+export function settledSetting(nav: Nav, e: SettingEdit, res: { ok: true; message: string } | { ok: false; error: string }): Nav {
+	let drafts = nav.drafts;
+	if (res.ok) for (const d of e.drafts) { const k = draftKey(e.project, d.id); if (drafts[k]?.rev === d.rev) { const { [k]: _gone, ...rest } = drafts; drafts = rest; } }
+	const said = res.ok ? res.message.split("\n").filter((l) => l.trim()).pop() ?? `${e.label}: done.` : `${e.label}: ${res.error}`;
+	const pages = nav.pages.map((p): Page => {
+		if (p.kind !== "settings" || p.scope !== e.project) return p;
+		if (p.busy?.sent !== e.sent) return { ...p, notice: said };
+		const { [e.row]: _gone, ...errors } = p.errors;
+		if (!res.ok) return { ...p, busy: null, errors: { ...errors, [e.row]: res.error } };
+		// a task leaf's row id is tasks.<name>.<leaf>@<dir>: its section is task.<name>@<dir> (src/config/settings.ts)
+		const then = e.then, cat = then?.match(/^tasks\.([^.@]+)\.[^@]*@(.*)$/);
+		return { ...p, busy: null, errors, notice: said, ...(then && { editing: then, region: "rows" as const, sel: { ...p.sel, rows: { key: then, at: 0 }, ...(cat && { cats: { key: `task.${cat[1]}@${cat[2]}`, at: 0 } }) } }) };
 	});
 	return { ...nav, pages, drafts };
 }

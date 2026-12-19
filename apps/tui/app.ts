@@ -21,6 +21,9 @@
 // SIGINT belongs to the command (./main.ts leaves this process running).
 // The Dashboard's dialogs send their loop actions (./actions.ts) through the daemon, and their outcome shows here as a
 // notice line and in every open client as the views change: no other notifier (no desktop notification, no terminal bell).
+// The Settings page (, from the Dashboard: Global; from a Project: its own) draws ./settings.ts's model of `roundhouse config
+// view`, read on opening, after each write and every POLL ms while it is the page shown, so a change made elsewhere (a
+// shell's config set) shows without reopening it; its writes are the commands its rows carry (./settings.ts SettingsOps).
 // Nothing is sent by quitting: loops, Runs and sessions keep running.
 // The session overlay (state.ts nav.session) reads its session through `roundhouse agent show` (again every 2 s while it
 // runs) and the issue's history, and its transcript through `agent transcript --from <cursor>` (every second while it
@@ -35,13 +38,14 @@ import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
 import { detailLines, transcriptFollow, waitingOutcome, CHOICE_LABEL, type AgentInfo, type QuestionRead, type SessionRef, type TranscriptFollow, type WaitingRead } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
-import { activityRows, allDialog, cellsOf, findOpen, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
+import { activityRows, allDialog, cellsOf, findOpen, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, restartDialog, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
+import { valueText, type Model, type Row as SRow, type SettingsOps } from "./settings.ts";
 import {
-	arrive, beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, liveDraft, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, UNBOUND_ANSWER, widthOf,
-	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Sight, type Width,
+	arrive, beside, controlsOf, DESTS, draftKey, draftOf, FLOOR, fits, focus, liveDraft, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, settledSetting, settingsShown, steerDraft, top, UNBOUND_ANSWER, widthOf,
+	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type SettingsPage, type Sight, type Width,
 } from "./state.ts";
 import { fit, freeText, oneLine, right } from "./text.ts";
 import { guideNow, liveKey, liveNow, needBlocks, needLines, needNow, questionLines, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
@@ -55,6 +59,7 @@ function scrollBox(box: ScrollBoxRenderable, s: Scroll) {
 }
 
 const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", ok: "#8fc88f", error: "#e07a6a", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
+const POLL = 1_500; // how often the Settings page shown reads its settings again
 
 export const KEYS = [
 	["↑ ↓  j k", "move the selection; in the inspector, its items, then scroll"],
@@ -67,12 +72,12 @@ export const KEYS = [
 	["A", "all loops: start, restart or stop every one"],
 	["Space s S", "fold sessions; sort by the next column; reverse it"],
 	["[  ]", "move the project up or down the list"],
-	["n  /", "add a project; find a project, session or issue"],
+	["n  /  ,", "add a project; find; settings (Global, or the Project's): s r x save, revert, reset"],
 	["/  v", "Project: search the issues; View options (layout, group, sort)"],
 	["← →", "Tree: fold, unfold; Board: lanes; Graph: up, into; inspector: tabs"],
 	["c r l p", "comment, reply, labels, publication of the issue"],
 	["1 2 3", "Project: the Issues, the Queue (Runs, boost) or Needs you"],
-	["R b a u U P", "Run; boost; answer; unblock, walk all, plan with an agent"],
+	["R b a u U P X", "Run; boost; answer; unblock, walk all, plan; restart the loop"],
 	["L  d", "Graph: link two issues; remove a dependency"],
 	["i  w", "a session's details, transcript, steer, permit, reveal; the next agent waiting on you"],
 	["?", "show or hide these keys"],
@@ -95,8 +100,10 @@ type ListModel =
 interface Shown { iv: ShellIssues | null; nv: ShellNeeds | null; asking: LiveAsk[]; m: ListModel | null; q: QLine[]; keys: string[]; issue: string | null; need: string | null }
 
 // feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon
-// to read; opsFor runs the issue commands in a project's checkout, bound to its id; actions sends the Dashboard's loop actions.
-export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops, actions: Omit<OpsDeps, "view">): App {
+// to read; opsFor runs the issue commands in a project's checkout, bound to its id; settingsFor reads and writes a Settings
+// page ("global", or a project's checkout bound to its id); actions sends the Dashboard's loop actions.
+export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops,
+	settingsFor: (at: { path: string; project: string } | null) => SettingsOps, actions: Omit<OpsDeps, "view">): App {
 	let nav = nav0, finished = false, handed = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean } | null = null, notice: string | null = null;
 	let moved = 0; // bumped by each key that opens or closes a dialog, page or help, and by each op sent (send)
 	let resized = 0; // bumped by each resize: a steer's draft shows its end (the caret) again after one
@@ -108,12 +115,15 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	let pend: Scroll[] = [];
 	const { promise: done, resolve } = Promise.withResolvers<number>();
 	const got = new Map<string, Got>(), labelsOf = new Map<string, string[]>();
+	// each Settings scope's last read: what it showed stays while it reads again; again: a read asked for while one ran
+	const cfg = new Map<string, { model: Model | null; error: string | null; reading: boolean; again: boolean }>();
 	const starting = runStarts();
 	const syntax = SyntaxStyle.fromStyles({ "markup.heading": { fg: C.accent, bold: true }, "markup.strong": { bold: true }, "markup.raw": { fg: C.warn }, "markup.link": { fg: C.accent, underline: true } }, r.nativeScene);
 
 	const quit = (code: number, message?: string) => {
 		if (finished) return;
 		finished = true;
+		clearInterval(poll);
 		for (const f of feeds.values()) f.stop();
 		clearInterval(tick);
 		r.destroy();
@@ -145,12 +155,33 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		draw();
 	});
 
-	// One feed per page open: a Project pushed from the Dashboard follows its own scope until Back closes it.
+	// One feed per page open: a Project pushed from the Dashboard (or its Settings page) follows its own scope until Back closes it.
+	const feedKey = (p: Page) => (p.kind === "dashboard" ? "dashboard" : p.kind === "project" ? p.id : p.scope === "global" ? "dashboard" : p.scope);
 	const sync = () => {
-		const want = new Set(nav.pages.map((p) => (p.kind === "dashboard" ? "dashboard" : p.id)));
+		const want = new Set(nav.pages.map(feedKey));
 		for (const [k, f] of feeds) if (!want.has(k)) { f.stop(); feeds.delete(k); }
-		for (const p of nav.pages) if (p.kind === "project" && !feeds.has(p.id)) feeds.set(p.id, follow(connect, { scope: "project", id: p.id }, redraw));
+		for (const k of want) if (k !== "dashboard" && !feeds.has(k)) feeds.set(k, follow(connect, { scope: "project", id: k }, redraw));
+		const p = top(nav);
+		if (p.kind === "settings" && !cfg.has(p.scope)) readSettings(p.scope);
 	};
+
+	// Reads a Settings scope's model again (a project's in its checkout as its view names it now, bound to its id).
+	function readSettings(scope: string) {
+		const was = cfg.get(scope);
+		if (was?.reading) { was.again = true; return; }
+		const at = scope === "global" ? null : checkoutFor(feeds.get(scope), viewOf(scope));
+		const entry = { model: was?.model ?? null, error: was?.error ?? null, reading: false, again: false };
+		cfg.set(scope, entry);
+		if (at && "why" in at) { entry.error = at.why; return; }
+		entry.reading = true;
+		void settingsFor(at).read().then((x) => guard(() => {
+			entry.reading = false;
+			if (cfg.get(scope) !== entry) return;
+			if (x.ok) { entry.model = x.model; entry.error = null; } else entry.error = x.error;
+			if (entry.again) readSettings(scope);
+			draw();
+		})());
+	}
 
 	const views = () => feeds.get("dashboard")?.state?.projects ?? [];
 	const dash = (): (Page & { kind: "dashboard" }) | null => { const p = nav.pages[0]; return p?.kind === "dashboard" ? p : null; };
@@ -336,6 +367,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			const x = focus(page, width) === "projects" ? tableRows().find((t) => t.key === k) : undefined;
 			return x?.kind === "session" && x.s.id.startsWith("run ") ? { project: x.v.id, attempt: x.s.id.slice(4), issue: x.s.issue } : { why: "Select a session (the rows under a project) first: i shows its details." };
 		}
+		if (page.kind === "settings") return { why: "Settings shows no session: Esc back, then i on a session or issue." };
 		const { issue, iv } = shown(page, width);
 		if (!issue) return { why: "Select an issue first: i shows its running session, or a History attempt's." };
 		if (focus(page, width) === "detail" && page.tab === "history") {
@@ -346,11 +378,21 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		const s = viewOf(page.id)?.summary?.sessions.find((x) => x.issue === issue && x.id.startsWith("run "));
 		return s ? { project: page.id, attempt: s.id.slice(4), issue } : { why: `No session of ${issue} is running: its History tab lists the earlier ones (select one, then i).` };
 	}
+	// The Restart confirmation for a project, or for Global the loops whose settings changed since they started.
+	const restartFor = (scope: string): DashDialog | string => {
+		if (scope !== "global") { const v = viewOf(scope) ?? views().find((x) => x.id === scope); return v ? restartDialog(v) : "This project is no longer listed."; }
+		const due = views().filter((v) => v.settings.restart);
+		if (due.length < 2) return due[0] ? restartDialog(due[0]) : "No running loop started with other settings than it has now: nothing to restart.";
+		return { kind: "choices", title: "Restart which loop?", at: 0, lines: ["Each started with other settings than it has now."],
+			choices: [...due.map((v) => ({ label: `${v.settings.name}…`, enabled: true, why: null, next: restartDialog(v) })), { label: "Cancel", enabled: true, why: null }] };
+	};
 	const ctx = (width: Width): Ctx => {
 		const page = top(nav), p = page.kind === "project" ? projectCtx(page, width) : null;
+		const model = page.kind === "settings" ? cfg.get(page.scope)?.model ?? null : null, set = page.kind === "settings" ? settingsShown(page, model) : null;
 		return {
 			width,
-			keys: (region) => p ? p.keys(region) : region === "projects" ? tableRows().flatMap((x) => (x.key === null ? [] : [x.key])) : region === "needs" ? needRowsOf(views()).map((x) => x.key)
+			keys: (region) => p ? p.keys(region) : set ? (region === "cats" ? set.sections.map((s) => s.id) : region === "rows" ? set.rows.map((x) => x.id) : [])
+				: region === "projects" ? tableRows().flatMap((x) => (x.key === null ? [] : [x.key])) : region === "needs" ? needRowsOf(views()).map((x) => x.key)
 				: region === "activity" ? activityRows(views()).map((x) => x.key) : [],
 			open: (region, key) => openOf(views(), tableRows(), region, key),
 			menu: (key) => { const v = dashView(key), d = dash(); return v && d ? menuOf(v, views(), d.sort) : null; },
@@ -364,6 +406,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			sheet,
 			session: () => sessionHere(width),
 			agent: (pid, attempt) => agents.get(sessionKey({ project: pid, attempt }))?.info ?? null,
+			settings: model,
+			restart: restartFor,
 			...(p ? { project: p.pc } : {}),
 		};
 	};
@@ -372,6 +416,13 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	function run(e: Effect) {
 		if (e.kind === "nextAgent") { nextAgent(); return; }
 		if (e.kind === "steer" || e.kind === "permit" || e.kind === "reveal") { runAgent(e); return; }
+		if (e.kind === "setting") {
+			const at = e.project === "global" ? null : checkoutFor(feeds.get(e.project), viewOf(e.project));
+			const answer = (res: Result) => guard(() => { nav = settledSetting(nav, e, res); readSettings(e.project); draw(); })();
+			if (at && "why" in at) answer({ ok: false, error: at.why });
+			else void settingsFor(at).write(e.argv, e.timeout).then(answer);
+			return;
+		}
 		const at = checkoutFor(feeds.get(e.project), viewOf(e.project)), ops = "why" in at ? null : opsFor(at);
 		if (e.kind === "labels") { void ops?.labels().then((x) => { if (x.ok) { labelsOf.set(e.project, x.labels); redraw(); } }); return; }
 		if (e.kind === "foreground") {
@@ -472,7 +523,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	const tone = (style: string | undefined) => (style === "muted" ? { fg: C.muted } : style === "warn" ? { fg: C.warn } : style === "ok" ? { fg: C.ok } : {});
 
 	function banners(page: Page): string[] {
-		const feed = feeds.get(page.kind === "dashboard" ? "dashboard" : page.id), out: string[] = [];
+		const feed = feeds.get(feedKey(page)), out: string[] = [];
 		if (!feed) return out;
 		if (feed.ended) out.push(`Not following: ${feed.ended}. Showing the last state read.`);
 		else if (feed.down) out.push(`Offline: ${feed.down}. Showing the last state read; reconnecting…`);
@@ -715,6 +766,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			const find = page.find ? `Search: ${page.browse.q}█` : page.browse.q ? `Search: ${page.browse.q}` : "/ search";
 			body.add(text(` ${fit(`${LAYOUTS.find((l) => l.id === b.layout)?.label ?? ""}${groupLabel} · ${find}`, inner - 1)}`, { fg: page.find ? C.accent : C.muted }));
 		}
+		if (v?.settings.restart) body.add(text(` ${fit("Settings changed since its loop started: X restarts it to apply them (, opens its settings).", inner - 1)}`, { fg: C.warn }));
 		const note = page.linking ? `Link from ${(iv && rowOf(iv, page.linking))?.title ?? page.linking}: pick the issue it blocks, then Enter (Esc cancels).` : page.notice;
 		if (note) body.add(text(` ${fit(note, inner - 1)}`, { fg: C.warn }));
 		const split = box({ flexDirection: "row", flexGrow: 1, border: ["top"], borderColor: C.border });
@@ -736,6 +788,62 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			after.push(inspectorRegion(page, sh, pane, width));
 		}
 		return () => { for (const f of after) f(); };
+	}
+
+	// The Settings page: the restart note while a running loop started with other settings, the filter, then the
+	// categories beside the selected one's rows. A row is its label (• when this page's file sets it) and its value: the
+	// draft while there is one (marked edited), its field while typed in; the selected row adds its hint, what it falls
+	// back to and why it is disabled; a refusal stays under its row.
+	function settingsBody(page: SettingsPage, body: BoxRenderable, inner: number, width: Width) {
+		const c = cfg.get(page.scope), m = c?.model ?? null, { sections, rows } = settingsShown(page, m);
+		const due = page.scope === "global" ? views().filter((v) => v.settings.restart) : [viewOf(page.scope)].filter((v): v is ProjectView => Boolean(v?.settings.restart));
+		if (due.length) body.add(text(` ${fit(page.scope === "global" ? `Settings changed since ${due.map((v) => v.settings.name).join(", ")} started: X restarts ${due.length === 1 ? "it" : "them"} to apply them.` : "Settings changed since its loop started: X restarts it to apply them.", inner - 1)}`, { fg: C.warn }));
+		if (c?.error) body.add(wrapped(` ${freeText(c.error)}`, { fg: C.error }));
+		if (m?.disabled) body.add(wrapped(` ${m.disabled}`, { fg: C.warn }));
+		body.add(text(` ${fit(page.find ? `Filter: ${page.filter}█` : page.filter ? `Filter: ${page.filter} · Esc clears` : "/ filter", inner - 1)}`, { fg: page.find ? C.accent : C.muted }));
+		if (page.notice) body.add(text(` ${fit(page.notice, inner - 1)}`, { fg: C.warn }));
+		const split = box({ flexDirection: "row", flexGrow: 1, border: ["top"], borderColor: C.border });
+		body.add(split);
+		const cw = Math.min(26, Math.floor(inner * 0.3)), rw = inner - cw - 2;
+		const left = box({ flexDirection: "column", width: cw, flexShrink: 0, border: ["right"], borderColor: C.border });
+		split.add(left);
+		left.add(title(page, "cats", "Categories", width));
+		const cs = scroller();
+		left.add(cs);
+		const ci = selected(page, "cats", sections.map((s) => s.id));
+		let chosenCat: Renderable | null = null, chosen: Renderable | null = null;
+		if (!sections.length) cs.add(text(` ${!m ? (c?.reading ? "Reading…" : "Not read.") : "Nothing matches."}`, { fg: C.muted }));
+		sections.forEach((s, i) => { const t = row(fit(s.title, cw - 3), markOf(page, "cats", i, ci, width)); cs.add(t); if (i === ci) chosenCat = t; });
+		const pane = box({ flexDirection: "column", flexGrow: 1 });
+		split.add(pane);
+		pane.add(title(page, "rows", sections[ci]?.title ?? "Settings", width));
+		const rs = scroller();
+		pane.add(rs);
+		const ri = selected(page, "rows", rows.map((x) => x.id)), lw = Math.min(30, Math.floor(rw * 0.4));
+		rows.forEach((x, i) => {
+			const it = box({ flexDirection: "column", flexShrink: 0 });
+			it.add(row(`${fit(`${x.changed ? "• " : "  "}${x.label}`, lw, true)} ${fit(valueLine(page, x), rw - lw - 3)}`, markOf(page, "rows", i, ri, width), x.disabled ? { fg: C.muted } : {}));
+			if (i === ri) {
+				const more = [x.hint, x.changed && x.defaultLabel ? `Reset: ${x.defaultLabel}` : "", x.disabled ? `Not now: ${x.disabled}` : ""].filter(Boolean).join(" · ");
+				if (more) it.add(wrapped(`    ${more}`, { fg: C.muted }));
+			}
+			const err = page.errors[x.id];
+			if (err) it.add(wrapped(`    ${freeText(err)}`, { fg: C.error }));
+			rs.add(it);
+			if (i === ri) chosen = it;
+		});
+		return () => { if (chosenCat) cs.scrollChildIntoView(chosenCat); if (chosen) rs.scrollChildIntoView(chosen); };
+	}
+	// A Settings row's value as drawn: its draft, or what the file has (a blank text row its placeholder), and its state.
+	function valueLine(page: SettingsPage, x: SRow): string {
+		const c = x.control, draft = nav.drafts[draftKey(page.scope, x.id)]?.text, cur = draft ?? valueText(c);
+		const v = c.k === "text" ? (page.editing === x.id ? `${cur}█` : cur || `(${c.placeholder})`)
+			: c.k === "switch" ? `‹ ${cur === "true" ? "On" : "Off"} ›`
+			: c.k === "choice" ? `‹ ${c.options.find((o) => o.value === cur)?.label ?? cur} ›`
+			: c.k === "number" ? `‹ ${cur}${c.unit ? ` ${c.unit}` : ""} ›`
+			: page.confirm === x.id ? `[ ${x.confirm ?? c.label} Enter removes · Esc keeps ]` : `[ ${c.label} ]`;
+		const edited = draft !== undefined && draft !== valueText(c) && !x.draft ? " · edited: Enter saves, r reverts" : "";
+		return `${v}${edited}${page.busy?.row === x.id ? " · saving…" : ""}`;
 	}
 
 	// The open dialog (S04 rule 7): min(64, cols − 4) wide, at most rows − 2 high, centred; the row that opened it stays ▏.
@@ -1006,14 +1114,16 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 
 	function footer(page: Page, width: Width): string {
 		if (nav.session) return "Esc closes the session · w next waiting agent";
-		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · i session · w waiting agent · a actions · A all loops · Space fold · s sort · / find · n add · ? keys · q quit";
+		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · i session · w waiting agent · a actions · A all loops · Space fold · s sort · / find · n add · , settings · ? keys · q quit";
 		const back = nav.pages.length > 1 ? " · Esc back" : "";
+		if (page.kind === "settings") return page.find ? "type to filter · Enter rows · Esc clears" : page.editing ? "type · Enter saves · Esc leaves the field, keeping the draft"
+			: `↑↓ move · Tab region · Enter edit, save or run · Space ←→ change · s save · r revert · x reset · / filter · X restart${back} · ? keys`;
 		if (page.dialog) return "Esc closes the dialog";
 		if (page.find) return "type to search · Enter list · Esc clear";
 		const f = focus(page, width);
 		if (f === "detail") return page.dest === "needs" ? `↑↓ scroll · a or Enter answers · u unblock · P plan${beside(page, width) ? " · Tab region" : " · Esc list"} · 1 2 3 lists · ? keys`
 			: `↑↓ items · ←→ tabs · i session · R Run · c comment · r reply · l labels · p publication${beside(page, width) ? "" : " · Esc list"} · ? keys`;
-		const tabs = `1 2 3 lists${beside(page, width) ? " · Tab region" : ""}${back} · ? keys · q quit`;
+		const tabs = `1 2 3 lists${beside(page, width) ? " · Tab region" : ""} · , settings${back} · ? keys · q quit`;
 		if (page.dest === "queue") return `↑↓ move · Enter inspect · R Run · b boost · ${tabs}`;
 		if (page.dest === "needs") return `↑↓ move · a answer · u unblock · U all · P plan · Enter details · ${tabs}`;
 		const layout = page.browse.opts.layout;
@@ -1032,7 +1142,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		}
 		const width = widthOf(r.width), page = top(nav), inner = r.width - 2;
 		const root = box({ flexDirection: "column", width: "100%", height: "100%" });
-		const name = page.kind === "dashboard" ? "Dashboard" : `Project · ${viewOf(page.id)?.settings.name ?? page.id.slice(0, 8)}`;
+		const name = page.kind === "dashboard" ? "Dashboard" : page.kind === "settings" ? `Settings · ${page.scope === "global" ? "Global" : viewOf(page.scope)?.settings.name ?? page.scope.slice(0, 8)}` : `Project · ${viewOf(page.id)?.settings.name ?? page.id.slice(0, 8)}`;
 		root.add(text(` ${fit(`Roundhouse · ${name}`, r.width - 12, true)}${right(`${r.width}×${r.height}`, 10)}`, { attributes: 1 }));
 		for (const b of banners(page)) root.add(text(` ${fit(b, r.width - 2)}`, { fg: C.warn }));
 		const body = box({ flexDirection: "column", flexGrow: 1, border: true, borderColor: C.border });
@@ -1040,7 +1150,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (page.kind === "dashboard") root.add(text(` ${fit(footerOf(views()), r.width - 2)}`));
 		if (notice) root.add(text(` ${fit(notice, r.width - 2)}`, { fg: C.accent }));
 		root.add(text(` ${fit(footer(page, width), r.width - 2)}`, { fg: C.muted }));
-		const after = page.kind === "dashboard" ? dashboardBody(page, body, inner, width) : projectBody(page, body, inner, width);
+		const after = page.kind === "dashboard" ? dashboardBody(page, body, inner, width) : page.kind === "settings" ? settingsBody(page, body, inner, width) : projectBody(page, body, inner, width);
 		const ov = nav.session ? sessionBox(nav.session) : null;
 		const dlg = ov ? ov.box : nav.dialog ? dashDialogBox(nav.dialog) : page.kind === "project" ? dialogBox(page) : null;
 		if (dlg) root.add(dlg);
@@ -1089,6 +1199,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	})());
 	r.on("resize", () => { resized++; redraw(); });
 	for (const ev of ["uncaughtException", "unhandledRejection"] as const) process.on(ev, (e: unknown) => quit(1, `roundhouse: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
+	// the Settings page shown reads again on a timer, so what another client or a shell changed shows here too
+	const poll = setInterval(guard(() => { const p = top(nav); if (p.kind === "settings") readSettings(p.scope); }), POLL);
 	sync();
 	redraw();
 	return { done, quit, redraw, handed: () => handed };

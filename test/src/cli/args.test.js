@@ -155,7 +155,7 @@ describe("help text and the command-line docs", () => {
 		for (const flag of ["--model", "--generator-model", "--evaluator-model", "--judge-model"]) expect(line("run")).toContain(flag);
 		expect(line("run")).toMatch(/only run takes\s+them/);
 		expect(line("history")).toContain("--sent-back");
-		expect(line("config view")).toContain("config view [<dir>...]");
+		expect(line("config view")).toContain("config view [--checkout <uuid>] [<dir>...]");
 		expect(line("config set")).toContain("--text");
 		const at = (s) => usage.indexOf(s);
 		expect(at("Everyday:")).toBeLessThan(at("Less often:"));

@@ -416,6 +416,24 @@ describe("roundhouse config --project: one commit on main", () => {
 		expect(read(join(fx.repo, ".roundhouse/config.json"))).toBe(dirty);
 	});
 
+	test("--checkout binds config and task run to the checkout's identity: another project at this path is refused, nothing read or changed; its own goes on", async () => {
+		const fx = await fixture({ tasks: { tidy: { every: 3600, command: "exit 0" } } }, { realGit: true });
+		const own = JSON.parse(readFileSync(join(fx.repo, ".roundhouse/state.json"), "utf8")).id, other = "33333333-3333-4333-8333-333333333333";
+		const before = await git(fx, "rev-parse", "main");
+		const swapped = ` is project ${own} now, not ${other}: its checkout moved or was replaced.`;
+		for (const args of [["config", "set", "--checkout", other, "--project", "limits.rounds", "3"], ["config", "unset", "--checkout", other, "--project", "tasks.tidy"], ["config", "view", "--checkout", other, "--json"]]) {
+			const r = await cli(fx, args);
+			expect([r.code, r.err]).toEqual([1, expect.stringContaining(`${swapped} Point ${other} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again. Nothing changed.`)]);
+		}
+		const ran = await cli(fx, ["task", "run", "tidy", "--checkout", other]);
+		expect([ran.code, ran.err]).toEqual([1, expect.stringContaining(`${swapped}`)]);
+		expect(ran.err).toContain("Nothing ran.");
+		for (const args of [["config", "set", "--checkout", "nope", "--project", "limits.rounds", "3"], ["task", "run", "tidy", "--checkout", "nope"]]) expect((await cli(fx, args)).code).toBe(2);
+		expect(await git(fx, "rev-parse", "main")).toBe(before);
+		expect((await cli(fx, ["config", "set", "--checkout", own, "--project", "limits.rounds", "3"])).code).toBe(0);
+		expect(project(fx).limits).toEqual({ rounds: 3 });
+	});
+
 	test("unset falls back to the user value; set route null turns the user's routing off for the project", async () => {
 		const fx = await fixture({ limits: { rounds: 7 } }, { realGit: true });
 		putUser(fx, { limits: { rounds: 4 }, route: { tiers: { light: "a", standard: "b", heavy: "c" }, roles: "light" } });

@@ -196,6 +196,11 @@ export function startDialog(v: ProjectView, dry: unknown, error: string | null):
 		choices: [choice(v, "start", fail ? "Retry" : "Start", { op: { kind: "act", action: "start", target: target(v, "start") } }), cancel] };
 }
 
+// Restart…'s confirmation: the project's menu and the Settings page's restart note open the same one.
+export const restartDialog = (v: ProjectView): Dialog => ({ kind: "choices", title: `Restart ${v.settings.name}'s loop?`, at: 0,
+	lines: ["It detaches the loop and starts it again on the same host, mode, slots and pause: a paused loop comes back paused.", ...(v.settings.restart ? ["Its settings changed since it started: the restart applies them."] : [])],
+	choices: [choice(v, "restart", "Restart", { op: { kind: "act", action: "restart", target: target(v, "restart") } }), cancel] });
+
 // A project's actions, each enabled or not as its view says (why not beside it).
 export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort): Dialog {
 	const paused = v.actions.resume.enabled;
@@ -209,9 +214,7 @@ export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort): Dialog
 		choices: [
 			choice(v, "start", failureOf(v) ? "Retry…" : "Start…", { op: { kind: "preview", id: v.id } }),
 			paused ? choice(v, "resume", "Resume", { op: { kind: "act", action: "resume", target: target(v, "resume") } }) : choice(v, "pause", "Pause", { op: { kind: "act", action: "pause", target: target(v, "pause") } }),
-			choice(v, "restart", "Restart…", { next: { kind: "choices", title: `Restart ${v.settings.name}'s loop?`, at: 0,
-				lines: ["It detaches the loop and starts it again on the same host, mode, slots and pause: a paused loop comes back paused."],
-				choices: [choice(v, "restart", "Restart", { op: { kind: "act", action: "restart", target: target(v, "restart") } }), cancel] } }),
+			choice(v, "restart", "Restart…", { next: restartDialog(v) }),
 			{ label: "Stop…", enabled: v.actions.drain.enabled || v.actions.detach.enabled, why: v.actions.drain.why, next: stopDialog(v) },
 			{ label: "Set up…", enabled: setup !== null && v.settings.path !== null, why: setup ? "its checkout is missing" : "it is set up",
 				...(setup && v.settings.path ? { next: setupDialog(v, setup, v.settings.path) } : {}) },

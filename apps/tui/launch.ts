@@ -8,7 +8,7 @@ import { isRecord } from "../../src/runtime/files.ts";
 import type { RunCommand } from "../../src/runtime/command.ts";
 import { RegistryError, type Listed } from "../../src/projects/registry.ts";
 import { resolveTarget } from "../../src/projects/target.ts";
-import { dashboard, project, type Page } from "./state.ts";
+import { dashboard, project, type DashboardPage, type ProjectPage } from "./state.ts";
 
 const HELPERS = ["candidates", "prepare", "check-move", "setup"];
 
@@ -31,7 +31,7 @@ export interface LaunchDeps {
 	stderr: (s: string) => void;
 }
 
-export async function prepare(d: LaunchDeps): Promise<{ page: Page } | { code: number }> {
+export async function prepare(d: LaunchDeps): Promise<{ page: DashboardPage | ProjectPage } | { code: number }> {
 	const [cmd = "dashboard", ...rest] = d.argv;
 	if (rest.includes("--help") || rest.includes("-h")) { d.stdout(USAGE); return { code: 0 }; }
 	const flag = rest.find((a) => a.startsWith("-")), named = rest.filter((a) => !a.startsWith("-"));
