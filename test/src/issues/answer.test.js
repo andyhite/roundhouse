@@ -120,6 +120,20 @@ test("usage errors exit 2: no run id, no --ask, an empty answer", async () => {
 	} finally { w.done(); }
 });
 
+test("--checkout refuses a checkout that holds another project now, before anything is read or sent; its own project's answer goes", async () => {
+	const w = world(asking);
+	try {
+		const own = JSON.parse(readFileSync(join(w.dir, ".roundhouse/state.json"), "utf8")).id, other = "33333333-3333-4333-8333-333333333333";
+		const refused = await w.result(["answer", "r1", "--ask", "c1", "--checkout", other, "-m", "go ahead"]);
+		expect([refused.code, refused.err.at(-1)]).toEqual([1, expect.stringMatching(new RegExp(` is project ${own} now, not ${other}: .* Nothing was sent\\.$`))]);
+		expect(w.lines()).toEqual([]);
+		expect(await w.run(["answer", "r1", "--ask", "c1", "--checkout", "not-a-uuid", "-m", "go ahead"])).toBe(2);
+		w.onSleep = () => w.receipt({ id: w.lines()[0].answer.id, ok: true });
+		expect(await w.run(["answer", "r1", "--ask", "c1", "--checkout", own, "-m", "go ahead"])).toBe(0);
+		expect(w.lines()).toHaveLength(1);
+	} finally { w.done(); }
+});
+
 // The real lookup: answer finds the run records through git's common dir, from a subdirectory of a real repo. GIT_* from
 // whatever runs the tests (a hook, a check under merge) is dropped so git looks at this repo, and init's failure is shown.
 test("a run from inside a real git repo finds its run records through git's common dir", async () => {

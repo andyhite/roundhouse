@@ -11,7 +11,9 @@
 // and a Graph link being chosen. Edits are never made here: a key that submits returns an effect for the app to run
 // (`roundhouse issue …`, a Run's start or control, a boost, a reply or a proposal's decision: ./ops.ts), and its answer
 // comes back through settled(). A dialog keeps the token it was opened on (a Run's revision and the loop's owner, the
-// boost's plan, a request's hold and digest) and its effect carries it, so the command refuses what changed since.
+// boost's plan, a request's hold and digest, a live question's ask id) and its effect carries it, so the command refuses what changed since.
+// u, U and P on Needs you hand the terminal to a guided omp (Unblock with agent, Walk me through all, Plan with agent):
+// a foreground effect the app runs with its renderer suspended, leaving this state as it was.
 // Drafts (a comment and the comment it replies to; an answer to a request) are kept per project and issue or request on
 // the Nav, across selection changes, pages, dialogs closed and refusals, until a post of that very revision succeeds.
 // Each submission has its own number: its answer acts only on the dialog still waiting on that number, never on one
@@ -49,7 +51,9 @@ export type Dialog = { busy: number | null; error: string | null } & (
 	| { kind: "runctl"; run: string; issue: string; revision: number; owner: string; epic: boolean; paused: boolean; workers: number; field: number; confirm: boolean }
 	| { kind: "boost"; plan: string; expect: string; owner: string; add: number; to: number; mode: "batch" | "keep"; field: number }
 	// a request waiting on you (its Needs you row id), on the question, hold and patch shown; focus: its control (controlsOf)
-	| { kind: "answer"; need: string; issue: string; asks: string | null; hold: string | null; digest: string | null; focus: number });
+	| { kind: "answer"; need: string; issue: string; asks: string | null; hold: string | null; digest: string | null; focus: number }
+	// a live agent question (its row `live <run>`), on the ask id and omp run shown; focus: the field (0) or Send (1)
+	| { kind: "live"; need: string; run: string; ask: string; generation: string | null; issue: string; focus: number });
 export interface ProjectPage extends Common {
 	kind: "project"; id: string; inspector: boolean; dest: Dest;
 	browse: Browse; find: boolean; tab: Tab; expanded: string[]; linking: string | null; dialog: Dialog | null; notice: string | null;
@@ -123,6 +127,11 @@ export interface NeedNow { issue: string; asks: string | null; hold: string | nu
 // The answer dialog's controls in focus order: a structured question's options, then its own answer and its Send; else
 // the reply field, then the buttons.
 export const controlsOf = (n: NeedNow): string[] => (n.options.length ? [...n.options.map((_, i) => `opt:${i}`), "text", "send"] : ["text", ...n.buttons]);
+// A live question's answer: the ask it goes to and the run of the session's omp it is bound to (roundhouse answer --generation).
+export interface LiveNow { run: string; ask: string; generation: string | null; issue: string }
+// The guided commands a request offers: Unblock with agent (unblock), Plan with agent (plan), for its issue (null: no
+// request stands behind the row); all: Walk me through all N.
+export interface Guide { issue: string | null; unblock: boolean; plan: boolean; all: number }
 export interface Key { name: string; sequence?: string; shift?: boolean; ctrl?: boolean; meta?: boolean }
 // What a Project page's keys need to know of the rows drawn now (the app answers from the views and ./browser.ts).
 export interface ProjectCtx {
@@ -142,6 +151,8 @@ export interface ProjectCtx {
 	run: (issue: string) => RunNow;
 	boost: () => { plan: string; expect: string; owner: string; add: number; to: number } | null; // the capacity boost on offer
 	need: (id: string) => NeedNow | null; // a Needs you row's answer, null for one nothing answers here
+	live: (id: string) => LiveNow | null; // a live agent question's row, null for any other
+	guide: (id: string) => Guide | null; // a request's guided commands, null for a row with none
 }
 export interface Ctx {
 	width: Width;
@@ -167,14 +178,17 @@ export type Edit =
 	| { kind: "runCtl"; sent: number; project: string; run: string; issue: string; op: RunOp; revision: number; owner: string; workers: number }
 	| { kind: "boost"; sent: number; project: string; mode: "batch" | "keep"; expect: string; plan: string; owner: string; to: number }
 	| { kind: "reply"; sent: number; project: string; need: string; issue: string; text: string; hold: string | null; rev: number }
-	| { kind: "approve"; sent: number; project: string; need: string; issue: string; digest: string | null; reject: string | null; rev: number };
+	| { kind: "approve"; sent: number; project: string; need: string; issue: string; digest: string | null; reject: string | null; rev: number }
+	| { kind: "answer"; sent: number; project: string; need: string; issue: string; run: string; ask: string; generation: string | null; text: string; rev: number };
 // An edit of the session overlay, settled by settledAgent.
 export type AgentEdit =
 	| { kind: "steer"; sent: number; project: string; attempt: string; issue: string; generation: string | null; text: string; rev: number }
 	| { kind: "permit"; sent: number; project: string; attempt: string; issue: string; request: string; choice: ApprovalScope; generation: string | null }
 	| { kind: "reveal"; sent: number; project: string; attempt: string; issue: string };
+// target: the issue, null for every one waiting on a reply (unblock --all)
+export type Foreground = { kind: "foreground"; project: string; command: "unblock" | "plan"; target: string | null };
 // nextAgent: go to the next session waiting on you (the app lists them: `agent list --waiting`, ./agents.ts nextWaiting)
-export type Effect = Edit | AgentEdit | { kind: "labels"; project: string } | { kind: "nextAgent" };
+export type Effect = Edit | AgentEdit | Foreground | { kind: "labels"; project: string } | { kind: "nextAgent" };
 // quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an edit to
 // run; op: a loop action to send (./actions.ts); notice: a line to show.
 export type Scroll = { lines: number } | { pages: number } | "start" | "end";
@@ -442,9 +456,19 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 	}
 	const need = page.dest === "needs" ? selectedKey(page, "needs", ctx.keys("needs")) : null;
 	if (need && (s === "a" || (region === "detail" && key.name === "return"))) {
+		const l = pc.live(need);
+		if (l) return { nav: dialog({ kind: "live", need, ...l, focus: 0, ...fresh }) };
 		const n = pc.need(need);
 		if (!n) return { nav: put({ ...page, notice: "Nothing here is answered from this view: it says what it waits on." }) };
 		return { nav: dialog({ kind: "answer", need, issue: n.issue, asks: n.asks, hold: n.hold, digest: n.digest, focus: 0, ...fresh }) };
+	}
+	// the guided commands: the app hands them the terminal, leaving this page as it is
+	if (page.dest === "needs" && (s === "u" || s === "U" || s === "P")) {
+		const g = pc.guide(need ?? "");
+		const fg = (command: Foreground["command"], target: string | null): Outcome => ({ nav, effect: { kind: "foreground", project: page.id, command, target } });
+		if (s === "U") return g?.all ? fg("unblock", null) : { nav: put({ ...page, notice: "No question here waits on a reply: there is nothing to walk through." }) };
+		if (s === "u") return g?.unblock && g.issue ? fg("unblock", g.issue) : { nav: put({ ...page, notice: "Unblock with agent is for a question a reply answers: pick one (a proposal is approved, a ticket is planned with P)." }) };
+		return g?.plan && g.issue ? fg("plan", g.issue) : { nav: put({ ...page, notice: "Plan with agent is for a tracker ticket's mirror: pick a Ticket." }) };
 	}
 	if (region === "detail") {
 		if (key.name === "left" || key.name === "right" || s === "[" || s === "]") {
@@ -649,6 +673,23 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (!reply.trim()) return setD({ error: "Type a reply first." });
 			return send({ kind: "reply", ...base, text: reply, hold: d.hold });
 		}
+		case "live": { // the field, then Send; Enter sends to the ask shown, never to one asked since
+			const dk = draftKey(project, needDraft(d.need)), draft = draftOf(nav, project, needDraft(d.need));
+			if (key.name === "tab" || (d.focus === 1 && (key.name === "up" || key.name === "down"))) return setD({ focus: d.focus ? 0 : 1 });
+			if (d.focus === 0) {
+				const edit = (t: string): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, error: null } }), seq: sent, drafts: { ...nav.drafts, [dk]: { ...draft, text: t, rev: sent } } } });
+				if (key.name === "return") return edit(`${draft.text}\n`);
+				if (key.name === "backspace") return edit(chopped(draft.text));
+				if (text !== null) return edit(draft.text + text.replace(/\r\n?/g, "\n"));
+				return { nav };
+			}
+			if (key.name !== "return") return { nav };
+			const l = pc.live(d.need);
+			if (!l) return setD({ error: "Its agent no longer asks anything: nothing is sent." });
+			if (l.ask !== d.ask || l.generation !== d.generation) return setD({ ask: l.ask, generation: l.generation, error: "Its agent asks something else now than when you opened this: read its new question; Enter now answers that one." });
+			if (!draft.text.trim()) return setD({ error: "Type an answer first." });
+			return send({ kind: "answer", sent, project, need: d.need, issue: d.issue, run: d.run, ask: d.ask, generation: d.generation, text: draft.text, rev: draft.rev });
+		}
 	}
 }
 
@@ -657,7 +698,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 // (Esc, Back, a page reopened) the answer is a notice that names the edit, so it never reads as the dialog open now.
 export function settled(nav: Nav, effect: Edit, result: { ok: true; message: string } | { ok: false; error: string }): Nav {
 	let drafts = nav.drafts;
-	const dk = effect.kind === "comment" ? draftKey(effect.project, effect.issue) : effect.kind === "reply" || effect.kind === "approve" ? draftKey(effect.project, needDraft(effect.need)) : null;
+	const dk = effect.kind === "comment" ? draftKey(effect.project, effect.issue) : effect.kind === "reply" || effect.kind === "approve" || effect.kind === "answer" ? draftKey(effect.project, needDraft(effect.need)) : null;
 	if (dk && result.ok && "rev" in effect && drafts[dk]?.rev === effect.rev) {
 		const { [dk]: _gone, ...rest } = drafts;
 		drafts = rest;
@@ -681,10 +722,11 @@ const what = (e: Edit) =>
 	: e.kind === "runCtl" ? `${{ pause: "Pausing", resume: "Resuming", stop: "Stopping", workers: "Setting the workers of" }[e.op]} the Run of ${e.issue}`
 	: e.kind === "boost" ? "The capacity boost"
 	: e.kind === "reply" ? `Answering ${e.issue}`
+	: e.kind === "answer" ? `Answering ${e.issue}'s agent`
 	: `${e.reject === null ? "Approving" : "Rejecting"} ${e.issue}'s proposal`;
 
 // After the rows change: a dialog or Link bound to what is no longer listed (an issue, a request waiting on you, an
-// active Run, the boost on offer) closes, its draft kept, and says so.
+// active Run, the boost on offer, a live question) closes, its draft kept, and says so.
 export type Bound = "issue" | "need" | "run" | "boost";
 export function reconcile(nav: Nav, exists: (projectId: string, kind: Bound, key: string) => boolean): Nav {
 	let changed = false;
@@ -693,6 +735,7 @@ export function reconcile(nav: Nav, exists: (projectId: string, kind: Bound, key
 		const d = p.dialog, gone = (i: string) => !exists(p.id, "issue", i);
 		const bound = !d ? null : d.kind === "comment" || d.kind === "label" || d.kind === "pub" || d.kind === "run" ? d.issue : d.kind === "link" ? [d.blocker, d.dependent].find(gone) ?? null : null;
 		const left = d?.kind === "answer" && !exists(p.id, "need", d.need) ? "That request no longer waits on you (answered or withdrawn): its dialog closed; your draft is kept."
+			: d?.kind === "live" && !exists(p.id, "need", d.need) ? "Its agent no longer asks anything (answered, or its session moved on): its dialog closed; your draft is kept."
 			: d?.kind === "runctl" && !exists(p.id, "run", d.run) ? "That Run is no longer active: its dialog closed."
 			: d?.kind === "boost" && !exists(p.id, "boost", d.plan) ? "The capacity boost is no longer on offer: its dialog closed." : null;
 		let out = p;

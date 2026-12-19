@@ -7,6 +7,8 @@
 // - settings are the registry member (src/projects/registry.ts), loop the supervisor's desired and observed state;
 // - actions are the loop actions with whether each is enabled now and why not, decided here (actionsOf), once for every
 //   client, each with its basis; receipts are the outcomes of the last actions taken through a view.
+// - asking (the Project scope's alone): the sessions whose agent asks a live omp question now, by the state file each
+//   session's omp reports (status --json's reported), as `roundhouse answer` checks it: the view has no Tern to say so.
 // A view never carries a session's transcript (its tool steps: stripTranscripts); those are read on demand for one
 // project (transcriptOf). An action's basis is what it is decided from (basisOf: the daemon instance, the checkout's
 // location, the loop's revision and what was observed, the owner generation it reaches and, for a start or restart, the
@@ -18,6 +20,8 @@ import { isRecord } from "../runtime/files.ts";
 import type { Listed } from "../projects/registry.ts";
 import type { Expect } from "../daemon/supervisor.ts";
 import type { Repo } from "../tower/facts.ts";
+import { askIdOf, rowsOf } from "../tower/facts.ts";
+import type { Reported } from "../status/reported.ts";
 import type { ShellIssues } from "../tower/issues.ts";
 import { issuesKey } from "../tower/issues.ts";
 import type { ShellNeeds } from "../tower/needs.ts";
@@ -42,7 +46,20 @@ export interface ProjectView {
 	settings: { name: string; path: string | null; order: number; slots: number | null; host: string | null; location: string; restart: boolean };
 	loop: Loop; actions: Record<Action, ActionState>; receipts: Receipt[];
 	summary: ShellProject | null; needs: ShellNeedRow[]; activity: ActivityRow[]; find: FindRow[];
-	issues?: ShellIssues | null; decisions?: ShellNeeds | null; // the Project scope's alone
+	issues?: ShellIssues | null; decisions?: ShellNeeds | null; asking?: LiveAsk[]; // the Project scope's alone
+}
+// A live omp question: the session's run id, the ask's id and the run of its omp (generation) an answer is bound to.
+export interface LiveAsk { run: string; ask: string; generation: string | null; issue: string; title: string; role: string; since: string | null }
+
+// From a fresh, whole read only: a stale or partial one may name a question already answered.
+export function askingOf(repo: Repo | null): LiveAsk[] {
+	const s = repo?.status;
+	if (!repo || repo.error || !isRecord(s) || (Array.isArray(s.unreadable) && s.unreadable.length)) return [];
+	return rowsOf<{ id: unknown; runId?: unknown; title?: unknown; role?: unknown; reported?: Reported | null }>(s.active).flatMap((r) => {
+		const ask = r.reported?.state === "waiting_input" ? askIdOf(r) : null;
+		return ask && typeof r.runId === "string" && typeof r.id === "string"
+			? [{ run: r.runId, ask, generation: typeof r.reported?.generation === "string" ? r.reported.generation : null, issue: r.id, title: typeof r.title === "string" ? r.title : r.id, role: typeof r.role === "string" ? r.role : "", since: r.reported?.since ?? null }] : [];
+	});
 }
 
 // A status's sessions without their transcripts' steps; the rest as it is.
@@ -116,7 +133,7 @@ export function projectView(f: Facts, revision: number, now: number, home: strin
 		settings: { name: m.shown, path: m.path, order: f.order, slots: m.slots, host: m.host, location: m.status, restart: isRecord(repo?.status) && repo.status.settingsChanged === true },
 		loop, actions: withBasis(f, actionsOf(loop, { ok: located, why: m.why })), receipts: f.receipts,
 		summary: t?.shell.projects[0] ?? null, needs: t?.shell.needs ?? [], activity: t?.shell.activity ?? [], find: t?.find ?? [],
-		issues: repo && t ? t.shellIssues[issuesKey(repo.dir)] ?? null : null, decisions: t?.shellNeeds ?? null,
+		issues: repo && t ? t.shellIssues[issuesKey(repo.dir)] ?? null : null, decisions: t?.shellNeeds ?? null, asking: askingOf(repo),
 	};
 }
 const withBasis = (f: Facts, states: Record<Action, Decision>): Record<Action, ActionState> => {
@@ -128,7 +145,7 @@ const withBasis = (f: Facts, states: Record<Action, Decision>): Record<Action, A
 // What a subscription of scope sees of a view: the Dashboard has no project's details.
 export function scoped(view: ProjectView, scope: Scope): ProjectView {
 	if (scope.kind === "project") return view;
-	const { issues: _i, decisions: _d, ...rest } = view;
+	const { issues: _i, decisions: _d, asking: _a, ...rest } = view;
 	return rest;
 }
 export const inScope = (scope: Scope, id: string) => scope.kind === "dashboard" || scope.id === id;

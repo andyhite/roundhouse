@@ -1,5 +1,7 @@
-// roundhouse answer <run id> --ask <ask id> [--generation <g>] [-m <text>]: answers a live omp question (the `ask` tool) of a running session, from any
-// terminal (the Roundhouse block's Send and its Answer waiting agent… palette command run it). The text comes from -m, else stdin.
+// roundhouse answer <run id> --ask <ask id> [--generation <g>] [--checkout <uuid>] [-m <text>]: answers a live omp question (the `ask` tool) of a running session, from any
+// terminal (the Roundhouse block's Send, its Answer waiting agent… palette command and the Project view's run it). The text comes from -m, else stdin.
+// --checkout <uuid> (the Project view passes its project's id): refused (exit 1, nothing read or sent) unless the checkout cwd
+// is in holds that identity now (notProject in src/runtime/project-state.ts).
 // It sends only while the session's reported state (its ROUNDHOUSE_STATE file, omp/extensions/roundhouse.ts) has that very ask
 // open and no approval pending (interactionRefusal in src/loop/interaction.ts: an answer satisfies a live question, nothing
 // else), appends the answer to the run's inbox (tellAnswer in src/loop/inbox.ts, valid for 10 s, bound to the generation, the
@@ -15,12 +17,12 @@ import type { RunCommand } from "../runtime/command.ts";
 import { isObject } from "../config/load.ts";
 import { tellAnswer } from "../loop/inbox.ts";
 import { interactionRefusal } from "../loop/interaction.ts";
-import { requireState } from "../runtime/project-state.ts";
+import { isUuid, notProject, requireState } from "../runtime/project-state.ts";
 import { loadRecords } from "../loop/records.ts";
 import { readReported } from "../status/reported.ts";
 
 const WAIT = 10_000, GRACE = 2_000, POLL = 200;
-const usage = "usage: roundhouse answer <run id> --ask <ask id> [--generation <g>] [-m <text>]";
+const usage = "usage: roundhouse answer <run id> --ask <ask id> [--generation <g>] [--checkout <uuid>] [-m <text>]";
 
 export interface AnswerDeps {
 	argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; stdin?: { isTTY?: boolean; text: () => Promise<string> };
@@ -30,16 +32,18 @@ export interface AnswerDeps {
 // argv as after `roundhouse`; returns the exit code. Everything it touches comes in through deps, so tests run it in-process.
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, now = Date.now, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)) }: AnswerDeps): Promise<number> {
 	const [command, ...rest] = argv;
-	let runId: string | null = null, ask: string | null = null, text: string | null = null, generation: string | null = null;
+	let runId: string | null = null, ask: string | null = null, text: string | null = null, generation: string | null = null, checkout: string | null = null;
 	for (let i = 0; i < rest.length; i++) {
 		const a = rest[i];
 		if (a === "--ask" && ask === null && rest[i + 1] !== undefined) ask = rest[++i];
+		else if (a === "--checkout" && checkout === null && isUuid(rest[i + 1])) checkout = rest[++i];
 		else if (a === "--generation" && generation === null && rest[i + 1] !== undefined) generation = rest[++i];
 		else if (a === "-m" && text === null && rest[i + 1] !== undefined) text = rest[++i];
 		else if (!a.startsWith("-") && runId === null) runId = a;
 		else { stderr(usage); return 2; }
 	}
 	if (command !== "answer" || !runId || !ask || (text === null && stdin.isTTY)) { stderr(usage); return 2; }
+	if (checkout !== null) { const why = await notProject(run, cwd, env, checkout); if (why) { stderr(`${why} Nothing was sent.`); return 1; } }
 	text ??= await stdin.text();
 	if (!/\S/.test(text)) { stderr(`${usage}\nThe answer is empty.`); return 2; }
 	const gone = "That session has ended; nothing was sent.";

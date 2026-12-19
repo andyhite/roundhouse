@@ -1,12 +1,14 @@
 // What the Project page reads and edits, by running the same CLI the Tern block does in the project's checkout, through an
 // injected RunCommand: `roundhouse issue …` (src/issues/issue.ts) for the inspector, and for the Queue, Runs and Needs
-// you `run --issue|--epic`, `--run <id>`, `--boost`, `reply` and `approve`, each carrying the token its dialog was opened
+// you `run --issue|--epic`, `--run <id>`, `--boost`, `reply`, `approve` and `answer`, each carrying the token its dialog was opened
 // on (a Run's revision and the loop's owner, the boost's plan, a question's hold, a proposal's digest), so the command's
 // own check refuses what changed since it was shown. Nothing here is OpenTUI.
 // - A session's details, transcript, steer, permission, reveal and the waiting list are `roundhouse agent …`
 //   (src/integrations/agent-command.ts): a steer carries the generation shown, a permission the request and generation
 //   shown, so a relaunched omp or a request decided since is refused by the command, nothing sent. A transcript is read
 //   from a cursor (--from) the last read ended at, so nothing is shown twice.
+// - `unblock` and `plan` (guided) run in the foreground on this terminal, handed to them by the app (./app.ts suspends its
+//   renderer first).
 // - Every command carries the project's id (`issue --project <id>`, the others `--checkout <id>`): the CLI refuses, nothing
 //   read, written or claimed, unless the checkout it runs in is that project now, so a path another project took since the
 //   view was read never gets its reads, edits, Runs or decisions.
@@ -32,6 +34,15 @@ type Read<K extends string, T> = { ok: true } & { [P in K]: T } | { ok: false; e
 // done: its exit's result; said: what it has written so far ("" once it ended: done says it then)
 export type Launched = { done: Promise<Result>; said: () => string };
 export type Launch = (cmd: string[], o: { cwd: string; env: NodeJS.ProcessEnv }) => Launched;
+// A command run on this terminal (its stdin, stdout and stderr inherited, in this process group, so Ctrl-C reaches it):
+// its exit code, or the signal that ended it. Rejects when it couldn't be started.
+export type Handed = { code: number | null; signal: string | null };
+export type Hand = (cmd: string[], o: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<Handed>;
+export const handOver: Hand = async (cmd, { cwd, env }) => {
+	const p = Bun.spawn(cmd, { cwd, env, stdio: ["inherit", "inherit", "inherit"] });
+	await p.exited;
+	return { code: p.exitCode, signal: p.signalCode === null ? null : String(p.signalCode) };
+};
 
 // cmd in a process group of its own (on Windows, none: not detached there), its stdout and stderr in a file, never
 // waited on by this process's exit. done settles when it exits: 0 with what it said, else its output as the refusal. A loop
@@ -172,6 +183,10 @@ export interface Ops {
 	agentSteer(attempt: string, generation: string | null, text: string): Promise<Result>;
 	agentPermit(attempt: string, request: string, choice: ApprovalScope, generation: string | null): Promise<Result>;
 	agentOpen(attempt: string): Promise<Result>;
+	// a live agent question's answer, to the ask id and omp run shown
+	answer(run: string, ask: string, generation: string | null, text: string): Promise<Result>;
+	// Unblock with agent (target null: every one waiting on a reply) or Plan with agent, on this terminal
+	guided(command: "unblock" | "plan", target: string | null): Promise<Handed>;
 }
 
 // Where a project's issue commands may run now: the checkout its view names and the id the CLI must find there, or why
@@ -190,7 +205,7 @@ export function checkoutFor(feed: Pick<Feed, "state" | "down" | "ended"> | undef
 const FLAGS = { integration: "--integration", publish: "--publish", autoMerge: "--auto-merge", branch: "--branch" } as const;
 
 // roundhouse: the argv that runs the CLI (this process's Bun and bin/roundhouse), so no command depends on PATH's Bun.
-export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDetached() }: { run: RunCommand; cwd: string; project: string; env: NodeJS.ProcessEnv; roundhouse: string[]; launch?: Launch }): Ops {
+export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDetached(), hand = handOver }: { run: RunCommand; cwd: string; project: string; env: NodeJS.ProcessEnv; roundhouse: string[]; launch?: Launch; hand?: Hand }): Ops {
 	const cli = async (args: string[], timeout?: number): Promise<Result> => {
 		const r = await run([...roundhouse, ...args], { cwd, env, ...(timeout ? { timeout } : {}) });
 		return r.code === 0 ? { ok: true, message: r.out.trim() } : { ok: false, error: r.err.trim() || r.out.trim() || `exit ${r.code}` };
@@ -262,5 +277,8 @@ export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDe
 		agentSteer: (attempt, generation, text) => cli(["agent", "steer", attempt, ...(generation ? ["--generation", generation] : []), "--checkout", project, "-m", text], 30_000),
 		agentPermit: (attempt, request, choice, generation) => cli(["agent", "permission", attempt, "--request", request, `--${choice}`, ...(generation ? ["--generation", generation] : []), "--checkout", project], 30_000),
 		agentOpen: (attempt) => cli(["agent", "open", attempt, "--checkout", project], 30_000),
+		// answer waits up to about 12 s for omp's receipt
+		answer: (id, ask, generation, text) => cli(["answer", id, "--ask", ask, ...(generation ? ["--generation", generation] : []), "--checkout", project, "-m", text], 30_000),
+		guided: (command, target) => hand([...roundhouse, command, target ?? "--all", "--checkout", project], { cwd, env }),
 	};
 }

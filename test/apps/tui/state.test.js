@@ -316,12 +316,17 @@ const NEEDS = {
 	"ask d#i3": { issue: "i3", asks: "a3", hold: "h3", digest: "d1", options: [], buttons: ["reject", "approve"], off: null },
 	"ask d#i1": { issue: "i1", asks: "a4", hold: "h4", digest: null, options: ["Keep it", "Drop it"], buttons: [], off: null },
 };
+// r5's agent asks ask-1 of omp run g1 (its row last in Needs you); i2's question offers Unblock with agent, i3's nothing,
+// i1 is a ticket's mirror (Plan with agent); two questions wait on a reply in all
+const LIVE = { "live r5": { run: "r5", ask: "ask-1", generation: "g1", issue: "i2" } };
+const GUIDE = { "ask d#i2": { issue: "i2", unblock: true, plan: false, all: 2 }, "ask d#i3": { issue: "i3", unblock: false, plan: false, all: 2 }, "ask d#i1": { issue: "i1", unblock: false, plan: true, all: 2 } };
 const wctx = (over = {}, width = "wide") => {
-	const lists = { issues: ["i1", "i2", "i3"], queue: ["run:R1", "next:i2"], needs: Object.keys(NEEDS), detail: [] };
+	const lists = { issues: ["i1", "i2", "i3"], queue: ["run:R1", "next:i2"], needs: [...Object.keys(NEEDS), ...Object.keys(LIVE)], detail: [] };
 	const project = { ...pctx().c.project, run: (i) => (i === "i1" ? RUN : i === "i2" ? { epic: false, open: 1, models: ["m-fast", "m-deep"], owner: "171" } : { why: "It can't start a Run now." }),
-		boost: () => ({ plan: "p1", expect: "i2,i3", owner: "171", add: 2, to: 4 }), need: (id) => NEEDS[id] ?? null, ...over };
+		boost: () => ({ plan: "p1", expect: "i2,i3", owner: "171", add: 2, to: 4 }), need: (id) => NEEDS[id] ?? null, live: (id) => LIVE[id] ?? null,
+		guide: (id) => GUIDE[id] ?? { issue: null, unblock: false, plan: false, all: 2 }, ...over };
 	const c = { width, keys: (r) => lists[r] ?? [], open: () => null, project };
-	const issueOf = { "run:R1": "i1", "next:i2": "i2", ...Object.fromEntries(Object.entries(NEEDS).map(([k, n]) => [k, n.issue])) };
+	const issueOf = { "run:R1": "i1", "next:i2": "i2", "live r5": "i2", ...Object.fromEntries(Object.entries(NEEDS).map(([k, n]) => [k, n.issue])) };
 	return { c, at: (n) => { const pg = top(n), k = selectedKey(pg, pg.dest, lists[pg.dest]); project.issue = () => issueOf[k] ?? k; return c; } };
 };
 
@@ -431,6 +436,51 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		expect(top(nav).dialog).toMatchObject({ kind: "answer", need: "ask d#i2" });
 		nav = go(nav, ["escape", "escape", "a"], wctx({ need: () => null }, "narrow"));
 		expect([top(nav).dialog, top(nav).notice]).toEqual([null, expect.stringContaining("Nothing here is answered")]);
+	});
+
+	test("a live agent question: Send carries the ask and omp run shown; one asked since re-arms without sending; a refusal keeps the draft; it leaving closes the dialog, the draft kept", () => {
+		const p = wctx(), need = needDraft("live r5");
+		let nav = go(start(project("P")), ["3", "down", "down", "down", "a"], p);
+		expect(top(nav).dialog).toMatchObject({ kind: "live", need: "live r5", run: "r5", ask: "ask-1", generation: "g1", issue: "i2", focus: 0 });
+		nav = go(nav, ["tab"], p);
+		expect([press(nav, { name: "return" }, p.at(nav)).effect, top(press(nav, { name: "return" }, p.at(nav)).nav).dialog.error]).toEqual([undefined, "Type an answer first."]);
+		nav = go(nav, ["tab"], p);
+		nav = typeIn(nav, "Use tokens", p);
+		nav = go(nav, ["tab"], p);
+		let out = press(nav, { name: "return" }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "answer", sent: out.effect.sent, project: "P", need: "live r5", issue: "i2", run: "r5", ask: "ask-1", generation: "g1", text: "Use tokens", rev: draftOf(nav, "P", need).rev });
+		nav = settled(out.nav, out.effect, { ok: false, error: "i2's agent asks something else now: read its new question first. Nothing was sent." });
+		expect([top(nav).dialog.error, top(nav).dialog.busy, draftOf(nav, "P", need).text]).toEqual([expect.stringContaining("Nothing was sent"), null, "Use tokens"]);
+		const asked = wctx({ live: (id) => (id === "live r5" ? { ...LIVE[id], ask: "ask-2" } : null) });
+		out = press(nav, { name: "return" }, asked.at(nav));
+		expect([out.effect, top(out.nav).dialog.ask, top(out.nav).dialog.error]).toEqual([undefined, "ask-2", expect.stringContaining("asks something else now than when you opened this")]);
+		out = press(out.nav, { name: "return" }, asked.at(out.nav));
+		expect(out.effect).toMatchObject({ kind: "answer", ask: "ask-2", text: "Use tokens" });
+		nav = settled(out.nav, out.effect, { ok: true, message: "Answered i2's agent." });
+		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", need).text]).toEqual([null, "Answered i2's agent.", ""]);
+		nav = typeIn(go(nav, ["a"], p), "Later", p);
+		nav = reconcile(nav, (_p, kind) => kind !== "need"); // answered in its tab
+		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", need).text]).toEqual([null, expect.stringContaining("no longer asks anything"), "Later"]);
+	});
+
+	test("u, U and P hand the terminal to the guided command of the selected request, the page left as it is; a row that offers none says why", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["3"], p); // i2's question
+		let out = press(nav, { name: "u", sequence: "u" }, p.at(nav));
+		expect([out.effect, out.nav]).toEqual([{ kind: "foreground", project: "P", command: "unblock", target: "i2" }, nav]);
+		out = press(nav, { name: "U", sequence: "U", shift: true }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "foreground", project: "P", command: "unblock", target: null });
+		out = press(nav, { name: "P", sequence: "P", shift: true }, p.at(nav));
+		expect([out.effect, top(out.nav).notice]).toEqual([undefined, expect.stringContaining("Plan with agent is for a tracker ticket's mirror")]);
+		nav = go(nav, ["down", "down"], p); // i1, a mirror
+		out = press(nav, { name: "P", sequence: "P", shift: true }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "foreground", project: "P", command: "plan", target: "i1" });
+		out = press(nav, { name: "u", sequence: "u" }, p.at(nav));
+		expect([out.effect, top(out.nav).notice]).toEqual([undefined, expect.stringContaining("Unblock with agent is for a question a reply answers")]);
+		const none = wctx({ guide: () => ({ issue: null, unblock: false, plan: false, all: 0 }) });
+		out = press(nav, { name: "U", sequence: "U", shift: true }, none.at(nav));
+		expect([out.effect, top(out.nav).notice]).toEqual([undefined, expect.stringContaining("nothing to walk through")]);
+		expect(press(go(start(project("P")), ["1"], p), { name: "u", sequence: "u" }, p.at(nav)).effect).toBe(undefined); // the issue list's own keys
 	});
 
 	// Esc while a Run, boost or answer runs closes its dialog; its answer may then arrive over a dialog opened since.

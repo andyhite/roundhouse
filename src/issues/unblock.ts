@@ -1,4 +1,4 @@
-// roundhouse unblock <id>… | --all [--tern]: runs an interactive omp whose agent walks you through issues waiting on your reply
+// roundhouse unblock <id>… | --all [--tern] [--checkout <uuid>]: runs an interactive omp whose agent walks you through issues waiting on your reply
 // (the Roundhouse block's Unblock with agent and Walk me through all N). It reads `roundhouse waiting` (src/issues/reply.ts)
 // in-process and takes the named issues, or with --all every issue there with a question to answer (not one waiting only on
 // its proposed change, nor a tracker ticket's mirror: roundhouse plan plans those), oldest first. omp runs in the project's
@@ -8,7 +8,8 @@
 // reply from the block does. Where omp runs (openOmp): by default in this terminal, in the foreground (no Tern needed; exit:
 // omp's), refused with no terminal; with --tern in a new tab of the Tern session shown, printing { block, issues } as JSON
 // (the tab's block id and the issue ids, in order), which the block does. Either way it is not a loop session: no claim,
-// no record, no slot, nothing in the state dir, no ROUNDHOUSE_* env.
+// no record, no slot, nothing in the state dir, no ROUNDHOUSE_* env. --checkout <uuid> (the Project view passes its
+// project's id): refused (exit 1, nothing read or opened) unless the checkout cwd is in holds that identity now.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,9 +20,22 @@ import { sessionPath, tabProgram } from "../loop/sessions.ts";
 import { isObject } from "../config/load.ts";
 import { messageOf } from "./failure.ts";
 import { main as replyMain } from "./reply.ts";
+import { isUuid, notProject } from "../runtime/project-state.ts";
 
 const tool = TOOL;
-const usage = "usage: roundhouse unblock <id>… | --all [--tern]";
+const usage = "usage: roundhouse unblock <id>… | --all [--tern] [--checkout <uuid>]";
+
+// argv after the command: --tern and --checkout <uuid> taken out, the rest left in order; null when --checkout has no uuid.
+export function ompFlags(argv: string[]): { tern: boolean; checkout: string | null; rest: string[] } | null {
+	let tern = false, checkout: string | null = null;
+	const rest: string[] = [];
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i] === "--tern") tern = true;
+		else if (argv[i] === "--checkout" && checkout === null) { const v = argv[++i]; if (!isUuid(v)) return null; checkout = v; }
+		else rest.push(argv[i]);
+	}
+	return { tern, checkout, rest };
+}
 
 // Runs cmd in cwd with env on this terminal (its stdin, stdout and stderr) and resolves to its exit code.
 export type Foreground = (cmd: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<number>;
@@ -46,11 +60,13 @@ const isWaiting = (e: unknown): e is Waiting => isObject(e) && typeof e.id === "
 export const noTerminal = (name: string) => `roundhouse ${name} runs omp in this terminal, and there is none (stdin and stdout must be a terminal): run it in one, or pass --tern to open it in a Tern tab. Nothing was opened.`;
 
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, platform = process.platform, tty = isTerminal(), foreground = runForeground }: UnblockDeps): Promise<number> {
-	const tern = argv.includes("--tern"), ids = argv.slice(1).filter((a) => a !== "--tern"), all = ids.length === 1 && ids[0] === "--all";
-	if (!ids.length || (!all && ids.some((i) => i.startsWith("-")))) { stderr(usage); return 2; }
+	const flags = ompFlags(argv.slice(1)), ids = flags?.rest ?? [], all = ids.length === 1 && ids[0] === "--all";
+	if (!flags || !ids.length || (!all && ids.some((i) => i.startsWith("-")))) { stderr(usage); return 2; }
+	const { tern, checkout } = flags;
 	if (!tern && !tty) { stderr(noTerminal("unblock")); return 2; }
 	const { must } = commands(run, { cwd, env });
 	try {
+		if (checkout !== null) { const why = await notProject(run, cwd, env, checkout); if (why) throw new Error(`${why} Nothing was opened.`); }
 		const root = await must(["git", "rev-parse", "--show-toplevel"]).catch((e: unknown) => { throw new Error(`${messageOf(e)}\nRun roundhouse unblock inside the project's repository.`); });
 		let listed = "", why = "";
 		const code = await replyMain({ argv: ["waiting"], cwd: root, env, run, stdout: (t) => { listed += t; }, stderr: (t) => { why += `${t}\n`; } });

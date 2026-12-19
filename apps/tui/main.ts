@@ -56,5 +56,7 @@ const roundhouse = [process.execPath, join(TOOL, BIN, "roundhouse")];
 const actions = { write: () => daemonConnect({ env, platform, role: "writer", client: "tui", start: false, timeout: 10_000 }), run: runCommand, roundhouse };
 const ui = runApp(renderer, start(page), feeds, connect, ({ path, project }) => issueOps({ run: runCommand, cwd: path, project, env, roundhouse }), actions);
 app = ui;
-for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => ui.quit(128 + n));
+// While a guided command has the terminal (Unblock or Plan with agent), Ctrl-C's SIGINT is that command's: this process
+// stays, and takes the terminal back once it exits.
+for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => { if (sig !== "SIGINT" || !ui.handed()) ui.quit(128 + n); });
 process.exit(await ui.done);

@@ -5,13 +5,18 @@
 // - runBlocks: the inspector's Run section for one issue: its active Run, the Run it may start, its ended Runs.
 // - runNow and needNow: what the R key and the answer dialog act on, read from the same offers, owner token and answer
 //   controls the block uses, never decided again here: the command each control runs checks it once more.
-// - needLines and needBlocks: the project's requests waiting on you, and one request whole (its question, options or patch).
+// - needLines and needBlocks: the project's requests waiting on you, and one request whole (its question, options or patch),
+//   then its sessions' live questions (the view's asking: key `live <run>`), which a Kata reply never answers.
+// - liveNow and guideNow: what the answer dialog sends a live question against (the ask shown, the omp run it is bound to),
+//   and the guided commands a request offers (Unblock with agent, Walk me through all, Plan with agent).
 // Text from issues and agents is untrusted: it is drawn as text, a question's body only as inert Markdown.
 import type { ShellIssues } from "../../src/tower/issues.ts";
 import type { ShellNeeds } from "../../src/tower/needs.ts";
+import type { LiveAsk } from "../../src/views/model.ts";
+import { ago } from "../../src/runtime/time.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { Block } from "./inspector.ts";
-import type { NeedNow, RunNow } from "./state.ts";
+import type { Guide, LiveNow, NeedNow, RunNow } from "./state.ts";
 import type { Launched, Result } from "./ops.ts";
 
 export interface QLine { key: string | null; issue: string | null; text: string; style?: "head" | "muted" | "warn" }
@@ -87,11 +92,36 @@ export function needNow(nv: ShellNeeds | null | undefined, id: string): NeedNow 
 		buttons, off: t.inbox.buttons.find((b) => b.act === "approve")?.off ?? null };
 }
 
-const TYPE: Record<string, string> = { question: "Question", proposal: "Proposal", blocked: "Blocked run" };
-export const needLines = (nv: ShellNeeds | null | undefined): { key: string; text: string; muted: boolean }[] =>
-	(nv?.rows ?? []).map((r) => ({ key: r.id, text: `${TYPE[r.item.type] ?? "Alert"} · ${r.item.label}${r.item.value ? ` · ${r.item.value}` : ""}`, muted: Boolean(r.disabled) }));
+export const liveKey = (run: string) => `live ${run}`;
+const liveOf = (asking: LiveAsk[] | undefined, id: string) => (asking ?? []).find((a) => liveKey(a.run) === id) ?? null;
+export function liveNow(asking: LiveAsk[] | undefined, id: string): LiveNow | null {
+	const a = liveOf(asking, id);
+	return a && { run: a.run, ask: a.ask, generation: a.generation, issue: a.issue };
+}
+// Unblock with agent: a question a reply answers (not a proposal alone, nor a ticket's mirror); plan: a ticket's mirror,
+// planned with an agent; all: how many questions a reply answers the project has (Walk me through all), whatever row is
+// selected. issue: the row's, null for a row no request stands behind (a live question).
+export function guideNow(nv: ShellNeeds | null | undefined, id: string): Guide | null {
+	if (!nv) return null;
+	const t = nv.targets[id];
+	return { issue: t?.issue ?? null, unblock: Boolean(t && t.unblock !== null), plan: Boolean(t?.plan), all: Object.values(nv.targets).find((x) => x.unblock !== null)?.unblock ?? 0 };
+}
 
-export function needBlocks(nv: ShellNeeds | null | undefined, id: string): Block[] {
+const TYPE: Record<string, string> = { question: "Question", proposal: "Proposal", blocked: "Blocked run" };
+export const needLines = (nv: ShellNeeds | null | undefined, asking: LiveAsk[] = []): { key: string; text: string; muted: boolean }[] => [
+	...(nv?.rows ?? []).map((r) => ({ key: r.id, text: `${TYPE[r.item.type] ?? "Alert"} · ${r.item.label}${r.item.value ? ` · ${r.item.value}` : ""}`, muted: Boolean(r.disabled) })),
+	...asking.map((a) => ({ key: liveKey(a.run), text: `Agent question · ${a.title}${a.role ? ` · ${a.role}` : ""}`, muted: false })),
+];
+
+export function needBlocks(nv: ShellNeeds | null | undefined, id: string, asking: LiveAsk[] = [], now = Date.now()): Block[] {
+	const live = liveOf(asking, id);
+	if (live) {
+		const since = Date.parse(live.since ?? ""), asked = Number.isFinite(since) ? ago(now, since) : "";
+		return [text(["Agent question", live.issue, live.role, asked && `asked ${asked}`].filter(Boolean).join(" · "), "muted"), text(live.title, "title"),
+			text("Its agent is asking a question in its session now. omp's state names the question, not its words: read them in its transcript"),
+			text(`roundhouse agent transcript ${live.run}`, "muted"),
+			text("a answers it: your answer goes to this very question. If the agent asks something else first, nothing is sent and your draft is kept.", "muted")];
+	}
 	const r = nv?.rows.find((x) => x.id === id), t = nv?.targets[id];
 	if (!r) return [text("No request selected.", "muted")];
 	const i = r.item, out: Block[] = [text([TYPE[i.type] ?? "Alert", i.issue, i.meta].filter(Boolean).join(" · "), "muted"), text(i.head || i.label, "title")];
@@ -115,6 +145,8 @@ export function needBlocks(nv: ShellNeeds | null | undefined, id: string): Block
 	}
 	if (t?.inbox) out.push(text(`a answers${t.inbox.buttons.length ? `: ${t.inbox.buttons.map((b) => b.label).join(", ")}` : ""}${ask ? " (or pick an option)" : ""}`, "muted"));
 	else if (!r.disabled) out.push(text("Nothing to answer here: it says what it waits on; its session settles it.", "muted"));
+	if (t?.plan) out.push(text("P plans it with an agent, in this terminal", "muted"));
+	if (t?.unblock) out.push(text(`u unblocks it with an agent, in this terminal${t.unblock > 1 ? ` · U walks you through all ${t.unblock}` : ""}`, "muted"));
 	return out;
 }
 

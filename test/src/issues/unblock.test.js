@@ -4,7 +4,7 @@
 // answering f.exit); `tern new tab` is the world's override, answering a block id; the issues are the world's fake kata
 // (fake-kata.json in the repo). What the agent does and that the loop is left alone are test/src/loop/loop-*.test.js's.
 import { expect } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { main } from "../../../src/issues/unblock.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
@@ -12,11 +12,11 @@ import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
 
 const asked = (id, body, at) => ({ short_id: id, title: `Issue ${id}`, status: "open", labels: [], owner: null, priority: 1, created_at: `2026-01-0${at}T00:00:00Z`, metadata: { "work.attention": "needs-human" }, comments: [{ author: "generator", body, created_at: `2026-01-0${at}T00:00:00Z` }] });
 const fine = (id, at) => ({ ...asked(id, "", at), metadata: { "work.attention": "ok" } }); // not waiting on anyone
-const USAGE = "usage: roundhouse unblock <id>… | --all [--tern]";
+const USAGE = "usage: roundhouse unblock <id>… | --all [--tern] [--checkout <uuid>]";
 
 function fixture(...issues) {
 	const w = repoWorld({ prefix: "unblock-" });
-	const r = w.repo(join(w.base, "repo"));
+	const r = w.identified(join(w.base, "repo"));
 	writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
 	const f = {
 		w, r, tern: () => answer(0, JSON.stringify({ block: 42 })), // what `tern new tab` answers
@@ -32,7 +32,7 @@ function fixture(...issues) {
 
 test("a bad invocation exits 2 with the usage and opens nothing", async () => {
 	const f = fixture(asked("h1", "which one?", 2));
-	for (const args of [[], ["-x"], ["h1", "-x"], ["--all", "h1"], ["--all", "--all"], ["--help"], ["--tern"]]) {
+	for (const args of [[], ["-x"], ["h1", "-x"], ["--all", "h1"], ["--all", "--all"], ["--help"], ["--tern"], ["h1", "--checkout", "not-a-uuid"], ["--checkout"]]) {
 		const r = await f.cli(...args);
 		expect([args, r.code, r.err.trim(), r.out]).toEqual([args, 2, USAGE, ""]);
 	}
@@ -121,6 +121,16 @@ test("an issue that isn't waiting on your reply, or nothing waiting at all, exit
 		expect([x.tabs(), x.ran]).toEqual([[], []]);
 		expect(x.writes()).toEqual([]);
 	}
+});
+
+test("--checkout refuses a checkout that holds another project now, before kata is asked or omp opened; its own project's issues open", async () => {
+	const f = fixture(asked("h1", "which one?", 2));
+	const own = JSON.parse(readFileSync(join(f.r.dir, ".roundhouse/state.json"), "utf8")).id, other = "33333333-3333-4333-8333-333333333333";
+	const r = await f.cli("--all", "--checkout", other);
+	expect([r.code, r.err.trim()]).toEqual([1, expect.stringMatching(new RegExp(` is project ${own} now, not ${other}: .* Nothing was opened\\.$`))]);
+	expect([f.ran, f.tabs(), f.w.calls.some(({ cmd }) => cmd[0] === "kata")]).toEqual([[], [], false]);
+	expect((await f.cli("h1", "--checkout", own)).code).toBe(0);
+	expect(f.ran.map(({ cmd }) => cmd.at(-1))).toEqual(["/roundhouse-unblock h1"]);
 });
 
 test("outside a repository, a kata that can't answer, a tern that can't open the tab and an omp not on PATH each exit 1 with the cause", async () => {

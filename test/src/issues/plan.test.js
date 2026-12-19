@@ -3,18 +3,18 @@
 // refusal's message. The terminal is the fixture's (f.tty; f.ran: what ran there); `tern new tab` is the world's override,
 // answering a block id; the issues are the world's fake kata (fake-kata.json in the repo). What the agent does is the prompt's.
 import { expect } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { main } from "../../../src/issues/plan.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
 
 const issue = (id, labels, status = "open") => ({ short_id: id, title: `PROJ-1: Issue ${id}`, status, labels, owner: null, priority: null, created_at: "2026-01-02T00:00:00Z", metadata: {}, comments: [] });
-const USAGE = "usage: roundhouse plan <id> [--tern]";
+const USAGE = "usage: roundhouse plan <id> [--tern] [--checkout <uuid>]";
 
 function fixture(...issues) {
 	const w = repoWorld({ prefix: "plan-" });
-	const r = w.repo(join(w.base, "repo"));
+	const r = w.identified(join(w.base, "repo"));
 	writeFileSync(join(r.dir, "fake-kata.json"), JSON.stringify({ issues: Object.fromEntries(issues.map((i) => [i.short_id, i])) }));
 	const f = {
 		w, r, tern: () => answer(0, JSON.stringify({ block: 42 })), // what `tern new tab` answers
@@ -70,11 +70,21 @@ test("an unknown id, an issue without the source label and a closed mirror each 
 
 test("no id, two ids or a flag exit 2 with the usage and run nothing", async () => {
 	const f = fixture(issue("m1", ["source"]));
-	for (const args of [[], ["m1", "m2"], ["--help"], ["--tern"]]) {
+	for (const args of [[], ["m1", "m2"], ["--help"], ["--tern"], ["m1", "--checkout", "not-a-uuid"], ["m1", "--checkout"]]) {
 		const r = await f.cli(...args);
 		expect([args, r.code, r.err.trim(), r.out]).toEqual([args, 2, USAGE, ""]);
 	}
 	expect(f.w.calls).toEqual([]);
+});
+
+test("--checkout refuses a checkout that holds another project now, before kata is asked or omp opened; its own project's plan opens", async () => {
+	const f = fixture(issue("m1", ["source"]));
+	const own = JSON.parse(readFileSync(join(f.r.dir, ".roundhouse/state.json"), "utf8")).id, other = "33333333-3333-4333-8333-333333333333";
+	const r = await f.cli("m1", "--checkout", other);
+	expect([r.code, r.err.trim()]).toEqual([1, expect.stringMatching(new RegExp(` is project ${own} now, not ${other}: .* Nothing was opened\\.$`))]);
+	expect([f.ran, f.tabs(), f.w.calls.some(({ cmd }) => cmd[0] === "kata")]).toEqual([[], [], false]);
+	expect((await f.cli("--checkout", own, "m1")).code).toBe(0);
+	expect(f.ran.map(({ cmd }) => cmd.at(-1))).toEqual(["/roundhouse-plan m1"]);
 });
 
 test("a kata that can't answer and a tern that can't open the tab each exit 1 with the cause", async () => {

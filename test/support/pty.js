@@ -3,7 +3,10 @@
 // test reads the screen as a person sees it. The S04 driver (docs/standalone/opentui-spike/pty.ts), trimmed.
 import xterm from "@xterm/headless";
 
-export async function pty(argv, { cols = 120, rows = 32, env = {}, cwd } = {}) {
+// ctty: the program starts as a session leader with this terminal as its controlling terminal (perl's setsid and
+// TIOCSCTTY, then exec), so its process group is the terminal's foreground job and a typed Ctrl-C sends it SIGINT.
+const CTTY = `use POSIX; POSIX::setsid(); ioctl(STDIN, $^O eq "darwin" ? 0x20007461 : 0x540E, 0) or die "no controlling terminal: $!"; exec @ARGV or die "exec: $!";`;
+export async function pty(argv, { cols = 120, rows = 32, env = {}, cwd, ctty = false } = {}) {
 	const term = new xterm.Terminal({ cols, rows, allowProposedApi: true, scrollback: 200 });
 	let pending = Promise.resolve(), raw = "";
 	const t = new Bun.Terminal({
@@ -15,7 +18,7 @@ export async function pty(argv, { cols = 120, rows = 32, env = {}, cwd } = {}) {
 		},
 	});
 	term.onData((d) => t.write(d)); // the emulator's replies (device attributes, cursor reports) go back to the app
-	const proc = Bun.spawn(argv, { terminal: t, cwd, env: { TERM: "xterm-256color", COLORTERM: "truecolor", ...env } });
+	const proc = Bun.spawn(ctty ? ["/usr/bin/perl", "-e", CTTY, ...argv] : argv, { terminal: t, cwd, env: { TERM: "xterm-256color", COLORTERM: "truecolor", ...env } });
 	let exit = null;
 	const exited = proc.exited.then((c) => { exit = c; return c; });
 	const screen = () => {

@@ -14,6 +14,11 @@
 // with the issue's Run; on Needs you it shows the selected request whole. Its edits, Runs, boosts and answers are the Tern
 // block's own commands (./ops.ts), run in the project's checkout when a dialog submits (state.ts's effects); their answers
 // go back through state.ts's settled. A Run start that made its process the project's loop settles once the view lists it.
+// Unblock with agent, Walk me through all and Plan with agent hand the terminal over: the renderer is suspended (cooked
+// mode, main screen, cursor and mouse modes restored, stdin no longer read), the command runs in the foreground on this
+// terminal, then the renderer resumes and the page draws from the same navigation state, selection and drafts as before;
+// what happened (ended, exited N, interrupted, couldn't start) is a notice. While it runs nothing is drawn, and Ctrl-C's
+// SIGINT belongs to the command (./main.ts leaves this process running).
 // The Dashboard's dialogs send their loop actions (./actions.ts) through the daemon, and their outcome shows here as a
 // notice line and in every open client as the views change: no other notifier (no desktop notification, no terminal bell).
 // Nothing is sent by quitting: loops, Runs and sessions keep running.
@@ -36,10 +41,11 @@ import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspec
 import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
 import {
 	beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, widthOf,
-	type AgentEdit, type Ctx, type Effect, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
+	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
-import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
+import { guideNow, liveKey, liveNow, needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
+import type { LiveAsk } from "../../src/views/model.ts";
 
 // Moves a laid-out inspector box as the key asked; the native box bounds it to its content.
 function scrollBox(box: ScrollBoxRenderable, s: Scroll) {
@@ -66,14 +72,15 @@ export const KEYS = [
 	["← →", "Tree: fold, unfold; Board: lanes; Graph: up, into; inspector: tabs"],
 	["c r l p", "comment, reply, labels, publication of the issue"],
 	["1 2 3", "Project: the Issues, the Queue (Runs, boost) or Needs you"],
-	["R  b  a", "the issue's Run (start or control); the capacity boost; answer a request"],
+	["R b a u U P", "Run; boost; answer; unblock, walk all, plan with an agent"],
 	["L  d", "Graph: link two issues; remove a dependency"],
 	["i  w", "a session's details, transcript, steer, permit, reveal; the next agent waiting on you"],
 	["?", "show or hide these keys"],
 	["q  Ctrl-C", "quit: loops and sessions keep running"],
 ];
 
-export interface App { done: Promise<number>; quit: (code: number, message?: string) => void; redraw: () => void }
+// handed: a guided command has the terminal now (./main.ts leaves its SIGINT to it)
+export interface App { done: Promise<number>; quit: (code: number, message?: string) => void; redraw: () => void; handed: () => boolean }
 // One issue's reads for the inspector, kept until its row's updated time moves, its checkout path changes or an edit to it
 // succeeds. path: the checkout they ran in. held: refused before it ran (checkoutFor), so it is tried again on the next draw.
 interface Got { updated: string | undefined; path: string | null; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null; held: boolean }
@@ -85,12 +92,12 @@ type ListModel =
 	| { kind: "canvas"; level: GraphLevel };
 // What a Project page shows now: its view's issues and requests, the selected list's model (dest Issues: its layout's;
 // Queue: queueLines), its selectable keys, the selected issue (one of the rows) and request (on Needs you).
-interface Shown { iv: ShellIssues | null; nv: ShellNeeds | null; m: ListModel | null; q: QLine[]; keys: string[]; issue: string | null; need: string | null }
+interface Shown { iv: ShellIssues | null; nv: ShellNeeds | null; asking: LiveAsk[]; m: ListModel | null; q: QLine[]; keys: string[]; issue: string | null; need: string | null }
 
 // feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon
 // to read; opsFor runs the issue commands in a project's checkout, bound to its id; actions sends the Dashboard's loop actions.
 export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops, actions: Omit<OpsDeps, "view">): App {
-	let nav = nav0, finished = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean } | null = null, notice: string | null = null;
+	let nav = nav0, finished = false, handed = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean } | null = null, notice: string | null = null;
 	let moved = 0; // bumped by each key that opens or closes a dialog, page or help, and by each op sent (send)
 	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
 	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
@@ -118,11 +125,12 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	// A view changed: a dialog bound to what left it closes (state.ts reconcile), a Run start whose process printed its
 	// receipt is settled, then the page redraws.
 	const redraw = guard(() => {
+		if (handed) return; // drawn afresh once the terminal is back
 		nav = reconcile(nav, (pid, kind, key) => {
 			const v = viewOf(pid), iv = v?.issues;
 			if (!v) return true;
 			if (kind === "issue") return !iv || iv.rows.some((x) => x.issue === key);
-			if (kind === "need") return !v.decisions || v.decisions.rows.some((r) => r.id === key);
+			if (kind === "need") return !v.decisions || v.decisions.rows.some((r) => r.id === key) || (v.asking ?? []).some((a) => liveKey(a.run) === key);
 			if (kind === "run") return !iv?.runs || iv.runs.active.some((r) => r.id === key);
 			return !iv || Boolean(iv.boost);
 		});
@@ -239,17 +247,18 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		return blocks(page.tab, { row, detail: g?.detail ?? null, detailError: g?.detailError ?? null, findings: g?.findings ?? null, findingsError: g?.findingsError ?? null, expanded: page.expanded, run: runBlocks(iv, issue) });
 	}
 	function shown(page: ProjectPage, width: Width): Shown {
-		const v = viewOf(page.id), iv = v?.issues ?? null, nv = v?.decisions ?? null;
+		const v = viewOf(page.id), iv = v?.issues ?? null, nv = v?.decisions ?? null, asking = v?.asking ?? [];
 		const m = iv && page.dest === "issues" ? listModel(page, iv, width) : null;
 		const q = iv && page.dest === "queue" ? queueLines(iv) : [];
-		const keys = m ? modelKeys(m) : page.dest === "queue" ? q.flatMap((l) => (l.key ? [l.key] : [])) : page.dest === "needs" ? needLines(nv).map((l) => l.key) : [];
+		const keys = m ? modelKeys(m) : page.dest === "queue" ? q.flatMap((l) => (l.key ? [l.key] : [])) : page.dest === "needs" ? needLines(nv, asking).map((l) => l.key) : [];
 		const sel = selectedKey(page, page.dest, keys), need = page.dest === "needs" ? sel : null;
-		// an issue line's or card's key (not a fold, edge or another project's card), a Queue line's issue, a request's issue
-		const of = page.dest === "issues" ? sel : page.dest === "queue" ? q.find((l) => l.key === sel)?.issue ?? null : nv?.rows.find((r) => r.id === need)?.item.issue ?? null;
-		return { iv, nv, m, q, keys, need, issue: iv && of && rowOf(iv, of) ? of : null };
+		// an issue line's or card's key (not a fold, edge or another project's card), a Queue line's issue, a request's or live question's issue
+		const of = page.dest === "issues" ? sel : page.dest === "queue" ? q.find((l) => l.key === sel)?.issue ?? null
+			: nv?.rows.find((r) => r.id === need)?.item.issue ?? (need ? liveNow(asking, need)?.issue : null) ?? null;
+		return { iv, nv, asking, m, q, keys, need, issue: iv && of && rowOf(iv, of) ? of : null };
 	}
 	function projectCtx(page: ProjectPage, width: Width): { pc: ProjectCtx; keys: (region: Region) => string[] } {
-		const { iv, nv, m, keys, issue } = shown(page, width), det = (i: string) => got.get(gotKey(page.id, i))?.detail ?? null;
+		const { iv, nv, asking, m, keys, issue } = shown(page, width), det = (i: string) => got.get(gotKey(page.id, i))?.detail ?? null;
 		const lineOf = (k: string) => (m?.kind === "lines" ? m.lines.find((l) => "key" in l && l.key === k) : undefined);
 		const pc: ProjectCtx = {
 			issue: () => issue,
@@ -273,6 +282,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			run: (i) => runNow(iv, i, viewOf(page.id)?.settings.host ?? null),
 			boost: () => { const b = iv?.boost; return b ? { plan: b.plan, expect: b.expect, owner: b.owner, add: b.add, to: b.to } : null; },
 			need: (id) => needNow(nv, id),
+			live: (id) => liveNow(asking, id),
+			guide: (id) => guideNow(nv, id),
 		};
 		const detailKeys = () => (page.dest === "needs" ? [] : items(inspectorBlocks(page, iv, issue)));
 		return { pc, keys: (region) => (region === page.dest ? keys : region === "detail" ? detailKeys() : []) };
@@ -330,6 +341,11 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (e.kind === "steer" || e.kind === "permit" || e.kind === "reveal") { runAgent(e); return; }
 		const at = checkoutFor(feeds.get(e.project), viewOf(e.project)), ops = "why" in at ? null : opsFor(at);
 		if (e.kind === "labels") { void ops?.labels().then((x) => { if (x.ok) { labelsOf.set(e.project, x.labels); redraw(); } }); return; }
+		if (e.kind === "foreground") {
+			if (ops) void hand(e, ops);
+			else { notice = `Nothing was opened: ${"why" in at ? at.why : ""}`; draw(); }
+			return;
+		}
 		const answer = (res: Result) => guard(() => {
 			nav = settled(nav, e, res);
 			if (res.ok) for (const i of e.kind === "link" ? [e.blocker, e.dependent] : "issue" in e ? [e.issue] : []) got.delete(gotKey(e.project, i));
@@ -344,6 +360,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		else if (e.kind === "boost") void ops.boost(e.mode, e.expect, e.plan, e.owner, e.mode === "keep" ? { project: e.project, to: e.to } : null).then(answer);
 		else if (e.kind === "reply") void ops.reply(e.issue, e.text, e.hold).then(answer);
 		else if (e.kind === "approve") void ops.approve(e.issue, e.digest, e.reject).then(answer);
+		else if (e.kind === "answer") void ops.answer(e.run, e.ask, e.generation, e.text).then(answer);
 		else {
 			const d = got.get(gotKey(e.project, e.issue))?.detail, ed = d ? pubEditor(d, e.draft) : { why: "Its detail isn't read." };
 			if ("why" in ed) { answer({ ok: false, error: ed.why }); return; }
@@ -368,6 +385,27 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (e.kind === "steer") void ops.agentSteer(e.attempt, e.generation, e.text).then(answer);
 		else if (e.kind === "permit") void ops.agentPermit(e.attempt, e.request, e.choice, e.generation).then(answer);
 		else void ops.agentOpen(e.attempt).then(answer);
+	}
+
+	// Hands the terminal to a guided command and takes it back, whatever the command did; one at a time (no key reaches
+	// this process meanwhile). A terminal that can't be taken back ends the app, which restores it as it quits.
+	async function hand(e: Foreground, ops: Ops) {
+		if (handed || finished) return;
+		const what = e.command === "plan" ? `Plan with agent on ${e.target}` : e.target ? `Unblock with agent on ${e.target}` : "Walk me through all";
+		const why = (x: unknown) => (x instanceof Error ? x.message : String(x)).split("\n")[0];
+		handed = true;
+		try { await r.suspend(); } catch (x) { handed = false; notice = `${what} didn't start: the terminal couldn't be handed over (${why(x)}).`; redraw(); return; }
+		let said: string;
+		try {
+			const out = await ops.guided(e.command, e.target);
+			said = out.signal === "SIGINT" || out.code === 130 ? `${what} was interrupted (Ctrl-C).`
+				: out.code === 0 ? `${what} ended.`
+				: `${what} exited ${out.code ?? out.signal}: what it said is on the terminal's main screen, under this view.`;
+		} catch (x) { said = `${what} couldn't start: ${why(x)}`; }
+		try { await r.resume(); } catch (x) { handed = false; quit(1, `${said}\nroundhouse: the terminal couldn't be taken back: ${why(x)}`); return; }
+		handed = false;
+		notice = said;
+		redraw();
 	}
 
 	// Sends op; its outcome is a notice or a dialog. Offline, nothing is sent: what a dialog showed can't be checked. A
@@ -596,7 +634,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		parent.add(d);
 		if (asks ? !sh.need : !iv || !issue) { d.add(text(asks ? "No request selected." : "No issue selected.", { fg: C.muted })); return () => {}; }
 		if (!asks && iv && issue) want(page.id, issue, rowOf(iv, issue));
-		const bs = asks ? needBlocks(sh.nv, sh.need ?? "") : inspectorBlocks(page, iv, issue), keys = items(bs), at = selected(page, "detail", keys);
+		const bs = asks ? needBlocks(sh.nv, sh.need ?? "", sh.asking) : inspectorBlocks(page, iv, issue), keys = items(bs), at = selected(page, "detail", keys);
 		let chosen: Renderable | null = null, i = -1;
 		for (const b of bs) {
 			if (b.kind === "markdown") { d.add(new MarkdownRenderable(r, { content: freeText(b.text), syntaxStyle: syntax, fg: C.fg, conceal: true, flexShrink: 0, tableOptions: { style: "grid", wrapMode: "word" } })); continue; }
@@ -635,7 +673,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		const focused = focus(page, width), side = beside(page, width);
 		if (v) body.add(text(` ${fit(`${v.settings.name} · ${loopText(v)} · ${rows.length} issue${rows.length === 1 ? "" : "s"}${iv?.more ? ` (+${iv.more} more)` : ""}`, inner - 1)}`, { attributes: 1 }));
 		// the lists (1 2 3), and the slots: Run workers are counted apart from the regular slots (marks: src/tower/overview.ts)
-		const counts = { issues: "", queue: iv ? ` ${iv.queue.next.length}` : "", needs: ` ${v?.decisions?.rows.length ?? v?.needs.length ?? 0}` };
+		const counts = { issues: "", queue: iv ? ` ${iv.queue.next.length}` : "", needs: ` ${(v?.decisions?.rows.length ?? v?.needs.length ?? 0) + sh.asking.length}` };
 		const tabs = DESTS.map((x, i) => (x.id === page.dest ? `[${i + 1} ${x.label}${counts[x.id]}]` : ` ${i + 1} ${x.label}${counts[x.id]} `)).join(" ");
 		const slots = v?.summary?.marks?.text ?? (v ? `No regular slots in use: its loop isn't running${v.settings.slots === null ? "" : ` (${v.settings.slots} when it runs)`}` : "");
 		body.add(text(` ${fit(`${tabs}  ·  ${slots}`, inner - 1)}`, { fg: C.muted }));
@@ -654,7 +692,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			const list = box({ flexDirection: "column", width: lw, flexShrink: 0, ...(side ? { border: ["right"], borderColor: C.border } : {}) });
 			split.add(list);
 			const w = lw - (side ? 1 : 0);
-			if (page.dest === "needs") after.push(linesRegion(page, "Needs you", needLines(sh.nv).map((l) => ({ ...l, ...(l.muted ? { style: "muted" } : {}) })), "Nothing here waits on you.", list, w, width));
+			if (page.dest === "needs") after.push(linesRegion(page, "Needs you", needLines(sh.nv, sh.asking).map((l) => ({ ...l, ...(l.muted ? { style: "muted" } : {}) })), "Nothing here waits on you.", list, w, width));
 			else if (!iv) list.add(text(` ${v?.issues === null ? "Issues not read." : "Reading the issues…"}`, { fg: C.muted }));
 			else if (page.dest === "queue") after.push(linesRegion(page, "Queue", sh.q, "", list, w, width));
 			else after.push(listRegion(page, iv, list, w, width));
@@ -808,10 +846,25 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				add("Tab or ↑↓ moves · Enter in the field is a new line · Esc closes and keeps the draft", { fg: C.muted, marginTop: 1 });
 				break;
 			}
+			case "live": {
+				const l = liveNow(v?.asking, d.need), dr = draftOf(nav, page.id, needDraft(d.need));
+				head = `Answer ${d.issue}'s agent`;
+				add(fit(name(d.issue), iw), { fg: C.muted });
+				if (!l) add("Its agent no longer asks anything.", { fg: C.warn });
+				else if (l.ask !== d.ask || l.generation !== d.generation) add("Its agent asks something else now: Enter reads it again before anything is sent.", { fg: C.warn });
+				add(`Its question (ask ${d.ask}) is in its session: roundhouse agent transcript ${d.run}`, { fg: C.muted });
+				const fieldBox = box({ border: true, borderColor: d.focus === 0 ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1, title: " Your answer " });
+				fieldBox.add(wrapped(`${freeText(dr.text)}${d.focus === 0 ? "█" : ""}`));
+				out.push(fieldBox);
+				button("Send", d.focus === 1, { marginTop: 1 });
+				add("It goes to this very question, never to one asked since, and interrupts nothing.", { fg: C.muted });
+				add("Tab moves · Enter in the field is a new line · Esc closes and keeps the draft", { fg: C.muted });
+				break;
+			}
 		}
 		if (d.busy !== null) add("Working…", { fg: C.accent, marginTop: 1 });
 		if (d.error) add(d.error, { fg: C.warn, marginTop: 1 });
-		const h = Math.min(out.length + 6 + (d.kind === "comment" || d.kind === "answer" ? 4 : 0), r.height - 2);
+		const h = Math.min(out.length + 6 + (d.kind === "comment" || d.kind === "answer" || d.kind === "live" ? 4 : 0), r.height - 2);
 		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.max(1, Math.floor((r.height - h) / 2)), width: w, maxHeight: r.height - 2,
 			border: true, borderColor: C.accent, backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${head} ` });
 		for (const x of out) sheet.add(x);
@@ -895,17 +948,18 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (page.dialog) return "Esc closes the dialog";
 		if (page.find) return "type to search · Enter list · Esc clear";
 		const f = focus(page, width);
-		if (f === "detail") return page.dest === "needs" ? `↑↓ scroll · a or Enter answers${beside(page, width) ? " · Tab region" : " · Esc list"} · 1 2 3 lists · ? keys`
+		if (f === "detail") return page.dest === "needs" ? `↑↓ scroll · a or Enter answers · u unblock · P plan${beside(page, width) ? " · Tab region" : " · Esc list"} · 1 2 3 lists · ? keys`
 			: `↑↓ items · ←→ tabs · i session · R Run · c comment · r reply · l labels · p publication${beside(page, width) ? "" : " · Esc list"} · ? keys`;
 		const tabs = `1 2 3 lists${beside(page, width) ? " · Tab region" : ""}${back} · ? keys · q quit`;
 		if (page.dest === "queue") return `↑↓ move · Enter inspect · R Run · b boost · ${tabs}`;
-		if (page.dest === "needs") return `↑↓ move · a answer · Enter details · ${tabs}`;
+		if (page.dest === "needs") return `↑↓ move · a answer · u unblock · U all · P plan · Enter details · ${tabs}`;
 		const layout = page.browse.opts.layout;
 		const own = layout === "graph" ? "→ into · ← up · L link · d unlink" : layout === "tree" ? "←→ fold" : layout === "board" && width !== "narrow" ? "←→ lanes" : "";
 		return `↑↓ move · Enter inspect · i session · R Run · ${own ? `${own} · ` : ""}/ search · v view · ${tabs}`;
 	}
 
 	function draw() {
+		if (handed) return; // the terminal is a guided command's
 		if (viewport?.laid) keep = { key: viewport.key, top: viewport.box.scrollTop, sel: keep?.key === viewport.key ? keep.sel : null };
 		viewport = null;
 		for (const c of r.root.getChildren()) { r.root.remove(c); c.destroyRecursively(); }
@@ -975,5 +1029,5 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	for (const ev of ["uncaughtException", "unhandledRejection"] as const) process.on(ev, (e: unknown) => quit(1, `roundhouse: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
 	sync();
 	redraw();
-	return { done, quit, redraw };
+	return { done, quit, redraw, handed: () => handed };
 }

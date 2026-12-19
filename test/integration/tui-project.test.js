@@ -4,7 +4,7 @@
 // `roundhouse issue …` commands the Tern block runs. What the keys decide is in test/apps/tui/state.test.js; here: what
 // only the real process shows. TUI_SHOTS=<dir> keeps a text capture of each state named below (narrow and wide).
 import { afterEach, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { startDaemon } from "../../src/daemon/server.ts";
 import { proposalsDir } from "../../src/publish/guarded.ts";
@@ -30,10 +30,14 @@ afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = 
 // `roundhouse waiting`: n601's question under a hold since replaced, w4's question already answered (kata no longer has
 // it waiting) and kn1's proposal whose patch changed since. The temp checkout has an identity but no loop running.
 // stopped: the status read says no loop runs either.
+// guided (with work): appr is a tracker ticket's mirror waiting on you (Plan with agent), w2's session (run r5) asks a live
+// omp question (ask-1 of omp run g1; w.ask(id) asks another, in its state file now and in the view's next read: w.reread()),
+// and a fake omp on PATH prints its argv and the terminal's mode, then reads a line from the terminal: "fail" exits 1, EOF
+// exits 3, anything else 0. A responder stands in for r5's omp: every answer in its inbox gets an ok receipt.
 // installed: run the view as an installed release (src/release/install.ts's layout) under a root whose path has spaces,
 // through the stable launcher, with PATH=<fake kata>:/usr/bin:/bin ("none": no Bun on it) or a decoy `bun` first
 // ("decoy": it records that it ran and fails). The release is this checkout's shipped files, on its own runtime/bun.
-async function world({ work = false, stopped = false, installed = null } = {}) {
+async function world({ work = false, stopped = false, installed = null, guided = false } = {}) {
 	const home = mkdtempSync("/tmp/rh-tuip-"), repo = join(home, "ballast"), bin = join(home, "bin");
 	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
 	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
@@ -41,6 +45,10 @@ async function world({ work = false, stopped = false, installed = null } = {}) {
 	writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
 	const kata = fakeKataIssues(bin, ballastIssues());
 	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${process.env.PATH}`, ...kata.env };
+	if (guided) {
+		kata.change((s) => { const a = s.issues.find((i) => i.short_id === "appr"); a.labels = ["source"]; a.metadata = { ...a.metadata, "work.attention": "needs-human", "source.key": "WEB-9" }; });
+		writeFileSync(join(bin, "omp"), "#!/bin/sh\necho \"fake omp: $*\"\nif stty -a | grep -q -- -icanon; then echo 'terminal: raw'; else echo 'terminal: cooked'; fi\nprintf 'say> '\nIFS= read -r line || exit 3\necho \"heard: $line\"\n[ \"$line\" = fail ] && exit 1\nexit 0\n", { mode: 0o755 });
+	}
 	let argv = [process.execPath, BIN], release = null;
 	if (installed) {
 		const root = join(home, "share dir/roundhouse"), at = (v) => join(root, "releases", v), launcher = join(home, "my bin/roundhouse");
@@ -82,6 +90,17 @@ async function world({ work = false, stopped = false, installed = null } = {}) {
 		mkdirSync(proposalsDir(state));
 		writeFileSync(join(proposalsDir(state), "kn1.json"), JSON.stringify({ id: "kn1", files: ["AGENTS.md"], patch: "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", branch: "kn1-order", by: "generator" }));
 	}
+	const live = { ask: "ask-1" }, runs = join(state, "runs"), inbox = join(runs, "r5.inbox.jsonl"), stateFile = join(runs, "r5.state.json");
+	const reported = () => ({ state: "waiting_input", since: new Date(NOW - 2 * 60_000).toISOString(), ask: { id: live.ask, since: new Date(NOW - 2 * 60_000).toISOString() }, generation: "g1" });
+	if (guided) {
+		mkdirSync(runs, { recursive: true });
+		writeFileSync(join(runs, "r5.json"), JSON.stringify({ runId: "r5", id: "w2", role: "generator", title: "w2", state: "running", start: NOW - 60_000, stateFile, inboxFile: inbox }));
+		writeFileSync(stateFile, JSON.stringify(reported()));
+		writeFileSync(inbox, "");
+		const acked = new Set(), answers = () => readFileSync(inbox, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).answer).filter(Boolean);
+		const responder = setInterval(() => { for (const a of answers()) if (!acked.has(a.id)) { acked.add(a.id); appendFileSync(`${inbox}.answers`, `${JSON.stringify({ id: a.id, ok: true })}\n`); } }, 50);
+		cleanup.push(() => clearInterval(responder));
+	}
 	const projects = [{ id: ID, name: "ballast", slots: 2, host: "headless", added: "x", shown: "ballast", path: repo, status: "ok", why: null, intent: null }];
 	let gone = new Set();
 	const asked = (id, title, body) => ({ id, uid: `u-${id}`, title, question: { body, author: "generator", at: new Date(NOW - 5 * 60_000).toISOString() }, hold: "0123456789abcdef" });
@@ -91,7 +110,12 @@ async function world({ work = false, stopped = false, installed = null } = {}) {
 		status: { ...r.status, run: 171, boost: { slots: 3, starts: [{ id: "w1", role: "generator" }], waits: [], plan: "fedcba9876543210" },
 			active: [...r.status.active, { runId: "r4", id: "w3", role: "generator", title: "w3", state: "running", start: NOW - 60_000, tab: "10", scope: "r1a" }],
 			runs: [{ id: "r1a", kind: "issue", issue: "w3", revision: 2, paused: false, stopping: false, models: { generator: null, evaluator: null }, plan: { base: "main" } }] } };
-	const read = () => { const r = extra(ballastRepo(issueTree)); return { ...r, issues: r.issues.filter((i) => !gone.has(i.id)), ...(stopped && { status: { ...r.status, running: false, active: [] } }) }; };
+	const read = () => {
+		const r = extra(ballastRepo(issueTree)), g = !guided ? r : { ...r,
+			waiting: [...r.waiting, { id: "appr", uid: "u-appr", title: "Approve the recovery email template", question: { body: "Plan WEB-9 with me.", author: "roundhouse", at: new Date(NOW - 60_000).toISOString() }, hold: "fedcba9876543210", source: "WEB-9" }],
+			status: { ...r.status, active: [...r.status.active, { runId: "r5", id: "w2", role: "generator", title: "w2", state: "running", start: NOW - 60_000, tab: "11", reported: reported() }] } };
+		return { ...g, issues: g.issues.filter((i) => !gone.has(i.id)), ...(stopped && { status: { ...g.status, running: false, active: [] } }) };
+	};
 	const views = makeViews({
 		instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000,
 		list: async () => ({ revision: 1, projects }),
@@ -102,14 +126,16 @@ async function world({ work = false, stopped = false, installed = null } = {}) {
 	expect(d.code).toBe(0);
 	await views.start();
 	cleanup.push(async () => { views.close(); await d.stop(); });
-	const open = async (cols, rows) => {
-		const t = await pty([...argv, "project", "ballast"], { cols, rows, env });
+	const open = async (cols, rows, o = {}) => {
+		const t = await pty([...argv, "project", "ballast"], { cols, rows, env, ...o });
 		cleanup.push(() => t.close());
 		return t;
 	};
 	// drop: the issues the next read leaves out (a selection disappearing under the view); member: change the registry's
 	// entry for ballast, then refresh (a path another project took, a missing checkout, a relocation)
 	return { home, repo, state, kata, open, repoOf, env, release, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); },
+		ask: (id) => { live.ask = id; writeFileSync(stateFile, JSON.stringify(reported())); }, reread: () => views.refresh(ID),
+		answers: () => readFileSync(inbox, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).answer),
 		member: async (o) => { projects[0] = { ...projects[0], ...o }; await views.refresh(ID); } };
 }
 
@@ -687,5 +713,85 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor("needs at least 80×24");
 		await t.send(KEY.ctrlC); // quit is kept below the floor
 		expect(await t.exited).toBe(0);
+	}, 60_000);
+
+	test("a live agent question: an answer to the ask shown is sent once; one asked since is refused at the command with the draft kept, then answered after a reread", async () => {
+		const w = await world({ work: true, guided: true }), t = await w.open(140, 42);
+		await t.waitFor("Needs you 5");
+		await t.send("3");
+		await downTo(t, "Agent question · w2 · generator");
+		await t.waitFor("roundhouse agent transcript r5");
+		await t.send("a");
+		await t.waitFor("Answer w2's agent");
+		await t.send("Use single-use tokens");
+		w.ask("ask-2"); // the agent asks something else; the view still shows ask-1
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("Nothing was sent."); // the command: w2's agent asks something else now
+		expect(t.screen()).toContain("Use single-use tokens");
+		expect(w.answers()).toEqual([]);
+		shot(t, "wide-live-refused");
+		await w.reread();
+		await t.waitFor("Its agent asks something else now: Enter reads it again");
+		await t.send(KEY.enter);
+		await t.waitFor("Its agent asks something else now than");
+		expect(w.answers()).toEqual([]);
+		await t.send(KEY.enter);
+		await t.waitFor("Answered w2's agent.");
+		expect(w.answers()).toMatchObject([{ ask: "ask-2", text: "Use single-use tokens", generation: "g1" }]);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(w.answers()).toHaveLength(1);
+	}, 60_000);
+
+	test("Unblock and Plan with agent hand the terminal to omp and take it back with the selection and drafts as they were, after an exit 0, an exit 1, Ctrl-C and a command that can't start", async () => {
+		const w = await world({ work: true, guided: true }), t = await w.open(140, 42, { ctty: true }); // Ctrl-C reaches its job
+		const handedOver = async (argv) => {
+			await t.waitFor(`fake omp: ${argv}`);
+			await t.waitFor("say> ");
+			expect(t.screen()).toContain("terminal: cooked"); // omp's own stty: the renderer's raw mode is off
+			expect(t.modes()).toMatchObject({ buffer: "normal", mouse: "none", cooked: true });
+		};
+		const back = async (notice, row) => {
+			await t.waitFor(notice);
+			expect(t.modes()).toMatchObject({ buffer: "alternate", cooked: false });
+			expect(chosen(t)).toContain(row);
+		};
+		await t.waitFor("Needs you 5");
+		await t.send("3");
+		await downTo(t, "Question · Restore windows after a crash");
+		await t.send("a");
+		await t.waitFor("Reply to n601");
+		await t.send("Half done");
+		await t.send(KEY.esc);
+		await t.waitFor("u unblocks it with an agent");
+		await t.send("u");
+		await handedOver("--tools read,bash,glob,grep,find /roundhouse-unblock n601");
+		shot(t, "wide-unblock-handed");
+		await t.send("go on\r");
+		await back("Unblock with agent on n601 ended.", "Restore windows after a crash");
+		shot(t, "wide-unblock-back");
+		await t.send("a"); // keys work, and the draft typed before is still there
+		await t.waitFor("Half done");
+		await t.send(KEY.esc);
+		await downTo(t, "Question · Approve the recovery email template");
+		await t.waitFor("P plans it with an agent");
+		await t.send("P");
+		await handedOver("/roundhouse-plan appr");
+		await t.send("fail\r");
+		await back("Plan with agent on appr exited 1", "Approve the recovery email template");
+		await t.send("U");
+		await handedOver("--tools read,bash,glob,grep,find /roundhouse-unblock n601");
+		await t.send(KEY.ctrlC);
+		await back("Walk me through all was interrupted (Ctrl-C).", "Approve the recovery email template");
+		await downTo(t, "Question · Restore windows after a crash", KEY.up);
+		rmSync(w.repo, { recursive: true, force: true }); // the checkout the view names is gone: the command can't start there
+		await t.send("u");
+		await back("Unblock with agent on n601 couldn't start", "Restore windows after a crash");
+		await t.send(KEY.down);
+		await t.waitFor(() => !chosen(t).includes("Restore windows after a crash"));
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(t.modes()).toEqual({ buffer: "normal", mouse: "none", bracketedPaste: false, cursorHidden: false, cooked: true });
 	}, 60_000);
 });

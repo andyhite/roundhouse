@@ -1,8 +1,8 @@
 // apps/tui/work.ts and apps/tui/ops.ts's Queue, Runs and Needs you: what the Project page reads off the view (no
 // terminal) and the commands its dialogs run, each carrying the token it was shown (a fake RunCommand records them).
 import { describe, expect, test } from "bun:test";
-import { issueOps, launchDetached } from "../../../apps/tui/ops.ts";
-import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts } from "../../../apps/tui/work.ts";
+import { handOver, issueOps, launchDetached } from "../../../apps/tui/ops.ts";
+import { guideNow, liveNow, needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts } from "../../../apps/tui/work.ts";
 
 const row = (issue, title, x = {}) => ({ issue, title, depth: 0, kids: 0, ...x });
 const run = (x = {}) => ({ id: "R1", kind: "epic", issue: "e1", state: "running", label: "Running", revision: 3, workers: 2, busy: 1, progress: { closed: 1, total: 3 }, requests: [], note: "", stop: "Its sessions finish.", models: { generator: null, evaluator: "m-deep" }, ...x });
@@ -55,12 +55,14 @@ const needs = () => ({
 	rows: [
 		{ id: "ask d#q1", dir: "d", project: "p", item: { type: "question", label: "Q one", value: "3m", head: "Which API?", why: "It asks", body: "Pick **one**", issue: "q1", meta: "p · gen", context: ["Q one"] } },
 		{ id: "ask d#p1", dir: "d", project: "p", item: { type: "proposal", label: "P one", value: "", head: "Review changes to 1 restricted file", why: "AGENTS.md", body: null, issue: "p1", meta: "", context: [] } },
+		{ id: "ask d#t1", dir: "d", project: "p", item: { type: "question", label: "T one", value: "", head: "Plan WEB-9", why: "", body: null, issue: "t1", meta: "", context: [] } },
 		{ id: "unknown d", dir: "d", project: "p", disabled: "Nothing here can be answered until its next read succeeds.", item: { type: "blocked", label: "p", value: "", head: "", why: "", body: null, issue: null, meta: "", context: [] } },
 	],
 	targets: {
-		"ask d#q1": { issue: "q1", asks: "a1", hold: "h1", ask: { decision: "Which API?", options: [{ answer: "Old", consequence: "keeps it" }, "New", { nope: 1 }], recommended: "Old" }, proposal: null, inbox: { buttons: [] } },
-		"ask d#p1": { issue: "p1", asks: "a2", hold: "h2", ask: null, proposal: { files: ["AGENTS.md"], branch: "b", by: "gen", when: "1m", digest: "d".repeat(64), notice: null, parts: [{ path: "AGENTS.md", label: "modified", adds: 1, dels: 0, text: "+x", note: null }] },
+		"ask d#q1": { issue: "q1", asks: "a1", hold: "h1", ask: { decision: "Which API?", options: [{ answer: "Old", consequence: "keeps it" }, "New", { nope: 1 }], recommended: "Old" }, proposal: null, plan: null, unblock: 2, inbox: { buttons: [] } },
+		"ask d#p1": { issue: "p1", asks: "a2", hold: "h2", ask: null, plan: null, unblock: null, proposal: { files: ["AGENTS.md"], branch: "b", by: "gen", when: "1m", digest: "d".repeat(64), notice: null, parts: [{ path: "AGENTS.md", label: "modified", adds: 1, dels: 0, text: "+x", note: null }] },
 			inbox: { buttons: [{ act: "reject" }, { act: "approve", off: undefined }] } },
+		"ask d#t1": { issue: "t1", asks: "a3", hold: "h3", ask: null, proposal: null, plan: "WEB-9", unblock: null, inbox: { buttons: [{ act: "send" }] } },
 	},
 });
 
@@ -69,7 +71,7 @@ describe("Needs you", () => {
 		expect(needNow(needs(), "ask d#q1")).toEqual({ issue: "q1", asks: "a1", hold: "h1", digest: null, options: ["Old", "New"], buttons: [], off: null });
 		expect(needNow(needs(), "ask d#p1")).toMatchObject({ digest: "d".repeat(64), buttons: ["reject", "approve"], off: null });
 		expect(needNow(needs(), "unknown d")).toBe(null);
-		expect(needLines(needs()).map((l) => [l.text, l.muted])).toEqual([["Question · Q one · 3m", false], ["Proposal · P one", false], ["Blocked run · p", true]]);
+		expect(needLines(needs()).map((l) => [l.text, l.muted])).toEqual([["Question · Q one · 3m", false], ["Proposal · P one", false], ["Question · T one", false], ["Blocked run · p", true]]);
 	});
 
 	test("a request whole: the question as Markdown, its options with the recommended one, a proposal's patch", () => {
@@ -77,6 +79,25 @@ describe("Needs you", () => {
 		expect(q.find((b) => b.kind === "markdown").text).toBe("Pick **one**");
 		expect(q.map((b) => b.text)).toContain("• Old (recommended): keeps it");
 		expect(needBlocks(needs(), "ask d#p1").map((b) => b.text)).toEqual(expect.arrayContaining(["Proposed change · AGENTS.md", "AGENTS.md · modified · +1 −0", "+x"]));
+	});
+
+	// r5's agent asks ask-1 of its omp run g1
+	const asking = [{ run: "r5", ask: "ask-1", generation: "g1", issue: "w2", title: "Link the article", role: "generator", since: new Date(Date.now() - 120_000).toISOString() }];
+	test("a live agent question is a row of its own, answered against its ask and omp run; a reply's row never is one", () => {
+		expect(needLines(needs(), asking).at(-1)).toEqual({ key: "live r5", text: "Agent question · Link the article · generator", muted: false });
+		expect(liveNow(asking, "live r5")).toEqual({ run: "r5", ask: "ask-1", generation: "g1", issue: "w2" });
+		expect([liveNow(asking, "ask d#q1"), liveNow(asking, "live r6"), liveNow(undefined, "live r5")]).toEqual([null, null, null]);
+		expect(needBlocks(needs(), "live r5", asking).map((b) => b.text)).toEqual(expect.arrayContaining(["Agent question · w2 · generator · asked 2m ago", "roundhouse agent transcript r5"]));
+	});
+
+	test("the guided commands a row offers: Unblock with agent on a question a reply answers, Plan with agent on a mirror, Walk me through all from any row", () => {
+		expect(guideNow(needs(), "ask d#q1")).toEqual({ issue: "q1", unblock: true, plan: false, all: 2 });
+		expect(guideNow(needs(), "ask d#p1")).toEqual({ issue: "p1", unblock: false, plan: false, all: 2 });
+		expect(guideNow(needs(), "ask d#t1")).toEqual({ issue: "t1", unblock: false, plan: true, all: 2 });
+		expect(guideNow(needs(), "live r5")).toEqual({ issue: null, unblock: false, plan: false, all: 2 });
+		expect(guideNow(null, "ask d#q1")).toBe(null);
+		expect(needBlocks(needs(), "ask d#q1").map((b) => b.text)).toContain("u unblocks it with an agent, in this terminal · U walks you through all 2");
+		expect(needBlocks(needs(), "ask d#t1").map((b) => b.text)).toContain("P plans it with an agent, in this terminal");
 	});
 });
 
@@ -95,6 +116,8 @@ describe("the commands the dialogs run", () => {
 		await w.ops.reply("q1", "Old", "h1");
 		await w.ops.approve("p1", "d1", null);
 		await w.ops.approve("p1", "d1", "too wide");
+		await w.ops.answer("r5", "ask-1", "g1", "Use tokens");
+		await w.ops.answer("r6", "ask-2", null, "Yes");
 		w.ops.runStart({ issue: "e1", epic: true, workers: 2, generator: "m-fast", evaluator: null, owner: "171" });
 		w.ops.runStart({ issue: "b2", epic: false, workers: 1, generator: null, evaluator: null, owner: null });
 		expect(w.calls.map((c) => c.cmd)).toEqual([
@@ -104,6 +127,8 @@ describe("the commands the dialogs run", () => {
 			["reply", "q1", "--hold", "h1", "--checkout", "P1", "-m", "Old"],
 			["approve", "p1", "--patch", "d1", "--checkout", "P1"],
 			["approve", "p1", "--reject", "-m", "too wide", "--patch", "d1", "--checkout", "P1"],
+			["answer", "r5", "--ask", "ask-1", "--generation", "g1", "--checkout", "P1", "-m", "Use tokens"],
+			["answer", "r6", "--ask", "ask-2", "--checkout", "P1", "-m", "Yes"],
 		]);
 		expect(w.launched).toEqual([["run", "--epic", "e1", "--workers", "2", "--generator-model", "m-fast", "--owner", "171", "--checkout", "P1"], ["run", "--issue", "b2", "--checkout", "P1"]]);
 		expect(await world(1, "", "No slots added: the plan changed.").ops.boost("batch", "b2", "p", "171", null)).toEqual({ ok: false, error: "No slots added: the plan changed." });
@@ -116,6 +141,20 @@ describe("the commands the dialogs run", () => {
 		let n = 0;
 		const ops = issueOps({ run: async () => ({ code: n++ ? 1 : 0, signal: null, out: "Added 2.", err: n > 1 ? "no daemon" : "", timedOut: false }), cwd: "/", env: {}, roundhouse: ["rh"] });
 		expect(await ops.boost("keep", "b2", "p", "171", { project: "id-1", to: 3 })).toEqual({ ok: true, message: expect.stringContaining("couldn't be changed (no daemon)") });
+	});
+
+	test("Unblock and Plan with agent run on this terminal, bound to the project's checkout; the exit, the signal, or why it couldn't start", async () => {
+		const handed = [];
+		const ops = issueOps({ run: async () => { throw new Error("not a captured command"); }, cwd: "/repo", project: "P1", env: { K: "v" }, roundhouse: ["rh"],
+			hand: async (cmd, o) => { handed.push({ cmd, ...o }); return { code: 0, signal: null }; } });
+		await ops.guided("unblock", "q1");
+		await ops.guided("unblock", null);
+		await ops.guided("plan", "t1");
+		expect(handed).toEqual([{ cmd: ["rh", "unblock", "q1", "--checkout", "P1"], cwd: "/repo", env: { K: "v" } },
+			{ cmd: ["rh", "unblock", "--all", "--checkout", "P1"], cwd: "/repo", env: { K: "v" } }, { cmd: ["rh", "plan", "t1", "--checkout", "P1"], cwd: "/repo", env: { K: "v" } }]);
+		expect(await handOver(["sh", "-c", "exit 3"], { cwd: "/", env: process.env })).toEqual({ code: 3, signal: null });
+		expect(await handOver(["sh", "-c", "kill -INT $$"], { cwd: "/", env: process.env })).toEqual({ code: null, signal: "SIGINT" });
+		await expect(handOver(["sh", "-c", "exit 0"], { cwd: "/nowhere/at/all", env: process.env })).rejects.toThrow();
 	});
 
 	test("a Run start runs detached: its refusal is its output, its exit 0 what it said", async () => {

@@ -7,6 +7,7 @@ import { DaemonError } from "../../../src/daemon/client.ts";
 import { MethodError, rpcError } from "../../../src/daemon/protocol.ts";
 import { HELD_MAX, subscribe, watchViews } from "../../../src/views/client.ts";
 import { makeViews } from "../../../src/views/service.ts";
+import { askingOf } from "../../../src/views/model.ts";
 
 const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222";
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
@@ -113,10 +114,21 @@ describe("shared views", () => {
 		expect([alpha(s2).actions.start.enabled, alpha(s2).actions.drain.enabled, alpha(s2).actions.pause.enabled]).toEqual([false, true, true]);
 		expect(strip(s1.state())).toEqual(strip(s2.state()));
 		// a Dashboard subscription carries no project's details; a Project one does
-		expect(alpha(s1).issues).toBeUndefined();
+		expect([alpha(s1).issues, alpha(s1).asking]).toEqual([undefined, undefined]);
 		const p = await subscribe(wire(v).conn, { scope: "project", id: A }, () => {});
 		expect(p.state().projects.map((x) => x.id)).toEqual([A]);
 		expect(p.state().projects[0]).toHaveProperty("decisions");
+		expect(p.state().projects[0].asking).toEqual([]);
+	});
+
+	test("asking: each session whose omp reports a live question now, from a fresh, whole read alone", () => {
+		const repo = (reported, x = {}) => ({ dir: "/x", name: "x", error: null, status: { running: true, active: [{ runId: "r1", id: "i1", role: "generator", title: "T", reported },
+			{ runId: "r2", id: "i2", role: "evaluator", reported: { state: "working" } }, { id: "i3", reported }], ...x } });
+		const asked = { state: "waiting_input", since: "2026-01-01T00:00:00.000Z", ask: { id: "a1" }, generation: "g1" };
+		expect(askingOf(repo(asked))).toEqual([{ run: "r1", ask: "a1", generation: "g1", issue: "i1", title: "T", role: "generator", since: "2026-01-01T00:00:00.000Z" }]);
+		// an approval, an ask with no id, a stale or partial read, or no read: nothing to answer from here
+		for (const r of [repo({ ...asked, state: "waiting_approval" }), repo({ ...asked, ask: {} }), { ...repo(asked), error: "read failed" }, repo(asked, { unreadable: ["r1.state.json"] }), null])
+			expect(askingOf(r)).toEqual([]);
 	});
 
 	test("Kata changed elsewhere reaches subscribers on the next poll, with no client's mutation; an unchanged poll sends nothing", async () => {
