@@ -13,7 +13,8 @@ export interface TernView {
 	block(id: unknown): TernBlock | null | undefined;
 	ids(): string[];
 	hasSession(name: string): boolean;
-	windows(): number | null;
+	// The window clients open (key: those showing that window key, or whose key isn't known); null when nothing is known.
+	windows(key?: string): number | null;
 	add(id: string | number, session: string): void;
 	close(): void;
 }
@@ -26,13 +27,14 @@ const list = (v: unknown) => (Array.isArray(v) ? v.filter(isRecord) : []);
 // source: while no child runs or its read failed, nothing is known (block() and windows() answer null), and a child
 // that ends is started again, with a fresh read, after a backoff that doubles from 1 s to 60 s and resets once one
 // has run a minute. changed(id) hears of each block an event touched, changed() of each fresh read; broke(why) of
-// each child that ended. spawn has Bun.spawn's shape; after(fn, ms) schedules (the loop's timers); ms scales periods.
+// each child that ended. spawn has Bun.spawn's shape; after(fn, ms) schedules (the loop's timers); ms scales periods;
+// window, when given, is the window key the child follows (--window), as the host's other tern calls do.
 // ponytail: a change between the child's start and its subscription is missed until the next read; Tern says nothing
 // when it has subscribed.
 export const TERN_EVENTS = "pane_spawned,pane_exited,pane_closed,client_connected,client_left";
 
-export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms = (n) => n, changed = () => {}, broke = () => {} }: { spawn: TernSpawn; env?: NodeJS.ProcessEnv; cwd?: string; inspect: () => Promise<unknown>; after?: (fn: () => void, ms: number) => unknown; ms?: (n: number) => number; changed?: (id?: string) => void; broke?: (why: string) => void }): TernView {
-	const blocks = new Map<string, TernBlock>(), sessions = new Set<string>(), windows = new Set<unknown>();
+export function makeTernView({ spawn, env, cwd, window, inspect, after = setTimeout, ms = (n) => n, changed = () => {}, broke = () => {} }: { spawn: TernSpawn; env?: NodeJS.ProcessEnv; cwd?: string; window?: string; inspect: () => Promise<unknown>; after?: (fn: () => void, ms: number) => unknown; ms?: (n: number) => number; changed?: (id?: string) => void; broke?: (why: string) => void }): TernView {
+	const blocks = new Map<string, TernBlock>(), sessions = new Set<string>(), windows = new Map<unknown, string | null>(); // conn → its window key (null: not said)
 	let known = false, child: TernChild | null = null, closed = false, backoff = 1000;
 	const first = Promise.withResolvers<void>();
 	const retry = () => { if (!closed) { after(start, ms(backoff)); backoff = Math.min(backoff * 2, 60_000); } };
@@ -42,7 +44,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 		if (id !== null && ev.event === "pane_spawned" && !blocks.has(id)) blocks.set(id, { id: ev.pane, exited: null });
 		else if (id !== null && ev.event === "pane_exited") blocks.set(id, { ...(blocks.get(id) ?? { id: ev.pane }), exited: typeof ev.status === "number" ? ev.status : -1 });
 		else if (id !== null && ev.event === "pane_closed") blocks.delete(id);
-		else if (ev.event === "client_connected" && ev.kind === "window") windows.add(ev.conn);
+		else if (ev.event === "client_connected" && ev.kind === "window") windows.set(ev.conn, typeof ev.window === "string" ? ev.window : null);
 		else if (ev.event === "client_left") windows.delete(ev.conn);
 		if (id) changed(id);
 	}
@@ -50,7 +52,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 		if (closed) return;
 		known = false;
 		let p: TernChild, early: unknown[] | null = [], inspectFailed = false; // early: lines read before inspect answered, applied over it
-		try { p = child = spawn(["tern", "events", "--filter", TERN_EVENTS], { cwd, env, stdout: "pipe", stderr: "pipe" }); }
+		try { p = child = spawn(["tern", "events", "--filter", TERN_EVENTS, ...(window === undefined ? [] : ["--window", window])], { cwd, env, stdout: "pipe", stderr: "pipe" }); }
 		catch (e) { child = null; broke(`tern events didn't start: ${errorMessage(e)}`); first.resolve(); return retry(); }
 		const stderr = new Response(p.stderr).text().catch(() => "");
 		(async () => {
@@ -77,7 +79,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 			}
 			// A parked block has no tab, yet it's alive: a worker the user parked must never read as gone.
 			for (const b of list(t.detached)) blocks.set(String(b.id), { ...b, session: null });
-			for (const c of list(t.clients)) if (c.kind === "window") windows.add(c.conn);
+			for (const c of list(t.clients)) if (c.kind === "window") windows.set(c.conn, typeof c.window === "string" ? c.window : null);
 			known = true;
 			for (const e of (early ?? []).splice(0)) apply(e);
 			early = null;
@@ -107,7 +109,7 @@ export function makeTernView({ spawn, env, cwd, inspect, after = setTimeout, ms 
 		block: (id) => (known ? blocks.get(String(id)) : null),
 		ids: () => [...blocks.keys()],
 		hasSession: (name) => known && sessions.has(name),
-		windows: () => (known ? windows.size : null),
+		windows: (key) => (known ? [...windows.values()].filter((k) => key === undefined || k === null || k === key).length : null),
 		// A tab the loop just made: known before its pane_spawned line comes, so it never reads as gone.
 		add: (id, session) => { if (!blocks.has(String(id))) blocks.set(String(id), { id: Number(id), exited: null, session }); sessions.add(session); },
 		close: () => { closed = true; const p = child; child = null; p?.kill(); },

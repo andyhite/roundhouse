@@ -1,10 +1,12 @@
 // The Tern execution host (src/loop/host.ts's ExecutionHost): each session runs as the program of a visible tab in the
-// loop's Tern session (--session). makeTernHost(deps) is called once by the loop, which passes session, platform and tool
-// (what the tab's program is: tabProgram), run and must (commands), spawn (each `tern wait`, and the view's `tern events`
-// child), root and env (where and with what they run), time, ms and after (the clock, its test scale and its timers),
-// gone() (the loop has exited), alert, broke(why) (the events child ended) and cleanups (what an exit ends). start()
-// makes the view the loop's recovery reads (makeTernView: tern inspect, kept current by tern events), before any other
-// call; view() is it, for what only Tern has.
+// loop's Tern session (--session) of one window key (window: TERN_WINDOW_KEY when the loop started, else the first
+// window's ""). Every tern call names that key (--window), so it reaches the same window's sessions however
+// the loop was started (a pane that moved windows, the plugin's host). makeTernHost(deps) is called once by the loop,
+// which passes session, window, platform and tool (what the tab's program is: tabProgram), run and must (commands),
+// spawn (each `tern wait`, and the view's `tern events` child), root and env (where and with what they run), time, ms
+// and after (the clock, its test scale and its timers), gone() (the loop has exited), alert, broke(why) (the events
+// child ended) and cleanups (what an exit ends). start() makes the view the loop's recovery reads (makeTernView: tern
+// inspect, kept current by tern events), before any other call; view() is it, for what only Tern has.
 import { readFileSync } from "node:fs";
 import { isObject } from "../config/load.ts";
 import { LAUNCH_VAR } from "../loop/host.ts";
@@ -24,7 +26,7 @@ export interface WaitChild { stdout: ReadableStream<Uint8Array>; exited: Promise
 export type SpawnWait = (cmd: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stdin: "ignore"; stdout: "pipe"; stderr: "ignore" }) => WaitChild;
 
 export interface TernHostDeps {
-	session: string; platform: NodeJS.Platform; tool: string; root: string; env: NodeJS.ProcessEnv;
+	session: string; window: string; platform: NodeJS.Platform; tool: string; root: string; env: NodeJS.ProcessEnv;
 	run: Run; must: Must; spawn: SpawnWait & TernSpawn;
 	time: Pick<LoopTime, "sleep">; ms: (n: number) => number; after: (fn: () => void, ms: number) => unknown;
 	gone: () => boolean; alert: (text: string) => void; broke: (why: string) => void; cleanups: (() => void)[];
@@ -48,17 +50,28 @@ function inspected(text: string): { names: string[]; blocks: SessionBlock[] } {
 }
 // A launch whose outcome can't be told: tern may have made its tab (src/loop/host.ts's unknown).
 const uncertain = (why: string): Error => Object.assign(new Error(why), { unknown: true });
+// What a tern refusal says of Tern itself (docs/standalone/parking.md#telling-the-states-apart): its session daemon isn't
+// running (daemon), no window has the host's key (window: a key other than the first's needs its window open), or the
+// block is gone (pane: a dead pane, closed); null when it says none of those. The first two prove tern made nothing.
+export type TernFault = "daemon" | "window" | "pane";
+export const faultOf = (text: string): TernFault | null =>
+	/no Tern is running/.test(text) ? "daemon" : /no window has key/.test(text) ? "window" : /no block is called/.test(text) ? "pane" : null;
+const nothingMade = (e: unknown): boolean => { const f = faultOf(messageOf(e)); return f === "daemon" || f === "window"; };
 
-export function makeTernHost({ session: ternSession, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, broke, cleanups }: TernHostDeps): TernHost {
+export function makeTernHost({ session: ternSession, window, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, broke, cleanups }: TernHostDeps): TernHost {
+	// Every tern call names the host's window key: TERN_PANE and TERN_WINDOW_KEY are only defaults, and a key no window
+	// has falls back to the first window's sessions unless --window names it.
+	const W = ["--window", window];
 	let tern: TernView | null = null;
+	// What the last launch tern refused for waited on (daemon or window), which ready() and waiting follow.
+	let waitingOn: "daemon" | "window" = "window";
 	const view = (): TernView => { if (!tern) throw new Error("Tern's view isn't made yet"); return tern; };
-	const listing = async () => inspected(await must(["tern", "inspect", "--json"]));
-	const sessionBlocks = async () => (await listing()).blocks.filter((b) => b.session === ternSession);
+	const listing = async () => inspected(await must(["tern", "inspect", "--json", ...W]));
 	const wakers = new Map<string, () => void>(); // tab → what wakes its exit wait when an event or a fresh read touched it
 	const changed = (id?: string) => { for (const [tab, wake] of wakers) if (id === undefined || tab === id) wake(); };
 
 	async function start(): Promise<void> {
-		tern = makeTernView({ spawn, env, cwd: root, after, ms, inspect: async () => JSON.parse(await must(["tern", "inspect", "--json"])), changed, broke });
+		tern = makeTernView({ spawn, env, cwd: root, window, after, ms, inspect: async () => JSON.parse(await must(["tern", "inspect", "--json", ...W])), changed, broke });
 		cleanups.push(() => tern?.close());
 		await tern.ready;
 	}
@@ -74,18 +87,18 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 	// the omp harness's invocation for why, and how the session gets its env back).
 	async function openTab(cwd: string, command: string[], ours: () => Promise<{ names: string[]; ids: string[] }>): Promise<string> {
 		const make = async (what: string): Promise<string> => {
-			const r: unknown = JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--keep-open", "--json", "--", ...command]));
+			const r: unknown = JSON.parse(await must(["tern", "new", what, ternSession, "--cwd", cwd, "--keep-open", "--json", ...W, "--", ...command]));
 			if (!isObject(r)) throw new Error("tern new printed no block");
 			return String(r.block);
 		};
 		let tab: string | null = null;
 		if (view().hasSession(ternSession)) try { tab = await make("tab"); } catch (e) {
-			if (flagOf(e, "timedOut")) throw e;
+			if (flagOf(e, "timedOut") || nothingMade(e)) throw e;
 			const l = await ours();
 			if (l.names.includes(ternSession) || l.ids.length) throw e; // refused in a session that's there: the caller cleans up
 		}
 		if (tab === null) try { tab = await make("session"); } catch (e) {
-			if (flagOf(e, "timedOut")) throw e;
+			if (flagOf(e, "timedOut") || nothingMade(e)) throw e;
 			const l = await ours();
 			if (l.ids.length > 1) throw uncertain(`${messageOf(e)}; tabs ${l.ids.join(", ")} all carry its launch token`);
 			if (!l.names.includes(ternSession) && !l.ids.length) throw e;
@@ -113,13 +126,17 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 		} catch (e) {
 			if (flagOf(e, "timedOut") || flagOf(e, "unknown")) throw e; // tern may have opened it, with omp in it
 			const why = messageOf(e);
+			// No daemon, or no window with the host's key: tern made nothing, and launches once it's back (ready()).
+			const fault = faultOf(why);
+			if (fault === "daemon" || fault === "window") { waitingOn = fault; throw Object.assign(new Error(why), { notReady: true }); }
 			let left: string[];
 			try { left = (await ours()).ids; } catch (e2) { throw uncertain(`${why}; ${messageOf(e2)}`); }
 			for (const b of left) {
-				const r = await run(["tern", "close", b]).catch((e2: unknown) => ({ code: 1, out: "", err: messageOf(e2) }));
+				const r = await run(["tern", "close", b, ...W]).catch((e2: unknown) => ({ code: 1, out: "", err: messageOf(e2) }));
 				if (r.code) throw uncertain(`${why}; tab ${b} in session ${ternSession} carries its launch token and wouldn't close: ${r.err.trim() || r.out.trim() || `status ${r.code}`}`);
 			}
-			throw Object.assign(new Error(why), { notReady: view().windows() === 0 });
+			waitingOn = "window";
+			throw Object.assign(new Error(why), { notReady: view().windows(window) === 0 });
 		}
 	}
 	async function carrying(token: string): Promise<string[]> {
@@ -127,7 +144,9 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 		for (const b of found) if (b.session !== null) view().add(b.id, b.session);
 		return found.map((b) => b.id);
 	}
-	const at = async (dirs: string[]) => (await sessionBlocks()).filter((b) => dirs.includes(b.cwd)).map((b) => b.id);
+	// The blocks at one of dirs in the loop's session, and the parked ones (a worker you parked: inspect names no session
+	// for it), named for the human and never adopted.
+	const at = async (dirs: string[]) => (await listing()).blocks.filter((b) => (b.session === ternSession || b.session === null) && dirs.includes(b.cwd)).map((b) => b.id);
 	// A tab that's there, running or exited (kept open, its status still to be had), is a record from before attempts'
 	// (no token: its tab is all it has). A token-bearing attempt's tab is its own only on positive evidence: its command
 	// carries the token or, without one (a Tern that restored it without its env, or Windows), every mark; another
@@ -149,13 +168,13 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 		const has = tokenIn(command);
 		return (has ? has === token : marks.length > 0 && marks.every((m) => command.includes(m))) ? "there" : "other";
 	}
-	// Abandoning a launch: a tab that won't close is reported with its id, never dropped.
+	// Abandoning a launch: a tab that won't close is reported with its id, never dropped; one already gone (a dead pane) is closed.
 	async function abandon(tab: string, id: string): Promise<void> {
-		const r = await run(["tern", "close", tab]);
-		if (r.code) alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
+		const r = await run(["tern", "close", tab, ...W]);
+		if (r.code && faultOf(r.err) !== "pane") alert(`couldn't close tab ${tab} (${id}): ${r.err || r.out || `status ${r.code}`}. Close it yourself.`);
 	}
 	async function label(tab: string, name: string): Promise<string | null> {
-		const r = await run(["tern", "rename", tab, name]);
+		const r = await run(["tern", "rename", tab, name, ...W]);
 		return r.code ? r.err.trim() || r.out.trim() || `status ${r.code}` : null;
 	}
 
@@ -165,7 +184,7 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 	// printed none, as a wait that failed does (the block closed or unknown, Tern gone or restarting).
 	async function ternWait(tab: string): Promise<number | null> {
 		if (gone()) return new Promise(() => {});
-		const p = spawn(["tern", "wait", tab, "--until", "exit", "--json"], { cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+		const p = spawn(["tern", "wait", tab, "--until", "exit", "--json", ...W], { cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
 		waits.add(p);
 		try {
 			const [out] = await Promise.all([new Response(p.stdout).text(), p.exited]);
@@ -205,11 +224,18 @@ export function makeTernHost({ session: ternSession, platform, tool, root, env, 
 		} finally { wakers.delete(tab); }
 	}
 
+	const daemonWait = { what: "Tern", why: "Tern's session daemon isn't running", back: "Tern is running again" };
+	const windowWait = { what: window === "" ? "a Tern window" : `Tern window ${window}`, why: window === "" ? "Tern couldn't open a tab while none is open" : `Tern can't open a tab while no window has key ${window}`, back: window === "" ? "A Tern window is open" : `Tern window ${window} is open` };
 	return {
-		kind: "tern", instance: ternSession, noun: "tab", place: `session ${ternSession}`, adoptsLegacy: true,
+		kind: "tern", instance: window === "" ? ternSession : `${ternSession} (window ${window})`, noun: "tab",
+		place: window === "" ? `session ${ternSession}` : `session ${ternSession} of window ${window}`, adoptsLegacy: true,
 		start, view, launch, carrying, at, presence, exit, label, abandon,
-		close: async (tab) => { await must(["tern", "close", tab]); },
-		ready: () => { const w = view().windows(); return w === null ? null : w > 0; },
-		waiting: { what: "a Tern window", why: "Tern couldn't open a tab while none is open", back: "A Tern window is open" },
+		// A launch on another window key's sessions is out of reach: its tab would read as gone here. The session name may
+		// change (a renamed project) without moving a tab.
+		reaches: (instance) => (/\(window (.*)\)$/.exec(instance)?.[1] ?? "") === window,
+		close: async (tab) => { const r = await run(["tern", "close", tab, ...W]); if (r.code && faultOf(r.err) !== "pane") throw new Error(r.err.trim() || r.out.trim() || `status ${r.code}`); },
+		// Waiting on the daemon: it answers again. On a window: one with the host's key is open.
+		ready: () => { const w = view().windows(window); return w === null ? null : waitingOn === "daemon" || w > 0; },
+		get waiting() { return waitingOn === "daemon" ? daemonWait : windowWait; },
 	};
 }

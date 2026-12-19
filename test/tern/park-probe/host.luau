@@ -4,6 +4,7 @@
 -- (`--session-id <uuid>` naming the session Tern restores) gets what roundhouse's own filter (tern/host/reopen.luau)
 -- returns: its command without that pair. Any other reopens with the probe's stand-in omp ($PARK_PROBE_OMP, an
 -- absolute path): Tern would otherwise type plain `omp` at a login shell's prompt, which finds the user's real omp.
+-- PARK_PROBE_REOPEN=off leaves reopening to roundhouse's own filter (test/integration/host-probe.js links the plugin).
 local function tick()
 	tern.timer(500, tick)
 	local ids = {}
@@ -19,7 +20,7 @@ tern.timer(500, tick)
 
 local omp = tern.getenv("PARK_PROBE_OMP")
 local SESSION_ID = "%s+'?%-%-session%-id'?[%s=]+'?(%x+%-%x+%-%x+%-%x+%-%x+)'?"
-tern.on("reopen", function(ev: ReopenEvent): string?
+if tern.getenv("PARK_PROBE_REOPEN") ~= "off" then tern.on("reopen", function(ev: ReopenEvent): string?
 	pcall(function()
 		tern.fs.mkdir(tern.plugin.data)
 		local file = tern.plugin.data .. "/reopen.jsonl"
@@ -31,4 +32,4 @@ tern.on("reopen", function(ev: ReopenEvent): string?
 		return string.sub(ev.command, 1, from - 1) .. string.sub(ev.command, to + 1)
 	end
 	return omp
-end)
+end) end

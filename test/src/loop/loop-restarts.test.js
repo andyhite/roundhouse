@@ -346,7 +346,7 @@ describe("roundhouse run (no terminal)", () => {
 		const loop = headless(fx); // no --slots: the default 2
 		await waitFor(fx, "both agents to start", () => existsSync(fx.f("omp-g1.started")) && existsSync(fx.f("omp-e1.started")));
 		expect(await status(fx)).toMatchObject({ running: true, slots: 2, session: "T", waitingForWindow: false });
-		expect(fx.lines("tern.log").filter((l) => /^tern new /.test(l))).toEqual([expect.stringMatching(/^tern new session T --cwd .*\/e1 --keep-open --json -- env .* \/roundhouse-next evaluator e1$/), expect.stringMatching(/^tern new tab T --cwd .*\/g1 --keep-open --json -- env .* \/roundhouse-next generator g1$/)]);
+		expect(fx.lines("tern.log").filter((l) => /^tern new /.test(l))).toEqual([expect.stringMatching(/^tern new session T --cwd .*\/e1 --keep-open --json --window  -- env .* \/roundhouse-next evaluator e1$/), expect.stringMatching(/^tern new tab T --cwd .*\/g1 --keep-open --json --window  -- env .* \/roundhouse-next generator g1$/)]);
 		expect(sessionOf(fx)).toEqual(["T", "T"]); // no other session got a tab
 		await waitFor(fx, "both launches in the feed", () => ["g1", "e1"].every((id) => feed(fx).some((e) => e.issue === id && e.text.includes("▶"))));
 		fx.release("g1");
@@ -924,9 +924,9 @@ describe("a session across restarts", () => {
 		expect(fx.count("tern.log", /^tern new /)).toBe(1);
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.records()).toEqual([]);
-		expect(fx.count("tern.log", /^tern close 101$/)).toBe(1); // exit 0 closes its tab
+		expect(fx.count("tern.log", /^tern close 101 --window $/)).toBe(1); // exit 0 closes its tab
 		expect(fx.jsonl()[0].work).toBe("review");
-		expect(fx.count("tern.log", /^tern wait 101 --until exit --json$/)).toBe(2); // one per loop
+		expect(fx.count("tern.log", /^tern wait 101 --until exit --json --window $/)).toBe(2); // one per loop
 	}, 60_000);
 
 	test("a closed tab ends its run as -1 and counts as an infrastructure failure", async () => {

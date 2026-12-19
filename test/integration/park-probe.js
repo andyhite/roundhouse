@@ -405,7 +405,7 @@ try {
 	if (r1After.length === 1) transition("restored after a daemon restart", r1After[0].id, "r1");
 	// The loop's recovery on the restarted daemon: its Tern host's view and exit wait, as recover() runs them for a running record.
 	const waits = [];
-	const host = makeTernHost({ session: "loop", platform: process.platform, tool: repo, root: tmp, env, ms: (n) => n, after: setTimeout, gone: () => false, cleanups: [],
+	const host = makeTernHost({ session: "loop", window: "", platform: process.platform, tool: repo, root: tmp, env, ms: (n) => n, after: setTimeout, gone: () => false, cleanups: [],
 		time: { sleep: (ms) => Bun.sleep(ms) }, alert: () => {}, broke: () => {}, run: null,
 		must: async () => JSON.stringify(inspect()), // the host asks it only for tern inspect --json here
 		spawn: (argv, o) => { if (argv[1] === "wait") waits.push(argv[2]); return Bun.spawn(argv, { ...o, env, cwd: tmp }); } });

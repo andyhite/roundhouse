@@ -859,7 +859,8 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	// Where sessions run, the Tern host (src/integrations/tern-host.ts: tabs in that session, its view started just before
 	// recovery), and what they run, the omp harness (above); the runs: claim, launch, finalization
 	// and recovery (src/loop/runs.ts), and what each fill may claim (src/loop/admission.ts) are parts of their own too.
-	const host = makeTernHost({ session: ternSession, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, cleanups: handle.cleanups,
+	// The Tern window whose sessions the host targets: the key of the one the loop was started in, else the first's.
+	const host = makeTernHost({ session: ternSession, window: env.TERN_WINDOW_KEY ?? "", platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, cleanups: handle.cleanups,
 		broke: (why) => say(dim(`${clock()}  ${why}: following tern events again after a fresh tern inspect`)) });
 	const { reserve, unreserve, launch, block, finalizeRun, recover, finalizing, windowWait, checkWindow } = makeRuns({
 		config, env, root, statusDir, wtDir, host, harness, release: { version: toolVersion(tool), hash: startHash }, records, counters, landings, logFile, runStart, running, pending, finished,

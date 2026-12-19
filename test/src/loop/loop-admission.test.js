@@ -122,7 +122,7 @@ test("startLoop admits an issue, launches it, finalizes it and drains, all in-pr
 		const log = readFileSync(join(state, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 		expect(log).toMatchObject([{ id: "g1", role: "generator", exit: 0, status: "open", work: "review", labels: [], model: null, modelRole: "default", resolved: "anthropic/claude-opus-5-5:medium" }]);
 		expect(calls.filter((c) => c.startsWith("tern new"))).toHaveLength(1); // drained: no evaluator after it
-		expect(calls).toContain("tern close 101");
+		expect(calls).toContain("tern close 101 --window ");
 		expect(unknown).toEqual([]); // so no cp or pgrep either
 		expect(spawned.filter((c) => c.split(" ")[0] !== "caffeinate")).toEqual(["tern events", "tern wait"]); // one tern events for the whole run, one tern wait for its session
 		expect(clock.now() - started).toBeGreaterThan(0); // time passed on the fake clock alone
@@ -843,7 +843,7 @@ describe("launch failures", () => {
 		const loop = startLoop(fx);
 		await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.started")));
 		const renames = fx.lines("tern.log").filter((l) => l.startsWith("tern rename "));
-		expect(renames).toEqual([expect.stringMatching(/^tern rename 101 [^-\s]\S*dry-run lists the next issue\b.*\bgenerator$/)]); // the title's words and the role, no leading -
+		expect(renames).toEqual([expect.stringMatching(/^tern rename 101 [^-\s]\S*dry-run lists the next issue\b.*\bgenerator --window $/)]); // the title's words and the role, no leading -
 		expect(loop.out).not.toContain("couldn't name");
 		loop.stop();
 	}, 30_000);

@@ -286,10 +286,12 @@ function tern(fx, argv) {
 			if (existsSync(f("fail-close"))) return result(1, "", "no such block");
 			fx.event({ event: "pane_closed", pane: Number(argv[1]), by: 3 });
 			return result();
-		case "rename": // as Tern's: exactly SESSION|BLOCK NAME, and a NAME starting with `-` (or a `--`) is a flag it doesn't know
-			if (argv.length !== 3 || argv[1].startsWith("-") || argv[2].startsWith("-")) return result(1, "", "tern rename: rename takes other arguments");
+		case "rename": { // as Tern's: exactly SESSION|BLOCK NAME (and the host's --window KEY), and a NAME starting with `-` (or a `--`) is a flag it doesn't know
+			const a = argv.length === 5 && argv[3] === "--window" ? argv.slice(0, 3) : argv;
+			if (a.length !== 3 || a[1].startsWith("-") || a[2].startsWith("-")) return result(1, "", "tern rename: rename takes other arguments");
 			if (existsSync(f("fail-rename"))) return result(1, "", "tern rename: no such block");
 			return result();
+		}
 		default: return result();
 	}
 }

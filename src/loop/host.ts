@@ -57,6 +57,9 @@ export interface ExecutionHost {
 	close(handle: string): Promise<void>;
 	// Closes a handle a launch abandons: a refusal is alerted with its id, never dropped.
 	abandon(handle: string, id: string): Promise<void>;
+	// Whether a launch on instance (Attempt.instance) is one this host observes: false refuses its record, as another
+	// host's is, since its handle could read as gone here while its process runs on.
+	reaches(instance: string): boolean;
 	// Whether the host can launch now (null: nothing known), and how the feed names what it waits for.
 	ready(): boolean | null;
 	waiting: { what: string; why: string; back: string };
@@ -97,6 +100,7 @@ export function adoption(rec: Pick<RunRecord, "attempt">, host: ExecutionHost, h
 	const a = rec.attempt;
 	if (a === undefined) return host.adoptsLegacy && harness.adoptsLegacy ? null : `it was saved before runs recorded their host, and only a Tern loop running omp can adopt it, not this ${host.kind} loop running ${harness.kind}`;
 	if (a.host !== host.kind) return `it was launched on ${a.host} (${a.instance}), and this loop runs ${host.kind}`;
+	if (!host.reaches(a.instance)) return `it was launched on ${a.host} ${a.instance}, which this loop's ${host.kind} (${host.instance}) doesn't reach`;
 	if (a.harness !== harness.kind) return `it was launched with ${a.harness}, and this loop runs ${harness.kind}`;
 	return null;
 }

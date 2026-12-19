@@ -233,6 +233,14 @@ A follow-up issue that needs some of it gets those files as kata attachments (`k
 
 The loop learns that a session's tab closed, and whether a Tern window is open, from one `tern events` child it keeps for its whole run, not by polling `tern inspect`: a closed tab ends its run at once (exit -1: no status came). `tern inspect` runs once at startup and again whenever that child ends (a Tern restart, a crash), so a tab closed while no stream ran is still noticed; the child is started again after a backoff that doubles from 1 s to 60 s, and the feed says each time it ended.
 
+Every `tern` call the loop makes targets one Tern window's sessions: the window it was started in (`TERN_WINDOW_KEY`), else the first window, never the window a pane it started from has since moved to. A run records that instance, and a loop that targets another window refuses to adopt it (it is blocked for you, with nothing released), since its tab would look closed from there; a renamed `--session` alone doesn't. The loop tells three states of Tern apart:
+
+- **Tern isn't running** (no session daemon): Tern made nothing, so a launch waits for Tern, with the claim given back, and resumes once Tern runs again. Running sessions keep their claims and aren't followed until Tern answers.
+- **No window** with the loop's key: a launch on the first window works with none open; on another window's key it waits for that window to open.
+- **A dead pane**: a tab closed by you or by Tern is gone; its run ends with exit -1, and closing it again is no error.
+
+Workers stay in visible tabs. A worker you park by hand in Tern is still its run's: it is followed, steered and finalized as before, and a launch whose tab was never recorded names a parked worker at its worktree for you, never adopting it.
+
 ### Compaction
 
 When a session's context is compacted, its summary keeps the issue id and role, the branch, each acceptance criterion as kata has it at that moment (the issue's own text when it has none), and the rule to record `work.handoff` before the session ends (`omp/extensions/roundhouse.ts`; the loop passes the issue as `ROUNDHOUSE_ISSUE`). If kata can't be read then, the summary names the criteria's ids only. The summary has to be written by a model to carry this, so the `--config` overlay sets `compaction.methodOrder` to `["soft"]` for each session (omp's default order would archive the history with no model).

@@ -207,3 +207,84 @@ describe("Tern host recovery of a saved tab", () => {
 		next.stop();
 	});
 });
+
+// docs/standalone/parking.md#telling-the-states-apart: what the host does on each.
+describe("Tern host targeting and the states it tells apart", () => {
+	test("every tern call names the host's window key, never left to the pane the loop started in; the attempt names that instance", async () => {
+		const { tern, loop } = await setup({ window: "2" });
+		const { rec, launched } = await claimAndLaunch(loop);
+		expect(launched).toBe(true);
+		expect(tern.commands().length).toBeGreaterThan(2);
+		expect(tern.commands().filter((c) => !c.includes("--window") || c[c.indexOf("--window") + 1] !== "2")).toEqual([]);
+		expect(rec.attempt.instance).toBe("loop (window 2)");
+		expect([loop.host.reaches("renamed (window 2)"), loop.host.reaches("loop"), loop.host.reaches("loop (window 3)")]).toEqual([true, false, false]);
+		loop.stop();
+	});
+
+	test("an unavailable daemon at launch made nothing: the launch waits for Tern (not blocked, the claim given back by fill) and goes on once Tern runs again", async () => {
+		const { tern, w, loop } = await setup();
+		tern.lose();
+		const { rec, launched } = await claimAndLaunch(loop);
+		expect(launched).toBe(false);
+		expect(rec.state).not.toBe("blocked");
+		expect(loop.feed.filter((l) => l.includes("Waiting for Tern: Tern's session daemon isn't running (tern new: no Tern is running"))).toHaveLength(1);
+		expect([loop.pending.size, tern.launches(), loop.host.ready()]).toEqual([0, 0, null]);
+		tern.restore();
+		await w.until(() => loop.host.ready() === true, "the view reading Tern again");
+		loop.runs.checkWindow();
+		expect(loop.feed.at(-1)).toContain("Tern is running again: launching again");
+		loop.stop();
+	});
+
+	test("a missing window (none has the host's key) made nothing: the launch waits for that window, not for Tern, until it opens", async () => {
+		const { tern, w, loop } = await setup({ window: "2" });
+		tern.closeWindow();
+		await w.until(() => loop.host.view().windows("2") === 0, "the window gone from the view");
+		const { rec, launched } = await claimAndLaunch(loop);
+		expect(launched).toBe(false);
+		expect(rec.state).not.toBe("blocked");
+		expect(loop.feed.filter((l) => l.includes("Waiting for Tern window 2: Tern can't open a tab while no window has key 2"))).toHaveLength(1);
+		expect([loop.pending.size, tern.launches(), loop.host.ready()]).toEqual([0, 0, false]);
+		tern.openWindow();
+		await w.until(() => loop.host.ready() === true, "the window back in the view");
+		loop.stop();
+	});
+
+	test("a dead pane (closed) reads as gone: its exit is -1 and closing it again is done, not a failure; a refusal still throws", async () => {
+		const { tern, loop } = await setup();
+		const { rec } = await claimAndLaunch(loop);
+		await loop.host.close(rec.tab);
+		expect(await loop.host.presence(rec.tab, { token: rec.attempt.launchToken, marks: [] })).toBe("gone");
+		expect(await loop.host.exit(rec)).toBe(-1);
+		await loop.host.close(rec.tab);
+		await loop.host.abandon(rec.tab, "g1");
+		expect(loop.alerts).toEqual([]);
+		const other = tern.shell("/elsewhere");
+		tern.failClose(other);
+		await expect(loop.host.close(other)).rejects.toThrow("the block is busy");
+		loop.stop();
+	});
+
+	test("a worker parked by hand is still its run's: followed and finalized once; one at the worktree with another token is named, never adopted", async () => {
+		const { tern, w, rec } = await stopped();
+		tern.park(rec.tab);
+		const next = w.loop();
+		await next.start();
+		expect(next.host.view().block(rec.tab)).toMatchObject({ session: null });
+		await next.runs.recover(next.records());
+		expect(next.running.get(rec.runId)?.state).toBe("running");
+		w.kata.handOff();
+		tern.exit(rec.tab, 0);
+		await w.until(() => w.logged().length === 1, "the parked run's finalization");
+		next.stop();
+
+		const again = await stopped();
+		again.tern.park(again.rec.tab);
+		writeFileSync(join(again.w.dir, "runs", `${again.rec.runId}.json`), JSON.stringify({ ...again.rec, state: "launching", tab: null, attempt: { ...again.rec.attempt, launchToken: "this-attempt" } }));
+		const third = again.w.loop();
+		await third.start();
+		expect(await recovered(again.w, third)).toMatchObject({ state: "blocked", reason: expect.stringContaining(`tab ${again.rec.tab} in session loop is at its worktree`) });
+		expect(again.tern.closed()).toEqual([]);
+		third.stop();
+	});
+});

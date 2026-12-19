@@ -84,7 +84,7 @@ describe("a session's tab", () => {
 			const wt = join(fx.repo, ".worktrees/g1");
 			const launches = fx.lines("tern.log").filter((l) => l.startsWith("tern new "));
 			expect(launches).toHaveLength(1);
-			expect(launches[0]).toStartWith(`tern new tab pane --cwd ${wt} --keep-open --json -- env PATH=${join(fx.tool, "bin")}:`);
+			expect(launches[0]).toStartWith(`tern new tab pane --cwd ${wt} --keep-open --json --window  -- env PATH=${join(fx.tool, "bin")}:`);
 			expect(launches[0]).toContain(" KATA_AUTHOR=generator ROUNDHOUSE_MANAGED=1 ROUNDHOUSE_SESSION=g1-");
 			expect(launches[0]).toEndWith(" /roundhouse-next generator g1");
 			expect(fx.lines("omp-g1.env")[0].split(" ").slice(0, 2)).toEqual([wt, "1"]); // it ran in the worktree, managed
@@ -96,12 +96,12 @@ describe("a session's tab", () => {
 				fx.release();
 			}
 			expect(await exited(fx, loop, "the loop to exit")).toBe(0);
-			expect(fx.lines("tern.log")).toContain("tern wait 101 --until exit --json");
+			expect(fx.lines("tern.log")).toContain("tern wait 101 --until exit --json --window ");
 			expect(statusFiles(fx)).toEqual([]);
 			expect(fx.jsonl()).toMatchObject([{ id: "g1", exit: code }]);
 			// exit 0 closes its tab; a failed session's tab stays to read, named so
-			expect(fx.count("tern.log", /^tern close 101$/)).toBe(code ? 0 : 1);
-			expect(fx.count("tern.log", /^tern rename 101 Issue one · ✗ generator$/)).toBe(code ? 1 : 0);
+			expect(fx.count("tern.log", /^tern close 101 --window $/)).toBe(code ? 0 : 1);
+			expect(fx.count("tern.log", /^tern rename 101 Issue one · ✗ generator --window $/)).toBe(code ? 1 : 0);
 		}
 	}, 60_000);
 

@@ -166,6 +166,7 @@ wait)
 	done
 	exit 1 ;;
 rename)
+	[ $# -eq 5 ] && [ "$4" = --window ] && set -- "$1" "$2" "$3" # the window the loop's host targets
 	[ $# -ne 3 ] && { echo "tern rename: rename takes other arguments" >&2; exit 1; }
 	case $3 in -*) echo "tern rename: rename takes other arguments" >&2; exit 1 ;; esac
 	[ -e "$FAKE_DIR/fail-rename" ] && { echo "tern rename: no such block" >&2; exit 1; } ;;

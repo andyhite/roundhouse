@@ -45,7 +45,7 @@ The block shows the error. The usual ones:
 
 **The block shows an Update notice.** The loop is running older code than the installed plugin. Press **Restart** on the notice (or Stop the loop, then Start it again); running sessions keep going across it. What a running loop picks up without a restart: [Updates](loop.md#updates).
 
-**No Tern window.** The loop launches nothing while no Tern window is open (its slots read `waiting for a Tern window`). Open a Tern window; launches resume by themselves.
+**No Tern window, or Tern isn't running.** The loop launches nothing while Tern's daemon is down (its feed reads `Waiting for Tern`), or while no window has the key it targets when that isn't the first window's (`Waiting for Tern window <key>`). Start Tern or open that window; launches resume by themselves.
 
 ## The block is blank, says offline, or names a version
 

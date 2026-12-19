@@ -207,7 +207,7 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 	// checkWindow sees it ready, then it ticks.
 	let windowWait = false;
 	function waitForWindow(why: string) {
-		if (!windowWait) say(yellow(`${clock()}  Waiting for ${host.waiting.what}: ${host.waiting.why} (${why}). Nothing launches until one opens.`));
+		if (!windowWait) say(yellow(`${clock()}  Waiting for ${host.waiting.what}: ${host.waiting.why} (${why}). Nothing launches meanwhile.`));
 		windowWait = true;
 	}
 	function checkWindow() {

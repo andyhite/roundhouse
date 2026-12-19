@@ -87,6 +87,7 @@ export function memoryHostWorld() {
 				label: async () => null,
 				async close(h) { ask(); procs.get(h).closed = true; changed(); },
 				async abandon(h) { procs.get(h).closed = true; changed(); },
+				reaches: (instance) => instance === "test",
 				ready: () => !lost,
 				waiting: { what: "the memory host", why: "it couldn't be asked", back: "The memory host answers" },
 			};
@@ -350,6 +351,22 @@ export function lifecycleSuite(name, makeHostWorld) {
 			}
 		});
 
+		test("another attempt's process at the same worktree is never adopted: a launching record with no handle is blocked, and that process is neither followed, closed nor finalized", async () => {
+			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
+			await first.start();
+			const { rec } = await claimAndLaunch(first);
+			first.stop();
+			const theirs = rec.tab; // still running at g1's worktree, with its own launch token
+			rewrite(w, { ...saved(first), state: "launching", tab: null, attempt: { ...saved(first).attempt, launchToken: "this-attempt" } });
+			const next = await restart(w);
+			expect(saved(next)).toMatchObject({ state: "blocked", reason: expect.stringContaining("launch state unknown") });
+			expect(saved(next).tab).toBeNull();
+			w.hostWorld.exit(theirs, 0);
+			for (let i = 0; i < 5; i++) { w.time.advance(); await w.until(() => true, ""); }
+			expect([w.hostWorld.launches(), w.hostWorld.closed().length, w.releases(), w.logged().length]).toEqual([1, 0, 0, 0]);
+			next.stop();
+		});
+
 		test("an exit the host reports twice (duplicate exit) finalizes once: one log line, release, close and landing", async () => {
 			const w = lifecycleWorld(makeHostWorld()), loop = w.loop();
 			await loop.start();
@@ -415,13 +432,13 @@ export function lifecycleSuite(name, makeHostWorld) {
 			next.stop();
 		});
 
-		test("a record from another host, or from before attempts on a host that didn't run them, is refused: blocked, nothing of it released or cleaned up", async () => {
+		test("a record from another host, another instance it doesn't reach, or from before attempts on a host that didn't run them, is refused: blocked, nothing of it released or cleaned up", async () => {
 			const w = lifecycleWorld(makeHostWorld()), first = w.loop();
 			await first.start();
 			const { rec } = await claimAndLaunch(first);
 			first.stop();
 			const { attempt, ...legacy } = saved(first);
-			for (const left of [{ ...saved(first), attempt: { ...attempt, host: "elsewhere" } }, legacy]) {
+			for (const left of [{ ...saved(first), attempt: { ...attempt, host: "elsewhere" } }, { ...saved(first), attempt: { ...attempt, instance: "elsewhere (window 9)" } }, legacy]) {
 				rewrite(w, left);
 				const next = await restart(w);
 				expect(saved(next)).toMatchObject({ state: "blocked", reason: expect.stringContaining("this loop can't adopt it") });

@@ -5,10 +5,13 @@
 // restore() Tern back; reuse(block) gives the block another launch's command, as a restarted Tern reusing an id would,
 // shellIn(block) a shell's (no launch token), respawn(block) a shell in a reused id announced only by pane_closed and
 // pane_spawned events, and restoreBare(block) its own command without the env prefix (a Tern restoring it without its env).
-// Beyond the lifecycle suite's: ternHostWorld(session, { session: false }) starts with the session not made yet;
-// shell(cwd) opens a tab with no launch token (a shell you opened) in the session; refuseNext({ made, shellAt, exists })
-// has the next `tern new` fail after making made blocks with its command (0, 1 or more), opening a shell at shellAt
-// first and making the session first (exists: another maker won the race); failInspect(n) fails the next n inspects;
+// Beyond the lifecycle suite's: ternHostWorld(session, { session: false, window: "2" }) starts with the session not made
+// yet, and a host targeting window key "2" (default ""), from a loop started in a pane (TERN_PANE 9) of window "7";
+// shell(cwd) opens a tab with no launch token (a shell you opened) in the session; park(id) parks a block (inspect
+// lists it detached, with no session); refuseNext({ made, shellAt, exists }) has the next `tern new` fail after making
+// made blocks with its command (0, 1 or more), opening a shell at shellAt first and making the session first (exists:
+// another maker won the race); closeWindow() and openWindow() take the host's window away (`tern new --window K` for a
+// key other than the first's refuses: no window has it) and bring it back; failInspect(n) fails the next n inspects;
 // failClose(id) refuses closing that block; commands() is every tern argv run or spawned, in order.
 import { makeTernHost } from "../../src/integrations/tern-host.ts";
 
@@ -19,21 +22,23 @@ const lines = () => {
 	return { stdout, write: (t) => { try { ctl.enqueue(new TextEncoder().encode(t)); } catch {} }, end: () => { try { ctl.close(); } catch {} } };
 };
 
-export function ternHostWorld(session = "loop", { session: made = true } = {}) {
+export function ternHostWorld(session = "loop", { session: made = true, window = "" } = {}) {
 	const blocks = new Map(), events = new Set(), waits = new Set(), log = [], refusedClose = new Set();
-	let next = 101, lost = false, timeout = null, refusal = null, inspectFails = 0, sessionMade = made;
+	let next = 101, lost = false, timeout = null, refusal = null, inspectFails = 0, sessionMade = made, windowOpen = true;
 	const emit = (e) => { for (const c of events) c.write(`${JSON.stringify(e)}\n`); };
 	const recheck = () => { for (const w of [...waits]) w(); };
-	const add = (cwd, s, args) => { const id = String(next++); blocks.set(id, { cwd, session: s, args, launched: args[0] === "-c", exited: null, closed: false }); emit({ event: "pane_spawned", pane: Number(id) }); return id; };
+	const add = (cwd, s, args) => { const id = String(next++); blocks.set(id, { cwd, session: s, args, launched: args[0] === "-c", exited: null, closed: false, parked: false }); emit({ event: "pane_spawned", pane: Number(id) }); return id; };
 	const listing = () => {
 		const sessions = [...new Set([...(sessionMade ? [session] : []), ...[...blocks.values()].filter((b) => b.session !== session).map((b) => b.session)])];
-		const shown = (s) => [...blocks].filter(([, b]) => !b.closed && b.session === s).map(([id, b]) => ({ id: Number(id), cwd: b.cwd, exited: b.exited, program: "/bin/zsh", args: b.args }));
-		return JSON.stringify({ sessions: sessions.map((name) => ({ name, tabs: [{ blocks: shown(name) }] })), detached: [], clients: [{ kind: "window", conn: 2 }] });
+		const shown = (s, parked) => [...blocks].filter(([, b]) => !b.closed && b.parked === parked && (parked || b.session === s)).map(([id, b]) => ({ id: Number(id), cwd: b.cwd, exited: b.exited, program: "/bin/zsh", args: b.args }));
+		return JSON.stringify({ sessions: sessions.map((name) => ({ name, tabs: [{ blocks: shown(name, false) }] })), detached: shown(null, true), clients: windowOpen ? [{ kind: "window", conn: 2, window }] : [] });
 	};
 	async function tern(argv) {
 		log.push(argv);
-		if (lost) return answer(1, "", "tern: no daemon is running");
+		if (lost) return answer(1, "", `tern ${argv[0]}: no Tern is running (no session daemon on /tmp/tern.sock: No such file or directory (os error 2)); start Tern, or run this inside a Tern pane`);
 		if (argv[0] === "inspect") return inspectFails > 0 && inspectFails-- ? answer(1, "", "tern inspect: the daemon is busy") : answer(0, listing());
+		const key = argv.includes("--window") ? argv[argv.indexOf("--window") + 1] : "";
+		if (argv[0] === "new" && !windowOpen && key !== "") return answer(1, "", `tern new: no window has key ${key}, and no window is open`);
 		if (argv[0] === "new") {
 			const dash = argv.indexOf("--"), cwd = argv[argv.indexOf("--cwd") + 1], args = ["-c", argv.slice(dash + 1).join(" ")];
 			if (refusal) {
@@ -50,7 +55,7 @@ export function ternHostWorld(session = "loop", { session: made = true } = {}) {
 		}
 		if (argv[0] === "close") {
 			const b = blocks.get(argv[1]);
-			if (!b || b.closed) return answer(1, "", "no such block");
+			if (!b || b.closed) return answer(1, "", `tern close: no block is called \`${argv[1]}\``);
 			if (refusedClose.has(argv[1])) return answer(1, "", "tern close: the block is busy");
 			b.closed = true;
 			emit({ event: "pane_closed", pane: Number(argv[1]) });
@@ -86,6 +91,9 @@ export function ternHostWorld(session = "loop", { session: made = true } = {}) {
 		timeoutNext: (created) => { timeout = { created }; },
 		refuseNext: ({ made = 0, shellAt = null, exists = false } = {}) => { refusal = { made, shellAt, exists }; },
 		shell: (cwd) => add(cwd, session, ["-l"]),
+		park: (id) => { blocks.get(String(id)).parked = true; },
+		closeWindow: () => { windowOpen = false; emit({ event: "client_left", conn: 2 }); },
+		openWindow: () => { windowOpen = true; emit({ event: "client_connected", kind: "window", conn: 2, window }); },
 		failInspect: (n) => { inspectFails = n; },
 		failClose: (id) => { refusedClose.add(String(id)); },
 		commands: () => log,
@@ -101,7 +109,7 @@ export function ternHostWorld(session = "loop", { session: made = true } = {}) {
 			const run = async (cmd) => { if (cmd[0] !== "tern") throw new Error(`unexpected ${cmd.join(" ")}`); return tern(cmd.slice(1)); };
 			const must = async (cmd) => { const r = await run(cmd); if (r.code) throw Object.assign(new Error(r.err), { status: r.code, timedOut: r.timedOut }); return r.out; };
 			const spawn = (cmd) => { log.push(cmd.slice(1)); return cmd[1] === "wait" ? wait(cmd[2]) : eventsChild(); };
-			const host = makeTernHost({ session, platform: "darwin", tool: dir, root: dir, env: {}, run, must, spawn, time, ms: (n) => n, after, gone, alert, broke: () => {}, cleanups });
+			const host = makeTernHost({ session, window, platform: "darwin", tool: dir, root: dir, env: { TERN_PANE: "9", TERN_WINDOW_KEY: "7" }, run, must, spawn, time, ms: (n) => n, after, gone, alert, broke: () => {}, cleanups });
 			return { host, start: () => host.start(), stop: () => { for (const c of cleanups) c(); } };
 		},
 	};

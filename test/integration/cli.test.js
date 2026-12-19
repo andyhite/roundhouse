@@ -661,7 +661,7 @@ describe("a session across restarts", () => {
 		expect(fx.count("kata.log", /\bunassign g1 --expect-owner generator/)).toBe(1);
 		expect(fx.records()).toEqual([]);
 		// exit 0 closes its tab; a failed session's stays to read
-		expect(fx.count("tern.log", /^tern close 101$/)).toBe(exit ? 0 : 1);
+		expect(fx.count("tern.log", /^tern close 101 --window $/)).toBe(exit ? 0 : 1);
 	}
 
 	// process: a real `tern relaunch` kills the tab's old omp process and starts its command again in the same block while no loop runs; a real next loop adopts it
