@@ -302,7 +302,18 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	// ── actions ───────────────────────────────────────────────────────────────────────────────
 	const refused = (msg: string, next: string | null = null) => new MethodError(rpcError("refused", msg, next));
 	const reused = (op: string) => refused(`op ${op} was another action: its verb, project or inputs differ`, "Use a new op id for a new action.");
-	const act = (kind: OpKind, ask: Ask) => serial(ask.id, async () => {
+	// The host probe (Tern's version, up to 10s) runs outside the checkout's queue, and the action is then decided again
+	// from the start with its answer: every check (revision, the view's expect, the registry, the owner) is made on the
+	// state after the probe, never accepted from before it.
+	const act = async (kind: OpKind, ask: Ask): Promise<unknown> => {
+		const probed = new Map<Host, string | null>();
+		for (;;) {
+			const r = await decide(kind, ask, probed);
+			if (!("probe" in r)) return r.result;
+			probed.set(r.probe, await hostReady(r.probe));
+		}
+	};
+	const decide = (kind: OpKind, ask: Ask, probed: Map<Host, string | null>) => serial(ask.id, async (): Promise<{ probe: Host } | { result: unknown }> => {
 		const { id } = ask, o = obs(id);
 		if (ask.op !== undefined && ask.revision === undefined) throw new MethodError(rpcError("params", "an op needs the revision it was decided on", "List the loops and send the project's revision with the op."));
 		if (!o.reconciled) try { await reconcile(id); } catch (e) { throw new MethodError(rpcError("unavailable", `can't reconcile ${id}'s loop yet: ${message(e)}`, "Try again in a moment; until its loop's owner is known, nothing is changed.")); }
@@ -311,7 +322,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		const key = JSON.stringify([kind, id, ask.client, ask.revision ?? null, ask.mode ?? null, ask.host ?? null, ask.paused ?? null, ...(ask.expect ? [ask.expect] : []), ...(ask.models ? [ask.models] : []), ...(ask.slots !== undefined ? [ask.slots, ask.registry ?? null] : [])]);
 		const had = ask.op === undefined ? undefined : store.ops.find((r) => r.op === ask.op);
 		if (had) {
-			if (had.key === key) return had.result;
+			if (had.key === key) return { result: had.result };
 			throw reused(had.op);
 		}
 		if (ask.revision !== undefined && (was?.revision ?? 0) !== ask.revision) throw new MethodError(rpcError("stale", `${id}'s loop is at revision ${was?.revision ?? 0}, not ${ask.revision}`, "List the loops again and retry with the new revision."));
@@ -347,7 +358,8 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			else {
 				const where = launchCheckout(id, env, platform);
 				if ("why" in where) throw refused(`${id} can't be started: ${where.why}`, where.next);
-				const unready = owner ? null : await hostReady(host);
+				if (!owner && !probed.has(host)) return { probe: host };
+				const unready = owner ? null : probed.get(host) ?? null;
 				if (unready) throw refused(`${id}'s loop can't start on host ${host}: ${unready}`, `Nothing was started and no other host is tried. ${host === "tern" ? `Install Tern ${MIN_TERN} or newer, or put it on the daemon's PATH (roundhouse daemon restart from a shell that has it)` : "Run it on macOS"}, or start it on the other host explicitly (--host ${host === "tern" ? "headless" : "tern"}).`);
 				// accepted: the slots it launches with are saved now, unless the registry changed since the client saw it
 				if (ask.slots !== undefined && ask.slots !== member.slots) {
@@ -405,7 +417,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			if (op) await update((s) => receipt(s, { ...op, result })); // a no-op's receipt too, with or without an entry
 		}
 		void kick(id);
-		return result;
+		return { result };
 	});
 	const defaults = (): Desired => ({ revision: 0, run: false, mode: "continuous", paused: false, host: "tern", slots: 2, session: "", since: null, launch: null, restart: null, effects: [], stop: null, error: null, at: 0 });
 

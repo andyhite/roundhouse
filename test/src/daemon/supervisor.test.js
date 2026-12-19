@@ -14,7 +14,7 @@ import { makeViews } from "../../../src/views/service.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
 import { connect } from "../../../src/daemon/client.ts";
 import { identify } from "../../support/identity.js";
-import { removeProject } from "../../../src/projects/registry.ts";
+import { removeProject, setProject } from "../../../src/projects/registry.ts";
 
 let cleanup = [];
 afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = []; });
@@ -402,6 +402,7 @@ describe("interrupted and undelivered actions", () => {
 		const s = w.sup({ signal: async () => false });
 		const pid = await running(w, s, a);
 		await s.act("detach", { id: a.id, ...w.client() });
+		await s.reconcile(a.id); // the reconcile the detach queued has settled: the next daemon starts after this one
 		expect(w.loops()[a.id].effects).toHaveLength(1);
 		w.exitLoop(a, pid, 0);
 		w.live.add(999); w.takeLock(a, 999); // started by hand
@@ -1027,6 +1028,33 @@ describe("actions from a view", () => {
 		expect(await s.act("start", ask)).toEqual(r.result);
 		await s.reconcile(a.id);
 		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir]);
+	});
+
+	test("a reviewed start whose slots or owner changed while the Tern probe was pending launches nothing; an unchanged one starts with what was reviewed", async () => {
+		const changes = {
+			slots: (w, a) => setProject({ env: w.env, run: async () => ({ code: 1, out: "", err: "" }), flock: w.deps.flock }, { id: a.id, slots: 10 }),
+			owner: (w, a) => { w.takeLock(a, 9_999); },
+			unchanged: () => {},
+		};
+		for (const [k, change] of Object.entries(changes)) {
+			const w = world(), a = w.project("alpha", { slots: 2 });
+			const probe = Promise.withResolvers(), asked = [];
+			const s = w.sup({ hostReady: (h) => { asked.push(h); return probe.promise; } });
+			const ask = { id: a.id, op: "o1", revision: 0, client: "tern", expect: { owner: null, checkout: a.dir, launch: { host: "tern", slots: 2, name: "alpha" } } };
+			const started = s.act("start", ask);
+			while (!asked.length) await Bun.sleep(0);
+			await change(w, a); // in-process, while the probe is held: the checkout's queue isn't
+			probe.resolve(null);
+			const r = await started.then((x) => x.did, (e) => e.error?.data?.kind ?? e.message);
+			await s.reconcile(a.id);
+			expect([k, asked]).toEqual([k, ["tern"]]);
+			if (k === "unchanged") {
+				expect(r).toBe("started");
+				expect(w.launches.map((l) => argsOf(l).slice(-2))).toEqual([["--slots", "2"]]);
+			} else {
+				expect([k, r, w.launches.length, w.loops()[a.id]]).toEqual([k, "stale", 0, undefined]);
+			}
+		}
 	});
 
 	test("a restart whose saved slots changed after the view, or between its refresh and the action, signals nothing; a fresh one relaunches with them", async () => {
