@@ -131,7 +131,7 @@ describe("the session overlay in the terminal views", () => {
 		await t.waitFor("Session · split ·");
 		await t.waitFor("host tern (loop (window 2))");
 		expect(t.screen()).toContain("generation g1");
-		expect(t.screen()).toContain("o Reveal: roundhouse agent open r1");
+		await t.waitFor("o Reveal: roundhouse agent open r1");
 		shot(t, "agents-details-tern");
 
 		const d = await w.open(["dashboard"]);
@@ -140,7 +140,8 @@ describe("the session overlay in the terminal views", () => {
 		expect(chosen(d)).toContain("split");
 		await d.send("i");
 		await d.waitFor("host tern (loop (window 2))");
-		expect(d.screen()).toContain("o Reveal: roundhouse agent open r1");
+		// The overlay draws in several frames: wait for its last line rather than assert on the first one.
+		await d.waitFor("o Reveal: roundhouse agent open r1");
 		shot(d, "agents-dashboard-details");
 		await d.send(KEY.esc);
 		await d.waitFor((s) => !s.includes("host tern"));
