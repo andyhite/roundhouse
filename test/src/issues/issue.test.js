@@ -1,7 +1,7 @@
 // roundhouse issue <id> --json (src/issues/issue.ts), in-process on a fake kata: what the block's issue sheet and the Project
 // block's inspector read, and the comment and reply they post.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attemptsOf, criteriaOf, main } from "../../../src/issues/issue.ts";
@@ -182,6 +182,38 @@ test("issue --json reads its attempts from the loop's log and run records under 
 	const { history } = JSON.parse(r.out.join(""));
 	expect(history.attempts.map((a) => a.run)).toEqual(["r2", "r1"]);
 	expect([history.ran, history.cost, history.unknownCost]).toEqual([5 * 60_000, null, 2]);
+});
+
+test("issue --project runs only in a checkout holding that project: a swapped path with the same short id is refused before kata runs, a moved one is read", async () => {
+	const home = mkdtempSync(join(tmpdir(), "rh-issue-proj-")), env = { HOME: home, XDG_STATE_HOME: join(home, "xdg") };
+	const A = "aaaaaaaa-0000-4000-8000-00000000000a", B = "bbbbbbbb-0000-4000-8000-00000000000b";
+	const a = join(home, "a"), b = join(home, "b"), bare = join(home, "bare");
+	for (const d of [a, b, bare]) mkdirSync(join(d, ".git"), { recursive: true });
+	identify(a, env, A);
+	identify(b, env, B); // b took the path a project could have been shown at: both know an issue "kid"
+	const katas = [];
+	const at = async (cwd, argv) => {
+		const out = [], err = [];
+		const code = await main({ argv: ["issue", ...argv], cwd, env, stdout: (s) => out.push(s), stderr: (s) => err.push(s),
+			run: async (cmd, o) => (cmd[0] === "git" ? { code: 0, out: cmd[1] === "ls-files" ? "" : `${join(o.cwd, ".git")}\n`, err: "" } : (katas.push(cmd), kata(cmd))) });
+		return { code, out, err };
+	};
+	const swapped = `${realpathSync(b)} is project ${B} now, not ${A}: its checkout moved or was replaced. Point ${A} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again. Nothing was read or changed.`;
+	expect(await at(b, ["--project", A, "kid", "comment", "-m", "for A"])).toEqual({ code: 1, out: [], err: [swapped] });
+	expect(await at(b, ["--project", A, "kid", "--json"])).toEqual({ code: 1, out: [], err: [swapped] });
+	expect(await at(b, ["--project", A, "kid", "findings", "--json"])).toMatchObject({ code: 1, out: [] });
+	expect(await at(bare, ["--project", A, "--labels"])).toMatchObject({ code: 1, out: [], err: [expect.stringMatching(/can't be confirmed as project .*has no roundhouse identity.*Nothing was read or changed\.$/)] });
+	expect(katas).toEqual([]);
+	expect(await at(b, ["--project", "not-a-uuid", "kid", "--json"])).toMatchObject({ code: 2, out: [] });
+	// a's checkout moved: the same identity at its new path is that project, so the read goes ahead
+	const moved = join(home, "a-moved");
+	renameSync(a, moved);
+	const r = await at(moved, ["--project", A, "kid", "--json"]);
+	expect(r.code).toBe(0);
+	expect(JSON.parse(r.out.join("")).id).toBe("kid");
+	// a comment whose text reads --project is still text
+	await at(moved, ["kid", "comment", "-m", "--project"]);
+	expect(katas.at(-1)).toEqual(["kata", "comment", "kid", "-m", "--project"]);
 });
 
 test("issue label adds and removes a label, refuses acceptance and source with nothing run, and --labels lists the project's", async () => {

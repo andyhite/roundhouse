@@ -19,7 +19,7 @@ import type { ProjectView } from "../../src/views/model.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
-import type { Detail, Findings, Ops } from "./ops.ts";
+import { checkoutFor, type Detail, type Findings, type Ops } from "./ops.ts";
 import {
 	beside, draftOf, FLOOR, fits, focus, press, reconcile, selected, selectedKey, settled, top, widthOf,
 	type Ctx, type Effect, type Nav, type Page, type ProjectCtx, type ProjectPage, type Region, type Width,
@@ -44,8 +44,9 @@ export const KEYS = [
 ];
 
 export interface App { done: Promise<number>; quit: (code: number, message?: string) => void; redraw: () => void }
-// One issue's reads for the inspector, kept until its row's updated time moves or an edit to it succeeds.
-interface Got { updated: string | undefined; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null }
+// One issue's reads for the inspector, kept until its row's updated time moves or an edit to it succeeds. held: refused
+// before it ran (checkoutFor), so it is tried again on the next draw.
+interface Got { updated: string | undefined; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null; held: boolean }
 type Row = ShellIssues["rows"][number];
 // What the issue list draws now: lines (Tree, List, narrow Board, Graph outline), the wide Board's lanes, or the Graph's drawing.
 type ListModel =
@@ -54,8 +55,8 @@ type ListModel =
 	| { kind: "canvas"; level: GraphLevel };
 
 // feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon;
-// opsFor runs the issue commands in a project's checkout.
-export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (checkout: string) => Ops): App {
+// opsFor runs the issue commands in a project's checkout, bound to its id.
+export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops): App {
 	let nav = nav0, finished = false, shown: { box: ScrollBoxRenderable; key: string } | null = null;
 	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
 	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
@@ -107,15 +108,15 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	const modelKeys = (m: ListModel): string[] => m.kind === "lines" ? m.lines.flatMap((l) => ("key" in l ? [l.key] : []))
 		: m.kind === "board" ? m.lanes.flatMap((l) => l.cards) : m.level.cards.map((c) => c.key);
 	const gotKey = (pid: string, issue: string) => `${pid}\t${issue}`;
-	// Reads an issue for the inspector when it has none, or the row's updated time moved since.
+	// Reads an issue for the inspector when it has none, the row's updated time moved since, or the last try was refused.
 	function want(pid: string, issue: string, row: Row | null) {
 		const k = gotKey(pid, issue), have = got.get(k);
-		if (have && have.updated === row?.updated) return;
-		const path = viewOf(pid)?.settings.path;
-		const entry: Got = { updated: row?.updated, detail: have?.detail ?? null, detailError: null, findings: have?.findings ?? null, findingsError: null };
+		if (have && have.updated === row?.updated && !have.held) return;
+		const at = checkoutFor(feeds.get(pid), viewOf(pid));
+		const entry: Got = { updated: row?.updated, detail: have?.detail ?? null, detailError: null, findings: have?.findings ?? null, findingsError: null, held: "why" in at };
 		got.set(k, entry);
-		if (!path) { entry.detailError = "This project's checkout isn't known, so its issue can't be read."; return; }
-		const ops = opsFor(path);
+		if ("why" in at) { entry.detailError = at.why; return; }
+		const ops = opsFor(at);
 		void ops.detail(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.detail = x.detail; else entry.detailError = x.error; redraw(); });
 		void ops.findings(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.findings = x.findings; else entry.findingsError = x.error; redraw(); });
 	}
@@ -172,14 +173,14 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 
 	// ── edits ────────────────────────────────────────────────────────────────────────────────────────────────
 	function run(e: Effect) {
-		const path = viewOf(e.project)?.settings.path, ops = path ? opsFor(path) : null;
+		const at = checkoutFor(feeds.get(e.project), viewOf(e.project)), ops = "why" in at ? null : opsFor(at);
 		const answer = (res: { ok: true; message: string } | { ok: false; error: string }) => guard(() => {
 			nav = settled(nav, e, res);
 			if (res.ok) for (const i of e.kind === "link" ? [e.blocker, e.dependent] : e.kind === "labels" ? [] : [e.issue]) got.delete(gotKey(e.project, i));
 			draw();
 		})();
 		if (e.kind === "labels") { void ops?.labels().then((x) => { if (x.ok) { labelsOf.set(e.project, x.labels); redraw(); } }); return; }
-		if (!ops) { answer({ ok: false, error: "This project's checkout isn't known: nothing changed." }); return; }
+		if (!ops) { answer({ ok: false, error: "why" in at ? at.why : "" }); return; }
 		if (e.kind === "comment") void ops.comment(e.issue, e.text, e.reply).then(answer);
 		else if (e.kind === "label") void ops.label(e.issue, e.op, e.name).then(answer);
 		else if (e.kind === "link") void ops.link(e.op, e.blocker, e.dependent).then(answer);

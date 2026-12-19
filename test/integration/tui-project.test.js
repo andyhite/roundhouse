@@ -4,7 +4,7 @@
 // `roundhouse issue …` commands the Tern block runs. What the keys decide is in test/apps/tui/state.test.js; here: what
 // only the real process shows. TUI_SHOTS=<dir> keeps a text capture of each state named below (narrow and wide).
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startDaemon } from "../../src/daemon/server.ts";
 import { issueTree } from "../../src/tower/issues.ts";
@@ -13,9 +13,10 @@ import { ballastIssues, ballastRepo } from "../support/graph-fixture.js";
 import { fakeKataIssues } from "../support/fake-kata-issues.js";
 import { runCommand } from "../../src/runtime/command.ts";
 import { KEY, pty } from "../support/pty.js";
+import { identify } from "../support/identity.js";
 
 const BIN = join(import.meta.dir, "../../bin/roundhouse");
-const ID = "22222222-2222-4222-8222-222222222222";
+const ID = "22222222-2222-4222-8222-222222222222", OTHER = "33333333-3333-4333-8333-333333333333";
 const RIGHT = "\x1b[C", LEFT = "\x1b[D";
 
 let cleanup = [];
@@ -27,12 +28,17 @@ async function world() {
 	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
 	mkdirSync(bin);
 	writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
-	const git = (...a) => runCommand(["git", ...a], { cwd: repo });
-	await git("init", "-q", "-b", "main");
-	await git("add", ".");
-	await git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
 	const kata = fakeKataIssues(bin, ballastIssues());
 	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${process.env.PATH}`, ...kata.env };
+	// the checkout holds ID, as roundhouse init leaves it: the inspector's commands are bound to it (--project)
+	const repoOf = async (dir, id) => {
+		identify(dir, env, id);
+		const git = (...a) => runCommand(["git", ...a], { cwd: dir });
+		await git("init", "-q", "-b", "main");
+		await git("add", ".");
+		await git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+	};
+	await repoOf(repo, ID);
 	const projects = [{ id: ID, name: "ballast", slots: 2, host: "headless", added: "x", shown: "ballast", path: repo, status: "ok", why: null, intent: null }];
 	let gone = new Set();
 	const read = () => { const r = ballastRepo(issueTree); return { ...r, issues: r.issues.filter((i) => !gone.has(i.id)) }; };
@@ -51,8 +57,10 @@ async function world() {
 		cleanup.push(() => t.close());
 		return t;
 	};
-	// drop: the issues the next read leaves out (a selection disappearing under the view)
-	return { kata, open, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); } };
+	// drop: the issues the next read leaves out (a selection disappearing under the view); member: change the registry's
+	// entry for ballast, then refresh (a path another project took, a missing checkout, a relocation)
+	return { home, repo, kata, open, repoOf, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); },
+		member: async (o) => { projects[0] = { ...projects[0], ...o }; await views.refresh(ID); } };
 }
 
 const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
@@ -269,4 +277,40 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 			expect(await t.exited).toBe(0);
 		}, 60_000);
 	}
+
+	test("a swapped path is refused at the command, a missing checkout before it, and the draft posts once the project is relocated", async () => {
+		const w = await world(), t = await w.open(140, 42);
+		await t.waitFor("Window restoration");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		await t.send("c");
+		await t.send("for ballast only");
+		await t.send(KEY.tab);
+		// another project, whose kata knows the same short ids, now sits where ballast's view says its checkout is
+		const other = join(w.home, "other");
+		mkdirSync(other);
+		await w.repoOf(other, OTHER);
+		await w.member({ path: other });
+		await t.send(KEY.enter);
+		await t.waitFor("then try again. Nothing was read or changed."); // the CLI's refusal, wrapped in the dialog
+		expect(t.screen()).toContain(`/other is project ${OTHER.slice(0, 14)}`);
+		expect(t.screen()).toContain(`now, not ${ID.slice(0, 24)}`);
+		expect(t.screen()).toContain("for ballast only"); // the dialog and its draft stay
+		shot(t, "wide-swapped");
+		await w.member({ status: "missing", why: `${other} holds project ${OTHER}` });
+		await t.waitFor("Missing:");
+		await t.send(KEY.enter);
+		await t.waitFor("Its checkout is missing");
+		expect(w.kata.read().writes).toEqual([]);
+		// ballast's checkout moved; the registry points at it and the view is read afresh
+		const moved = join(w.home, "ballast-moved");
+		renameSync(w.repo, moved);
+		await w.member({ path: moved, status: "ok", why: null });
+		await t.waitFor(() => !t.screen().includes("Missing:"));
+		await t.send(KEY.enter);
+		await t.waitFor("Posted your comment on n601.");
+		expect(w.kata.read().writes).toEqual([["comment", "n601", "for ballast only", null]]);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
 });

@@ -1,10 +1,15 @@
 // What the Project inspector reads and edits, by running the same CLI the Tern block does (`roundhouse issue …`, see
 // src/issues/issue.ts) in the project's checkout, through an injected RunCommand. Nothing here is OpenTUI.
+// - Every command carries `--project <id>`: the CLI refuses, nothing read or written, unless the checkout it runs in is
+//   that project now, so a path another project took since the view was read never gets its reads or edits.
+// - checkoutFor says whether the view may name a checkout at all: only a fresh view of a followed project does.
 // - A read's JSON is narrowed (outside data is unknown until proven): an answer of the wrong shape is an error result,
 //   never a cast. Detail is `issue <id> --json`, Findings `issue <id> findings --json`.
 // - An error's text is what the CLI said on stderr (a refusal's sentence), trimmed, else `exit N`.
 import type { RunCommand } from "../../src/runtime/command.ts";
 import { isRecord } from "../../src/runtime/files.ts";
+import type { ProjectView } from "../../src/views/model.ts";
+import type { Feed } from "./feeds.ts";
 
 export type Result = { ok: true; message: string } | { ok: false; error: string };
 type Read<K extends string, T> = { ok: true } & { [P in K]: T } | { ok: false; error: string };
@@ -111,11 +116,24 @@ export interface Ops {
 	publication(id: string, rev: string, changes: Partial<Record<"integration" | "publish" | "autoMerge" | "branch", string>>): Promise<Result>;
 }
 
+// Where a project's issue commands may run now: the checkout its view names and the id the CLI must find there, or why
+// not and the next step. While the feed is down or ended, or the view isn't fresh, its path may be out of date.
+export function checkoutFor(feed: Pick<Feed, "state" | "down" | "ended"> | undefined, view: ProjectView | null): { path: string; project: string } | { why: string } {
+	const none = "nothing was read or changed";
+	if (!feed?.state || feed.ended) return { why: `This project isn't being followed${feed?.ended ? ` (${feed.ended})` : ""}, so where its checkout is now isn't known: ${none}. Open it again to follow it.` };
+	if (feed.down) return { why: `The daemon isn't answering, so where this project's checkout is now isn't known: ${none}. Try again once it reconnects.` };
+	if (!view) return { why: `This project is no longer registered: ${none}.` };
+	if (view.state === "missing") return { why: `Its checkout is missing${view.problem ? ` (${view.problem})` : ""}: ${none}. Point it at where its checkout is now (roundhouse projects set ${view.id} --path <dir>), then try again.` };
+	if (view.state !== "fresh") return { why: `This project's view is ${view.state === "stale" ? `stale${view.problem ? ` (${view.problem})` : ""}` : "not read yet"}: ${none}. Try again once it is read afresh.` };
+	if (!view.settings.path) return { why: `This project's checkout isn't known: ${none}.` };
+	return { path: view.settings.path, project: view.id };
+}
+
 const FLAGS = { integration: "--integration", publish: "--publish", autoMerge: "--auto-merge", branch: "--branch" } as const;
 
-export function issueOps({ run, cwd, env, bin }: { run: RunCommand; cwd: string; env: NodeJS.ProcessEnv; bin: string }): Ops {
+export function issueOps({ run, cwd, project, env, bin }: { run: RunCommand; cwd: string; project: string; env: NodeJS.ProcessEnv; bin: string }): Ops {
 	const go = async (args: string[]): Promise<{ ok: true; out: string } | { ok: false; error: string }> => {
-		const r = await run([bin, "issue", ...args], { cwd, env });
+		const r = await run([bin, "issue", "--project", project, ...args], { cwd, env });
 		return r.code === 0 ? { ok: true, out: r.out.trim() } : { ok: false, error: r.err.trim() || `exit ${r.code}` };
 	};
 	const json = async <T>(args: string[], narrow: (v: unknown) => T | null): Promise<{ ok: true; value: T } | { ok: false; error: string }> => {

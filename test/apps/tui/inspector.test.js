@@ -2,8 +2,9 @@
 // (blocks per tab, criteria findings, publication editor), against shapes `roundhouse issue --json` / `findings --json` print.
 import { describe, expect, test } from "bun:test";
 import { items, blocks, pubChanges, pubEditor } from "../../../apps/tui/inspector.ts";
-import { detailOf, findingsOf, issueOps } from "../../../apps/tui/ops.ts";
+import { checkoutFor, detailOf, findingsOf, issueOps } from "../../../apps/tui/ops.ts";
 
+const P = "11111111-1111-4111-8111-111111111111";
 const attempt = (o) => ({ run: "r1", role: "generator", label: "Implementation", cause: null, start: "2026-12-01T10:00:00.000Z", end: "2026-12-01T10:30:00.000Z", ran: 1800000, running: false,
 	outcome: "Closed", cost: 0.4, model: "gpt:high", message: "Done.", blocker: null, commit: "abc", evidence: [], criteria: [], worktree: null, notes: [], ...o });
 const editor = (o = {}) => ({ id: "p1", title: "Parent", parent: true, rev: "rev1", own: { integration: null, publish: null, autoMerge: null, branch: null }, inherit: { integration: "issue", publish: "merge", autoMerge: false, branch: null }, unfinished: null, ...o });
@@ -26,12 +27,12 @@ const view = (o = {}) => ({ row: null, detail: detailOf(detail()), detailError: 
 const texts = (bs) => bs.map((b) => b.text).join("\n");
 
 describe("issue ops", () => {
-	const fake = (r) => { const calls = []; return { calls, ops: issueOps({ run: async (cmd, o) => { calls.push([cmd, o.cwd]); return { code: 0, signal: null, out: "", err: "", timedOut: false, ...r(cmd) }; }, cwd: "/p", env: {}, bin: "rh" }) }; };
+	const fake = (r) => { const calls = []; return { calls, ops: issueOps({ run: async (cmd, o) => { calls.push([cmd, o.cwd]); return { code: 0, signal: null, out: "", err: "", timedOut: false, ...r(cmd) }; }, cwd: "/p", project: P, env: {}, bin: "rh" }) }; };
 
-	test("runs the CLI in the checkout and narrows the detail and findings", async () => {
+	test("runs the CLI in the checkout, bound to the project's id, and narrows the detail and findings", async () => {
 		const { calls, ops } = fake((c) => ({ out: JSON.stringify(c.includes("findings") ? findings() : detail()) }));
 		const d = await ops.detail("p1"), f = await ops.findings("p1");
-		expect(calls).toEqual([[["rh", "issue", "p1", "--json"], "/p"], [["rh", "issue", "p1", "findings", "--json"], "/p"]]);
+		expect(calls).toEqual([[["rh", "issue", "--project", P, "p1", "--json"], "/p"], [["rh", "issue", "--project", P, "p1", "findings", "--json"], "/p"]]);
 		expect(d.ok && d.detail.comments[1].reply).toEqual({ ref: "c:aa", kind: "reply", author: "andy", body: "First" });
 		expect(f.ok && f.findings.owners[1].rounds[1].evidence).toEqual(["shot.png"]);
 	});
@@ -58,9 +59,30 @@ describe("issue ops", () => {
 		await ops.label("p1", "rm", "ui");
 		await ops.link("add", "blocker", "dep");
 		await ops.publication("p1", "rev1", { autoMerge: "true", branch: "inherit", integration: "epic" });
-		expect(calls.map((c) => c[0].slice(1))).toEqual([
-			["issue", "p1", "comment", "-m", "hi", "--reply", "c:aa"], ["issue", "p1", "comment", "-m", "hi"], ["issue", "p1", "label", "rm", "ui"],
-			["issue", "dep", "blocked-by", "add", "blocker"], ["issue", "p1", "publication", "--rev", "rev1", "--integration", "epic", "--auto-merge", "true", "--branch", "inherit"]]);
+		expect(calls.map((c) => c[0].slice(2))).toEqual([["--project", P, "p1", "comment", "-m", "hi", "--reply", "c:aa"], ["--project", P, "p1", "comment", "-m", "hi"], ["--project", P, "p1", "label", "rm", "ui"],
+			["--project", P, "dep", "blocked-by", "add", "blocker"], ["--project", P, "p1", "publication", "--rev", "rev1", "--integration", "epic", "--auto-merge", "true", "--branch", "inherit"]]);
+	});
+});
+
+describe("where the inspector may read and edit", () => {
+	const feed = (o = {}) => ({ state: { projects: [] }, down: null, ended: null, ...o });
+	const pview = (o = {}, settings = {}) => ({ id: P, state: "fresh", problem: null, settings: { name: "ballast", path: "/p", ...settings }, ...o });
+
+	test("a fresh view of a followed project names its checkout and id", () => {
+		expect(checkoutFor(feed(), pview())).toEqual({ path: "/p", project: P });
+	});
+
+	test("disconnected, ended, unregistered, missing, stale or unread: refused with the next step, never the cached path", () => {
+		const why = (f, v) => { const r = checkoutFor(f, v); expect(r).not.toHaveProperty("path"); return r.why; };
+		expect(why(feed({ down: "no answer" }), pview())).toMatch(/daemon isn't answering.*nothing was read or changed.*once it reconnects/);
+		expect(why(feed({ ended: "the daemon was replaced" }), pview())).toMatch(/isn't being followed \(the daemon was replaced\).*Open it again/);
+		expect(why(undefined, pview())).toMatch(/isn't being followed/);
+		expect(why(feed({ state: null }), pview())).toMatch(/isn't being followed/);
+		expect(why(feed(), null)).toBe("This project is no longer registered: nothing was read or changed.");
+		expect(why(feed(), pview({ state: "missing", problem: "/p holds another project" }))).toBe(`Its checkout is missing (/p holds another project): nothing was read or changed. Point it at where its checkout is now (roundhouse projects set ${P} --path <dir>), then try again.`);
+		expect(why(feed(), pview({ state: "stale", problem: "can't read ballast" }))).toMatch(/view is stale \(can't read ballast\).*read afresh/);
+		expect(why(feed(), pview({ state: "reading" }))).toMatch(/not read yet/);
+		expect(why(feed(), pview({}, { path: null }))).toMatch(/checkout isn't known/);
 	});
 });
 

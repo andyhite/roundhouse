@@ -41,12 +41,16 @@
 //     finding with stale: its owner's digest moved since), error? }]) }.
 //   issue <id> finding … the evaluator's write of one round's finding (recordFinding; findingUsage below), exit codes below.
 //   issue --labels               the project's label names, a JSON array.
+// --project <uuid> (first, before the id or --labels): the project the caller means. Before anything is read or written, the
+// checkout this runs in must hold that identity (projectState, read only: a moved checkout with the same id passes); else
+// exit 1 with why and nothing read or changed. The Project view passes it on every read and edit, so a path another
+// project has taken since its view was read can't send a comment or a read to the wrong project.
 // A failed kata call, an id kata doesn't know (or another project's: refs with a `#` are refused) exits 1 with one line on
 // stderr and nothing on stdout. Except for evaluator findings, the writes are yours, whatever this terminal's KATA_AUTHOR and KATA_TEAMMATE say: the block
 // may run in a session's pane, and a comment must never be signed with a loop role.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkoutOf, projectState, readStateDir } from "../runtime/project-state.ts";
+import { checkoutOf, isUuid, projectState, readStateDir } from "../runtime/project-state.ts";
 import { runCommand, commands } from "../runtime/command.ts";
 import { markdownTree } from "./markdown.ts";
 import type { RunCommand } from "../runtime/command.ts";
@@ -71,7 +75,7 @@ import { verificationOf } from "./projection.ts";
 import type { DepartedRead } from "./criteria.ts";
 import { FindingError, findingsView, recordFinding } from "./findings.ts";
 
-const usage = "usage: roundhouse issue <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue --labels";
+const usage = "usage: roundhouse issue [--project <uuid>] <id> --json | issue <id> criteria --json | issue <id> comment -m <text> [--reply c:<handle>] | issue <id> label add|rm <label> | issue <id> blocked-by add|rm <blocker> | issue <id> publication --rev <digest> [--integration <v>] [--publish <v>] [--auto-merge <v>] [--branch <v>] | issue <id> findings --json | issue <id> finding … (roundhouse issue <id> finding --help) | issue [--project <uuid>] --labels";
 const findingUsage = `usage: roundhouse issue <id> finding (--criterion <criterion> | --issue) --result passed|failed -m <reason> --commit <sha> --round <n>
   --attempt <run> --op <id> [--artifact <.evidence/file>]... [--command <cmd> --exit <code>]... [--json]
 Record the evaluator's finding for one round, on a criterion or on the issue (cross-cutting proof), with at least one piece of
@@ -222,6 +226,15 @@ async function planning(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv): P
 	} catch (e) { return { error: messageOf(e).split("\n")[0] }; }
 }
 
+// Why the checkout cwd is in isn't project want, or null when it is.
+async function notProject(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv, want: string): Promise<string | null> {
+	const checkout = await checkoutOf(run, cwd, env);
+	if (!checkout) return `${cwd} isn't in a git repo, so it isn't project ${want}.`;
+	const s = await projectState(checkout, { env });
+	if (!s.ok) return `${s.root} can't be confirmed as project ${want}: ${s.why}. ${s.next}`;
+	return s.id === want ? null : `${s.root} is project ${s.id} now, not ${want}: its checkout moved or was replaced. Point ${want} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again.`;
+}
+
 export interface IssueDeps {
 	argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; stdout?: (text: string) => void; stderr?: (text: string) => void;
 }
@@ -232,7 +245,15 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	delete env.KATA_AUTHOR;
 	const { must, kata } = commands(run, { cwd, env, timeout: 20_000 });
 	const line = (e: unknown) => messageOf(e).split("\n").find((l) => l.trim()) ?? String(e);
-	const args = argv.slice(1);
+	let args = argv.slice(1);
+	// only first, so a comment's text that reads --project stays text
+	if (args[0] === "--project") {
+		const want = args[1];
+		if (!isUuid(want)) { stderr(`${usage}\n--project takes the project's id, a lowercase UUID.`); return 2; }
+		args = args.slice(2);
+		const why = await notProject(run, cwd, env, want);
+		if (why) { stderr(`${why} Nothing was read or changed.`); return 1; }
+	}
 	if (args.length === 1 && args[0] === "--labels") {
 		try {
 			const labels = await kata("labels");
