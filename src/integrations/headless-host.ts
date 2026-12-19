@@ -4,7 +4,9 @@
 // it writes the attempt's folder (headless/worker.ts: spec.json, then the owner's own files), starts the owner by argv
 // and reads what the owner leaves. The handle is the attempt's launch token, the folder workerDir(statusDir, token).
 // An attempt is "started" once its owner holds owner.lock or has written owner.json; a folder with only spec.json is
-// an owner that never came, so no process is followed there.
+// an owner that never came, so no process is followed there. The owner saves owner.json before it spawns omp and
+// `ended` before it removes owner.lock, so a dead owner with no record never ran omp, and one with a record may have.
+// Liveness is always asked before the record is read: an owner that ends between the two is seen ended, not lost.
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { errCode, isRecord } from "../runtime/files.ts";
@@ -87,14 +89,18 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 
 		const deadline = time.now() + launchTimeout;
 		for (;;) {
-			let rec: OwnerRecord | null = null;
-			try { rec = readRecord(dir); } catch { /* torn or unreadable: look again */ }
-			if (rec?.status === "failed") throw new Error(`the owner couldn't start omp (failed): ${rec.failed ?? "no reason given"}`);
-			if (rec && rec.launches.length > 0) return token;
 			let lock: ProcessId | null = null;
 			try { lock = readLock(dir); } catch { /* look again */ }
-			if (await alive(lock ?? { pid, start: null }) === "dead") {
+			const owner = await alive(lock ?? { pid, start: null });
+			let rec: OwnerRecord | null = null, unreadable = false;
+			try { rec = readRecord(dir); } catch { unreadable = true; } // torn or unreadable: look again
+			if (rec?.status === "failed") throw new Error(`the owner couldn't start omp (failed): ${rec.failed ?? "no reason given"}`);
+			if (rec && rec.launches.length > 0) return token;
+			if (owner === "dead") {
 				const log = tail(f.log);
+				// No record: it died before it could spawn omp, a failure like any other. A record (or one that can't be read)
+				// means omp may have run: unknown, so the claim is kept and only the token's folder (carrying) is followed.
+				if (rec || unreadable) throw Object.assign(new Error(`the owner died while starting omp, which may have run${log ? `: ${log}` : ""}`), { unknown: true });
 				throw new Error(`the owner exited before omp started${log ? `: ${log}` : ""}`);
 			}
 			if (time.now() >= deadline) throw Object.assign(new Error(`timed out launching it (${launchTimeout} ms)`), { timedOut: true });
@@ -134,12 +140,14 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 		} catch { return "unknown"; }
 	}
 
-	// The outcome once the owner says so, null while it is still running (or can't be read).
+	// The outcome once the owner says so or is gone, null while it is still running (or can't be asked).
 	async function outcome(handle: string): Promise<number | BlockedExit | null> {
-		const dir = dirOf(handle), f = workerFiles(dir);
+		const dir = dirOf(handle);
 		if (closedIn(dir)) return -1;
+		const lock = readLock(dir);
+		const owner = lock ? await alive(lock) : null;
 		const rec = readRecord(dir);
-		if (!rec) return has(f.lock) ? null : -1; // nothing ever started
+		if (!rec) return lock && owner !== "dead" ? null : -1; // nothing started, or its owner died before it could spawn omp
 		if (rec.status === "failed") return 1;
 		if (rec.status === "blocked") return blocked(dir, rec.owner.pid, `The attempt's processes can't be proven gone (${rec.cleanup?.why.join("; ") || "no reason recorded"}).`);
 		if (rec.ended) {
@@ -147,8 +155,8 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 			if (rec.status === "finished") return code ?? 1;
 			return code !== null && code > 0 ? code : 1; // uncertain is never 0
 		}
-		const lock = readLock(dir);
-		if (lock && await alive(lock) === "dead") return blocked(dir, lock.pid, `The attempt's owner was lost: it is gone without ending the attempt.`);
+		if (!lock) return blocked(dir, rec.owner.pid, `The attempt's owner lock is gone but its owner never ended the attempt.`);
+		if (owner === "dead") return blocked(dir, lock.pid, `The attempt's owner was lost: it is gone without ending the attempt${rec.launches.length ? "" : ", after it may have started omp"}.`);
 		return null;
 	}
 	async function exit(rec: Pick<RunRecord, "tab" | "statusFile">): Promise<number | BlockedExit> {

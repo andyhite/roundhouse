@@ -9,6 +9,8 @@
 //   reuse(handle)         the folder's record now names another attempt, as another launch's owner would leave
 //   shellIn(handle)       the same: a folder that no longer shows this attempt's token (the host has no shell to run in)
 //   launches()            the owners that launched omp (or started and hung); closed() the folders with a closed marker
+//   dieNext(saved)        the next owner dies while starting: after its lock (saved false: no record, so omp never ran)
+//                         or after its pre-spawn "starting" record (saved true: omp may have run)
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeHeadlessHost } from "../../src/integrations/headless-host.ts";
@@ -17,7 +19,7 @@ import { workerDir, workerFiles, workersDir } from "../../src/integrations/headl
 const answer = (code, out = "") => ({ code, out, err: "", signal: null, timedOut: false });
 
 export function headlessHostWorld() {
-	let lost = false, timeout = null, hang = 0, launched = 0, pids = 100, statusDir = null;
+	let lost = false, timeout = null, die = null, hang = 0, launched = 0, pids = 100, statusDir = null;
 	const table = new Map(), others = new Map(); // owner pid → its start; handle → the attempt its record names now
 	const startOf = (pid) => `Mon Dec 18 10:00:${String(pid % 60).padStart(2, "0")} 2026`;
 	const recordOf = (handle, pid, over) => ({
@@ -34,6 +36,7 @@ export function headlessHostWorld() {
 			try { return handles().filter((h) => existsSync(workerFiles(workerDir(statusDir, h)).closed)); } finally { if (lost) chmodSync(workersDir(statusDir), 0o000); }
 		},
 		timeoutNext: (created) => { timeout = { created }; },
+		dieNext: (saved) => { die = { saved }; },
 		lose: () => { lost = true; chmodSync(workersDir(statusDir), 0o000); },
 		restore: () => { lost = false; chmodSync(workersDir(statusDir), 0o755); },
 		exit: (handle, status) => {
@@ -54,6 +57,13 @@ export function headlessHostWorld() {
 			const spawnOwner = (argv) => {
 				const spec = JSON.parse(readFileSync(argv[4], "utf8")), pid = pids += 10, dirOf = workerDir(statusDir, spec.attempt), f = workerFiles(dirOf);
 				owners.set(spec.attempt, pid);
+				if (die) { // its lock and perhaps its record, then gone: ps never finds its pid
+					const d = die;
+					die = null;
+					writeFileSync(f.lock, `${pid} ${startOf(pid)}`);
+					if (d.saved) { launched++; write(spec.attempt, recordOf(spec.attempt, pid, { status: "starting", launches: [] })); }
+					return { pid };
+				}
 				table.set(pid, startOf(pid));
 				const t = timeout;
 				timeout = null;

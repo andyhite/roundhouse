@@ -1,10 +1,12 @@
 // The headless host's own decisions (src/integrations/headless-host.ts): how the owner's files map to an exit, what a
 // launch waits for and what it writes for the owner. In-process on a real temp folder, a fake clock and a fake ps.
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { makeHeadlessHost } from "../../../src/integrations/headless-host.ts";
 import { workerDir, workerFiles } from "../../../src/integrations/headless/worker.ts";
+import { claimAndLaunch, lifecycleWorld } from "../../support/host-lifecycle.js";
+import { headlessHostWorld } from "../../support/headless-host-world.js";
 import { scratchDir } from "../../support/loop-fixture.js";
 
 const START = "Mon Dec 18 10:00:00 2026";
@@ -175,5 +177,94 @@ describe("headless host observation", () => {
 			await expect(t.host.carrying("tok")).rejects.toThrow();
 			await expect(t.host.at(["/wt"])).rejects.toThrow();
 		} finally { chmodSync(workers, 0o755); }
+	});
+});
+
+// Each boundary where an owner can die while it starts or ends, as the files it leaves there (owner.ts's write order):
+// its pid never in ps (dead) unless a case says so.
+describe("headless host owner loss", () => {
+	const lockOf = (t) => writeFileSync(t.f.lock, `900 ${START}`);
+	// An owner that writes what it would at spawnOwner (its lock, then maybe its record), then dies.
+	const dying = (write) => ({ spawnOwner: (argv) => { const dir = dirname(argv[4]); write(workerFiles(dir), dir); return { pid: 900 }; } });
+	const recordAt = (f, r) => writeFileSync(f.record, JSON.stringify({ attempt: "tok", owner: { pid: 900, start: START }, socket: "", launches: [], status: "starting", outcome: null, cleanup: null, ...r }));
+
+	test("dead after its lock, before any record: omp never ran, so the launch fails as any other, and a recovering loop's exit is -1", async () => {
+		const t = setup(dying((f) => writeFileSync(f.lock, `900 ${START}`)));
+		const e = await t.host.launch({ cwd: "/wt", invocation: inv(), id: "g1" }).catch((x) => x);
+		expect(e.message).toContain("exited before omp started");
+		expect([e.unknown, e.timedOut]).toEqual([undefined, undefined]);
+		expect(await t.exit()).toBe(-1);
+	});
+
+	test("dead after its pre-spawn record: the launch is unknown (omp may have run), carrying finds it, and its exit is blocked, not a wait", async () => {
+		const t = setup(dying((f) => { writeFileSync(f.lock, `900 ${START}`); recordAt(f, {}); }));
+		const e = await t.host.launch({ cwd: "/wt", invocation: inv(), id: "g1" }).catch((x) => x);
+		expect(e.unknown).toBe(true);
+		expect(e.message).toContain("may have run");
+		expect(await t.host.carrying("tok")).toEqual(["tok"]);
+		const out = await t.exit();
+		expect(out.blocked).toContain("owner was lost");
+		expect(out.blocked).toContain("may have started omp");
+		expect(out.blocked).toContain(t.dir);
+		expect(out.blocked).toContain(`remove ${t.f.lock} only once`);
+	});
+
+	test("dead with an unreadable record: unknown, never an ordinary failure", async () => {
+		const t = setup(dying((f) => { writeFileSync(f.lock, `900 ${START}`); writeFileSync(f.record, "{torn"); }));
+		await expect(t.host.launch({ cwd: "/wt", invocation: inv(), id: "g1" })).rejects.toMatchObject({ unknown: true });
+	});
+
+	test("an owner that finishes between the host's reads and its liveness check is seen ended, at launch and after", async () => {
+		let f = null;
+		const complete = async () => { if (f) { recordAt(f, done(0)); rmSync(f.lock, { force: true }); } return { code: 1, out: "" }; }; // ends, then ps finds it gone
+		const t = setup({ run: complete, spawnOwner: (argv) => { f = workerFiles(dirname(argv[4])); writeFileSync(f.lock, `900 ${START}`); return { pid: 900 }; } });
+		expect(await t.host.launch({ cwd: "/wt", invocation: inv(), id: "g1" })).toBe("tok");
+		expect(await t.exit()).toBe(0);
+
+		const u = setup({ run: async () => { u.record(done(0)); rmSync(u.f.lock, { force: true }); return { code: 1, out: "" }; } });
+		launched(u); u.record({}); lockOf(u);
+		expect(await u.exit()).toBe(0);
+	});
+
+	test("a lock with no record waits while its owner lives, then answers -1 once it is dead; a record that never ended with no lock is blocked", async () => {
+		const t = setup(); launched(t); lockOf(t); t.ps.set(900, START);
+		let n = 0;
+		t.tick(() => { if (++n === 3) t.ps.delete(900); });
+		expect(await t.exit()).toBe(-1);
+		expect(n).toBeGreaterThanOrEqual(3);
+
+		const g = setup(); launched(g); g.record({});
+		expect((await g.exit()).blocked).toContain("lock is gone");
+		const e = setup(); launched(e); e.record(done(0)); lockOf(e); // ended, then died before it removed its lock
+		expect(await e.exit()).toBe(0);
+	});
+
+	test("the loop: dead after its record keeps the claim, launches once and blocks with the folder to check, across a restart; dead before it releases", async () => {
+		const w = lifecycleWorld(headlessHostWorld()), loop = w.loop();
+		await loop.start();
+		w.hostWorld.dieNext(true);
+		const { rec } = await claimAndLaunch(loop);
+		await w.until(() => loop.records().find((r) => r.id === "g1")?.state === "blocked", "the run blocked");
+		const saved = loop.records().find((r) => r.id === "g1");
+		expect(saved.reason).toContain("owner was lost");
+		expect(saved.reason).toContain("Attempt folder:");
+		expect([w.claims(), w.hostWorld.launches(), w.releases(), w.removals(), w.kata.issue.owner]).toEqual([1, 1, 0, 0, "generator"]);
+		loop.stop();
+		const next = w.loop();
+		await next.start();
+		await next.runs.recover(next.records());
+		await w.until(() => true, "");
+		expect(next.pending.has(rec.runId)).toBe(true);
+		expect([w.claims(), w.hostWorld.launches(), w.releases()]).toEqual([1, 1, 0]);
+		next.stop();
+
+		const v = lifecycleWorld(headlessHostWorld()), pre = v.loop();
+		await pre.start();
+		v.hostWorld.dieNext(false);
+		const { launched: l } = await claimAndLaunch(pre);
+		expect(l).toBe(false); // a failure like any other: fill gives the claim back (runs.ts), nothing is blocked
+		expect(pre.records().find((r) => r.id === "g1")?.state).not.toBe("blocked");
+		expect(v.hostWorld.launches()).toBe(0);
+		pre.stop();
 	});
 });

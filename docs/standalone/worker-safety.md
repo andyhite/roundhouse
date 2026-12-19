@@ -238,6 +238,13 @@ loop refuses to start, nothing claimed). It keeps the contract above, with these
   compiled from `proc.c` with `cc` once per source into `<state home>/bin/`. A launch is done once the owner records
   omp's start; an owner that can't start omp records `failed`, removes its lock and ends, so a failed launch leaves no
   process. A launch with no answer in 30 s is a timeout: the loop adopts it later only by its launch token.
+- **Write order.** The owner writes its lock whole (never empty), saves `owner.json` before it spawns omp, and saves
+  `ended` before it removes its lock. So an owner that died with no record never ran omp, and its launch fails like any
+  other (the claim is released). One that died with a record (or an unreadable one) may have: the launch is `unknown`,
+  the loop adopts the attempt only by its launch token, keeps its claim and blocks it as a lost owner, never launching
+  it again. Following an attempt, the host asks whether the owner lives before it reads the record, so an owner that
+  ends between the two is seen ended, not lost; a dead owner never leaves the loop waiting, and a record that never
+  ended with no lock left blocks the run too.
 - **Bounded output.** Each launch's stderr keeps 1 MiB and the journal 32 MiB. Past them omp's output is counted in the
   record (`dropped`), not kept; owner events are always journaled, and attached clients still get every frame.
 - **Outcomes.** A clean exit finalizes as any session does. An uncertain exit whose cleanup was proven (`replaceable`)

@@ -22,7 +22,9 @@
 //   `recover` with ack "uncertain"; the reopened session gets no prompt until an explicit `continue`.
 // - Bounded files: each launch's stderr keeps spec.stderrCap bytes and the journal spec.journalCap; past it omp's output is
 //   counted (record.dropped) not kept, owner events are still journaled, and attached clients still get every frame.
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+// - Write order, so a reader of a dead owner's files knows what it may have left: owner.lock appears whole; owner.json is
+//   saved before omp is spawned (a record means omp may have run); `ended` is saved before owner.lock is removed.
+import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { isRecord } from "../../runtime/files.ts";
 import { rpcFrameRefusal } from "../omp-rpc.ts";
@@ -66,7 +68,10 @@ function ownerMain(spec: OwnerSpec): void {
 	const me: ProcessId = { pid: process.pid, start: startOf(process.pid) };
 
 	// ── one owner per attempt ──────────────────────────────────────────────────────────────
-	try { closeSync(openSync(files.lock, "wx")); writeFileSync(files.lock, `${me.pid} ${me.start}`); } catch {
+	// The lock appears whole or not at all (link fails when it exists): a reader never sees it empty.
+	const lockTmp = `${files.lock}.${me.pid}`;
+	try { writeFileSync(lockTmp, `${me.pid} ${me.start}`); linkSync(lockTmp, files.lock); rmSync(lockTmp, { force: true }); } catch {
+		rmSync(lockTmp, { force: true });
 		let why: string;
 		try {
 			const holder = readLock(spec.dir);
@@ -137,6 +142,9 @@ function ownerMain(spec: OwnerSpec): void {
 
 	function launch(resume: boolean): void {
 		const index = record.launches.length;
+		// Saved before the spawn: from here omp may run, so an owner that dies before it records the launch leaves a record
+		// saying it may have started one (the host reads that as uncertain, never as a launch that never happened).
+		save();
 		let p: Omp;
 		try {
 			// The loop's environment is the owner's own (inherited); the spec adds only the launch overlay.
@@ -203,8 +211,9 @@ function ownerMain(spec: OwnerSpec): void {
 
 	function finish(): void {
 		clearInterval(sampler); clearInterval(hbTimer); clearTimeout(lingerTimer);
-		if (record.status !== "blocked") rmSync(files.lock, { force: true }); // blocked keeps the attempt claimed for a person
+		// The end is on disk before the lock goes: a reader that finds no lock always finds the record ended.
 		record.ended = now(); save();
+		if (record.status !== "blocked") rmSync(files.lock, { force: true }); // blocked keeps the attempt claimed for a person
 		journal({ owner: "end", status: record.status });
 		server.stop(true); rmSync(spec.socket, { force: true });
 		setTimeout(() => process.exit(0), 100);

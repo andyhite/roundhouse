@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { makeHeadlessHost } from "../../src/integrations/headless-host.ts";
 import { ensureHelper } from "../../src/integrations/headless/helper.ts";
 import { workerDir, workerFiles } from "../../src/integrations/headless/worker.ts";
@@ -38,9 +38,9 @@ d("the headless stdio owner", () => {
 	});
 
 	// Starts an owner for a new attempt the way the host does (helper exec-disclaimed, a session of its own) and resolves its
-	// handles; `over` adjusts the spec (argv, caps), `script` is the fake omp's.
-	function start(name, script, over = {}) {
-		const dir = join(tmp, name), files = workerFiles(dir);
+	// handles; `over` adjusts the spec (argv, caps), `script` is the fake omp's, `ownerEnv` the owner's environment.
+	function start(name, script, over = {}, ownerEnv = process.env) {
+		const dir = over.dir ?? join(tmp, name), files = workerFiles(dir);
 		mkdirSync(dir);
 		writeFileSync(join(tmp, `${name}.script.json`), JSON.stringify(typeof script === "function" ? script(files) : script));
 		const spec = {
@@ -50,7 +50,7 @@ d("the headless stdio owner", () => {
 			helper, heartbeatMs: 200, sampleMs: 200, lingerMs: 0, stderrCap: 1 << 20, journalCap: 1 << 24, ...over,
 		};
 		writeFileSync(files.spec, JSON.stringify(spec));
-		const run = () => spawn(helper, ["exec-disclaimed", process.execPath, OWNER, files.spec], { detached: true, stdio: ["ignore", "ignore", "ignore"] });
+		const run = () => spawn(helper, ["exec-disclaimed", process.execPath, OWNER, files.spec], { detached: true, stdio: ["ignore", "ignore", "ignore"], env: ownerEnv });
 		const child = run();
 		const exit = new Promise((r) => child.once("exit", (code) => r(code)));
 		const o = { dir, files, spec, child, exit, record: () => readJson(files.record), run, journal: () => (existsSync(files.journal) ? readFileSync(files.journal, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []) };
@@ -132,6 +132,29 @@ d("the headless stdio owner", () => {
 		expect(second.stderr).toMatch(/lost its owner/);
 		expect(readJson(o.files.record).ended).toBeUndefined(); // an owner that never ended says so
 	}, 60_000);
+
+	test("an owner killed by the omp it just spawned left its record first, and the host blocks the attempt as lost", async () => {
+		const dir = join(tmp, "st", "workers", "early"), bin = join(tmp, "slow-ps");
+		mkdirSync(dirname(dir), { recursive: true });
+		mkdirSync(bin);
+		// The owner asks ps for omp's start right after the spawn: a slow ps holds it there, so only a record saved
+		// before the spawn can be on disk when omp starts.
+		writeFileSync(join(bin, "ps"), "#!/bin/sh\n/bin/sleep 1\nexec /bin/ps \"$@\"\n", { mode: 0o755 });
+		// omp's first act: copy what the owner had saved by then, and kill its owner (its parent) before anything else
+		const o = start("early", {}, { dir, argv: ["/bin/sh", "-c", `/bin/cp "${join(dir, "owner.json")}" "${join(dir, "at-spawn.json")}"; kill -KILL $PPID; exec /bin/sleep 1`, "sh"] }, { ...process.env, PATH: `${bin}:${process.env.PATH}` });
+		await o.exit;
+		expect(readJson(join(dir, "at-spawn.json"))).toMatchObject({ attempt: "early", status: "starting", launches: [] });
+		expect(o.record().ended).toBeUndefined();
+		expect(existsSync(o.files.lock)).toBe(true);
+		const host = makeHeadlessHost({
+			statusDir: join(tmp, "st"), platform: "darwin", uid: process.getuid(), tool: ROOT, env: {}, helper: () => helper, spawnOwner: () => { throw new Error("no launch here"); },
+			run: async (cmd) => { const r = spawnSync(cmd[0], cmd.slice(1)); return { code: r.status, out: r.stdout.toString(), err: "", signal: null, timedOut: false }; },
+			time: { now: Date.now, sleep: (ms) => pause(ms) }, ms: (n) => n, alert: () => {},
+		});
+		const out = await host.exit({ tab: "early", statusFile: null });
+		expect(out.blocked).toContain("owner was lost");
+		expect(out.blocked).toContain(dir);
+	}, 30_000);
 
 	test("an unreadable spec starts nothing: exit 2", () => {
 		const bad = join(tmp, "bad.json");
