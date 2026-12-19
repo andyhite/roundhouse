@@ -3,7 +3,7 @@
 // this only once the renderer exists. The whole tree is rebuilt from the views (./feeds.ts) and the navigation state
 // (./state.ts) on every change, key and resize, so a relayout or Back restores selection and focus from state, never
 // from the tree.
-// - Below 80×24 nothing but that floor is drawn; width classes (wide ≥ 120, mid 100–119, narrow < 100) pick the layout.
+// - Below 80×24 nothing but that floor is drawn and nothing but quit and resize is heard; width classes (wide ≥ 120, mid 100–119, narrow < 100) pick the layout.
 // - The focused region's selected row is marked ▌, a selected row in an unfocused region ▏, so focus shows without colour.
 // - Banners say when what is shown may be stale: the daemon is down or was replaced, the watch ended, the project's own
 //   read is stale or its checkout missing, or the project is no longer registered.
@@ -759,7 +759,13 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		after();
 	}
 
+	// Below the floor only the notice is drawn, so no key or paste may reach `press`: an invisible Enter would run an
+	// edit. Quit stays (Ctrl+C; q too unless it would be typed into a hidden dialog or search) and resize redraws; the
+	// nav, so a draft and its focus, is untouched and shows again at the floor.
+	const hidden = () => !fits(r.width, r.height);
+	const mayQuit = (k: KeyEvent) => { const p = top(nav); return (k.ctrl && k.name === "c") || (k.name === "q" && !k.ctrl && !k.meta && !(p.kind === "project" && (p.dialog || p.find))); };
 	r.keyInput.on("keypress", (k: KeyEvent) => guard(() => {
+		if (hidden()) { if (mayQuit(k)) quit(0); return; }
 		for (const f of feeds.values()) f.generation = false; // the restart note is seen once something is pressed
 		const out = press(nav, k, ctx(widthOf(r.width)));
 		if (out.quit) { quit(0); return; }
@@ -778,6 +784,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	})());
 	// A paste is one edit: a field that takes free text keeps its line breaks, a single-line one makes them spaces (state.ts).
 	r.keyInput.on("paste", (e: { bytes: Uint8Array }) => guard(() => {
+		if (hidden()) return;
 		const out = press(nav, { name: "paste", sequence: new TextDecoder().decode(e.bytes) }, ctx(widthOf(r.width)));
 		nav = out.nav;
 		draw();

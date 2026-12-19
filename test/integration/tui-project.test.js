@@ -657,4 +657,35 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 60_000);
+
+	test("below 80×24 no key or paste reaches the hidden dialog; the draft and focus return at the floor, and one send follows", async () => {
+		const w = await world(), t = await w.open(140, 42);
+		await t.waitFor("Window restoration");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		await t.send("c");
+		await t.send("kept draft");
+		await t.send(KEY.tab); // focus on Post
+		await t.waitFor("▌[ Post ]");
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24 (now 70×20)");
+		await t.send(KEY.enter); // the invisible Post
+		await t.send("\x1b[200~pasted\x1b[201~", 150);
+		await t.send("x");
+		await t.send(KEY.esc);
+		await t.settle(300);
+		expect(w.kata.read().writes).toEqual([]);
+		expect(t.screen()).not.toContain("Posted");
+		await t.resize(140, 42);
+		await t.waitFor("▌[ Post ]"); // the dialog, its draft and its focus as they were
+		expect(t.screen()).toContain("kept draft");
+		expect(t.screen()).not.toContain("pasted");
+		await t.send(KEY.enter);
+		await t.waitFor("Posted your comment on n601.");
+		expect(w.kata.read().writes).toEqual([["comment", "n601", "kept draft", null]]);
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24");
+		await t.send(KEY.ctrlC); // quit is kept below the floor
+		expect(await t.exited).toBe(0);
+	}, 60_000);
 });
