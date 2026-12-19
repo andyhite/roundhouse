@@ -1,0 +1,275 @@
+// src/views/service.ts and the shared subscriber (src/views/client.ts) in this process, on a fake registry, supervisor,
+// repo reads and clock, wired through in-memory connections that deliver each notification as it is sent (so a
+// snapshot's answer and the changes after it can arrive in either order). A connection can lose a frame (a gap), be
+// full (a slow client) or close (a reconnect, a replaced daemon). The real socket is in test/src/views/socket.test.js.
+import { describe, expect, test } from "bun:test";
+import { DaemonError } from "../../../src/daemon/client.ts";
+import { MethodError, rpcError } from "../../../src/daemon/protocol.ts";
+import { subscribe, watchViews } from "../../../src/views/client.ts";
+import { makeViews } from "../../../src/views/service.ts";
+
+const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222";
+const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+
+function world({ instance = "inst-1" } = {}) {
+	let t = 1_000_000;
+	const timers = [];
+	const members = [A, B].map((id, i) => ({ id, name: null, slots: 2, host: "tern", added: "2026-12-18T00:00:00Z", shown: i ? "beta" : "alpha", path: `/x/${i ? "beta" : "alpha"}`, status: "ok", why: null, intent: null }));
+	const loops = {};
+	const loopOf = (id) => (loops[id] ??= { desired: { revision: 0, run: false, mode: "continuous", paused: false }, observed: { stale: false, act: null, alive: false } });
+	const repos = {}; // id -> what the next read returns (or throws)
+	const reads = [], acts = [];
+	const repoOf = (id) => repos[id] ?? { dir: `/x/${id}`, name: id, listed: true, status: null, error: null, waiting: [] };
+	const deps = {
+		instance, env: { HOME: "/home" }, now: () => t,
+		timer: (ms, fn) => { const x = { at: t + ms, fn, dead: false }; timers.push(x); return () => { x.dead = true; }; },
+		list: async () => ({ revision: 1, projects: members.map((m) => ({ ...m })) }),
+		loops: async () => ({ loops: Object.entries(loops).map(([id, l]) => ({ id, desired: { ...l.desired }, observed: { ...l.observed } })) }),
+		read: async (path, id) => { reads.push(id); const r = repoOf(id); if (r instanceof Error) throw r; return structuredClone(r); },
+		act: async (kind, ask) => {
+			acts.push({ kind, ...ask });
+			const l = loopOf(ask.id);
+			if (ask.revision !== l.desired.revision) throw new MethodError(rpcError("stale", "loop moved"));
+			l.desired = { ...l.desired, revision: l.desired.revision + 1, run: kind === "start" || (l.desired.run && !["drain", "detach"].includes(kind)), paused: kind === "pause" ? true : kind === "resume" ? false : l.desired.paused };
+			return { id: ask.id, did: kind === "start" ? "started" : kind, revision: l.desired.revision };
+		},
+	};
+	for (const id of [A, B]) loopOf(id);
+	const make = (over = {}) => makeViews({ ...deps, ...over });
+	const advance = async (ms) => { t += ms; for (const x of timers.filter((x) => !x.dead && x.at <= t)) { x.dead = true; x.fn(); } await flush(); };
+	return { members, loops, repos, reads, acts, make, advance, deps };
+}
+
+// An in-memory connection to views: a writer unless role says otherwise. lose(n): the next n notifications are
+// "sent" but never arrive (a gap). full: notify refuses (a slow client) until drain().
+function wire(views, { instance = "inst-1", client = "cli", role = "writer" } = {}) {
+	const listeners = [], closers = [], sinkClosers = [], drains = [];
+	let lost = 0, closed = false;
+	const got = [];
+	const sink = {
+		id: Math.random(), full: false,
+		notify: (method, params) => {
+			if (closed || sink.full) return false;
+			if (lost > 0) { lost--; return true; }
+			got.push({ method, params: structuredClone(params) });
+			for (const f of listeners) f(method, structuredClone(params));
+			return true;
+		},
+		onClose: (fn) => sinkClosers.push(fn), onDrain: (fn) => drains.push(fn),
+	};
+	const session = { hello: { client, role, release: "1", token: "", protocol: { min: 1, max: 1 } }, protocol: 1, conn: sink };
+	const conn = {
+		hello: { instance, protocol: 1, release: "1", pid: 1, role, capabilities: [] },
+		call: async (method, params = {}) => {
+			if (closed) throw new DaemonError("unavailable", "closed");
+			const m = views.methods[method];
+			if (m.access === "write" && role !== "writer") throw new DaemonError("refused", "connect as a writer");
+			try { return structuredClone(await m.run(params, session)); } catch (e) {
+				if (e instanceof MethodError) throw new DaemonError(e.error.data.kind, e.error.message, e.error.data.next);
+				throw e;
+			}
+		},
+		close: () => { if (closed) return; closed = true; for (const f of sinkClosers) f(); for (const f of closers) f(new DaemonError("unavailable", "the daemon closed the connection")); },
+		onNotify: (fn) => listeners.push(fn), onClose: (fn) => closers.push(fn),
+	};
+	return { conn, sink, got, lose: (n) => { lost = n; }, drain: () => { sink.full = false; for (const f of drains.splice(0)) f(); } };
+}
+const kindOf = (p) => p.then(() => null, (e) => e.kind ?? e.message);
+const strip = (s) => s.projects.map(({ at, ...p }) => p);
+
+describe("shared views", () => {
+	test("two subscribers see the same projects, state and enabled actions, and both get each change", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const one = wire(v), two = wire(v, { client: "tern" });
+		const s1 = await subscribe(one.conn, { scope: "dashboard" }, () => {}), s2 = await subscribe(two.conn, { scope: "dashboard" }, () => {});
+		expect(strip(s1.state())).toEqual(strip(s2.state()));
+		expect(s1.state().projects.map((p) => [p.settings.name, p.state, p.actions.start.enabled, p.actions.drain])).toEqual([
+			["alpha", "fresh", true, { enabled: false, why: "its loop isn't running" }], ["beta", "fresh", true, { enabled: false, why: "its loop isn't running" }]]);
+		// another client starts alpha's loop through the views: both see it, with the receipt, at once
+		const basis = s1.state().projects[0].basis;
+		const r = await one.conn.call("views.act", { id: A, action: "start", basis, op: "op-1" });
+		expect(r.receipt).toMatchObject({ op: "op-1", action: "start", outcome: "started", client: "cli" });
+		const alpha = (s) => s.state().projects.find((p) => p.id === A);
+		expect(alpha(s2).loop.desired.run).toBe(true);
+		expect(alpha(s2).receipts.map((x) => x.outcome)).toEqual(["started"]);
+		expect([alpha(s2).actions.start.enabled, alpha(s2).actions.drain.enabled, alpha(s2).actions.pause.enabled]).toEqual([false, true, true]);
+		expect(strip(s1.state())).toEqual(strip(s2.state()));
+		// a Dashboard subscription carries no project's details; a Project one does
+		expect(alpha(s1).issues).toBeUndefined();
+		const p = await subscribe(wire(v).conn, { scope: "project", id: A }, () => {});
+		expect(p.state().projects.map((x) => x.id)).toEqual([A]);
+		expect(p.state().projects[0]).toHaveProperty("decisions");
+	});
+
+	test("Kata changed elsewhere reaches subscribers on the next poll, with no client's mutation; an unchanged poll sends nothing", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		await w.advance(10_000);
+		expect(c.got).toEqual([]); // same facts: no change, though time moved
+		w.repos[B] = { dir: `/x/${B}`, name: B, listed: true, status: null, error: null, waiting: [{ id: "b1", title: "Pick a name", question: { author: "generator", at: new Date(1_000_000).toISOString(), body: "Which name?" } }] };
+		await w.advance(10_000);
+		expect(c.got.map((n) => [n.method, n.params.project.id])).toEqual([["views.changed", B]]);
+		expect(s.state().projects.find((p) => p.id === B).needs.length).toBe(1);
+	});
+
+	test("a lost change (a seq gap) makes the client take a fresh snapshot, ending equal to the daemon's", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), whys = [];
+		const s = await subscribe(c.conn, { scope: "dashboard" }, (_, why) => whys.push(why));
+		c.lose(1);
+		w.loops[A].observed.act = "starting"; await v.refresh(A); // lost
+		w.loops[B].observed.act = "starting"; await v.refresh(B); // arrives with a gap
+		await flush();
+		expect(whys).toEqual(["snapshot", "snapshot"]);
+		expect(s.state().projects.map((p) => p.loop.observed.act)).toEqual(["starting", "starting"]);
+		const fresh = await subscribe(wire(v).conn, { scope: "dashboard" }, () => {});
+		expect(strip(s.state())).toEqual(strip(fresh.state()));
+	});
+
+	test("a slow client gets nothing queued: once its backlog drains it is told to reset and takes a fresh snapshot", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), whys = [];
+		const s = await subscribe(c.conn, { scope: "dashboard" }, (_, why) => whys.push(why));
+		c.sink.full = true;
+		for (const act of ["starting", "running", "draining"]) { w.loops[A].observed.act = act; await v.refresh(A); }
+		expect(c.got).toEqual([]);
+		c.drain(); await flush();
+		expect(c.got.map((n) => [n.method, n.params.reason])).toEqual([["views.reset", "slow"]]);
+		expect(whys).toEqual(["snapshot", "snapshot"]);
+		expect(s.state().projects[0].loop.observed.act).toBe("draining");
+		// and it follows changes again
+		w.loops[A].observed.act = "running"; await v.refresh(A);
+		expect(s.state().projects[0].loop.observed.act).toBe("running");
+	});
+
+	test("a missing checkout shows its last read, labelled, with start refused and why; it recovers once the checkout is back", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const s = await subscribe(wire(v).conn, { scope: "project", id: A }, () => {});
+		Object.assign(w.members[0], { status: "missing", why: "/x/alpha doesn't exist: if it moved, relocate the project to where it is now" });
+		const readsBefore = w.reads.length;
+		await v.refresh(A);
+		const gone = s.state().projects[0];
+		expect([gone.state, gone.problem, gone.actions.start]).toEqual(["missing", w.members[0].why, { enabled: false, why: w.members[0].why }]);
+		expect(gone.summary).not.toBeNull(); // the last read, still shown
+		expect(w.reads.length).toBe(readsBefore); // nothing read from where it isn't
+		Object.assign(w.members[0], { status: "ok", why: null });
+		await v.refresh(A);
+		expect([s.state().projects[0].state, s.state().projects[0].actions.start.enabled]).toEqual(["fresh", true]);
+	});
+
+	test("a failed read shows the last one as stale; an unreconciled loop enables nothing", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const s = await subscribe(wire(v).conn, { scope: "dashboard" }, () => {});
+		w.repos[A] = new Error("kata timed out");
+		w.loops[A].observed.stale = true;
+		await v.refresh(A);
+		const a = s.state().projects[0];
+		expect([a.state, a.problem]).toEqual(["stale", "can't read alpha: kata timed out"]);
+		expect(Object.values(a.actions).every((x) => !x.enabled && x.why === "the daemon hasn't reconciled this project's loop yet")).toBe(true);
+	});
+
+	test("a project subscription never receives another project's changes; no view carries a transcript, detail reads one project's", async () => {
+		const w = world(), v = w.make();
+		w.repos[B] = { dir: `/x/${B}`, name: B, listed: true, error: null, waiting: [],
+			status: { running: true, slots: 1, main: { status: "ok" }, pending: [], recent: [], active: [{ runId: "rb", id: "b1", role: "generator", title: "T", start: 999_000, state: "running", steps: [{ tool: "bash", args: "PRIVATE-B" }] }] } };
+		await v.start(); await flush();
+		const a = wire(v), dash = wire(v);
+		await subscribe(a.conn, { scope: "project", id: A }, () => {});
+		const d = await subscribe(dash.conn, { scope: "dashboard" }, () => {});
+		w.repos[B].status.active[0].steps.push({ tool: "read", args: "PRIVATE-B2" });
+		w.loops[B].observed.act = "running";
+		await v.refresh(B);
+		expect(a.got).toEqual([]);
+		expect(dash.got.length).toBe(1);
+		expect(JSON.stringify([d.state(), dash.got])).not.toContain("PRIVATE-B");
+		const pb = await subscribe(wire(v).conn, { scope: "project", id: B }, () => {});
+		expect(JSON.stringify(pb.state())).not.toContain("PRIVATE-B");
+		expect((await a.conn.call("views.detail", { id: B, session: "rb" })).transcript).toEqual({ session: "rb", issue: "b1", role: "generator", steps: [{ tool: "bash", args: "PRIVATE-B" }, { tool: "read", args: "PRIVATE-B2" }] });
+		expect((await a.conn.call("views.detail", { id: A, session: "rb" })).transcript).toBeNull();
+	});
+
+	test("a stale view can't authorize an action: an old basis, another daemon's, or an action not enabled now does nothing", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		const old = s.state().projects[0].basis;
+		// another client starts it: the old view's basis is stale
+		await c.conn.call("views.act", { id: A, action: "start", basis: old });
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "drain", basis: old }))).toBe("stale");
+		// a view from another daemon instance, same loop state
+		const other = world({ instance: "inst-2" }), ov = other.make();
+		Object.assign(other.loops[A], structuredClone(w.loops[A]));
+		await ov.start(); await flush();
+		const foreign = (await subscribe(wire(ov).conn, { scope: "dashboard" }, () => {})).state().projects[0].basis;
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "drain", basis: foreign }))).toBe("stale");
+		// a current view, but start isn't enabled: refused, with its why
+		const now = s.state().projects[0].basis;
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: now }))).toBe("refused");
+		// a reader can't act at all
+		expect(await kindOf(wire(v, { role: "reader" }).conn.call("views.act", { id: A, action: "drain", basis: now }))).toBe("refused");
+		expect(w.acts.map((a) => a.kind)).toEqual(["start"]);
+		// the current one acts, with the loop revision it showed
+		await c.conn.call("views.act", { id: A, action: "drain", basis: now });
+		expect(w.acts.at(-1)).toMatchObject({ kind: "drain", revision: 1 });
+	});
+
+	test("a refusal from the supervisor is a receipt too, and changes nothing", async () => {
+		const w = world();
+		const v = w.make({ act: async () => { throw new MethodError(rpcError("unsupported", "the headless host isn't available yet")); } });
+		await v.start(); await flush();
+		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: s.state().projects[0].basis }))).toBe("unsupported");
+		expect(s.state().projects[0].receipts).toMatchObject([{ action: "start", outcome: "unsupported", message: "the headless host isn't available yet" }]);
+		expect(s.state().projects[0].loop.desired.run).toBe(false);
+	});
+
+	test("reconnecting to the same daemon is a fresh snapshot; to a replaced one, a new generation whose state replaces the old", async () => {
+		const w = world(), v1 = w.make({ instance: "inst-1" });
+		await v1.start(); await flush();
+		const w2 = world({ instance: "inst-2" });
+		w2.members.splice(1, 1); // beta was removed while the daemon was replaced
+		const v2 = w2.make();
+		await v2.start(); await flush();
+		const plan = [() => wire(v1, { instance: "inst-1" }), () => wire(v1, { instance: "inst-1" }), () => wire(v2, { instance: "inst-2" })];
+		const opened = [], seen = [], downs = [];
+		const ac = new AbortController();
+		let woke = () => {};
+		const done = watchViews({
+			connect: async () => { const c = plan.shift()?.(); if (!c) throw new DaemonError("unavailable", "no daemon"); opened.push(c); return c.conn; },
+			scope: { scope: "dashboard" }, signal: ac.signal, sleep: async () => {}, onDown: (e) => downs.push(e.kind),
+			onState: (s, why) => { seen.push([why, s.instance, s.projects.map((p) => p.settings.name)]); woke(); },
+		});
+		const next = () => new Promise((r) => { woke = r; });
+		await flush();
+		let wait = next(); opened[0].conn.close(); await wait;
+		wait = next(); opened[1].conn.close(); await wait;
+		ac.abort();
+		await done;
+		expect(seen).toEqual([["snapshot", "inst-1", ["alpha", "beta"]], ["snapshot", "inst-1", ["alpha", "beta"]], ["generation", "inst-2", ["alpha"]]]);
+		expect(downs).toEqual(["unavailable", "unavailable"]);
+		// a basis from the old generation is stale on the new daemon
+		const oldBasis = (await subscribe(wire(v1).conn, { scope: "dashboard" }, () => {})).state().projects[0].basis;
+		expect(await kindOf(wire(v2).conn.call("views.act", { id: A, action: "start", basis: oldBasis }))).toBe("stale"); // the watch closed its own on abort
+	});
+
+	test("a registry or loop write through the daemon refreshes the views at once", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		const wrapped = v.afterWrites({ "loops.pause": { access: "write", run: async (p) => { w.loops[p.id].desired = { ...w.loops[p.id].desired, run: true, paused: true, revision: 9 }; return {}; } } });
+		await wrapped["loops.pause"].run({ id: B }, {});
+		await flush();
+		expect(s.state().projects[1].loop.desired).toMatchObject({ paused: true, revision: 9 });
+		expect(s.state().projects[1].actions.resume.enabled).toBe(true);
+		// a project removed from the registry disappears from every subscription
+		w.members.splice(0, 1);
+		await v.sync();
+		expect(s.state().projects.map((p) => p.id)).toEqual([B]);
+	});
+});

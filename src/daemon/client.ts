@@ -1,6 +1,8 @@
 // The shared client every roundhouse interface uses to reach the per-user daemon: it finds the endpoint and token in
 // the daemon's private folder, refuses an endpoint that isn't the user's own and private (sending it nothing), says
-// hello with this release's protocol range and role, and then sends requests and matches their answers.
+// hello with this release's protocol range and role, and then sends requests and matches their answers. Notifications
+// the daemon pushes (a subscription's) go, in the order they arrive, to every onNotify listener; onClose's listeners
+// hear once why the connection ended.
 // connect({ start: true }) starts the daemon when none answers (lazy start): it spawns `roundhouse daemon run` detached
 // and waits for whichever daemon wins daemon.lock, so any number of first clients end up on one daemon. Without
 // start, a missing daemon is an `unavailable` error: a read-only command never starts one.
@@ -11,14 +13,18 @@ import { join } from "node:path";
 import { errCode, isRecord } from "../runtime/files.ts";
 import { TOOL, toolVersion } from "../runtime/tool-root.ts";
 import { daemonPaths, privacyProblem, readInfo, type DaemonInfo } from "./paths.ts";
-import { PROTOCOL, encode, frameReader, parseResponse, type ErrorKind, type Id, type Response, type Role } from "./protocol.ts";
+import { PROTOCOL, encode, frameReader, parseNotification, parseResponse, type ErrorKind, type Id, type Response, type Role } from "./protocol.ts";
 
 export class DaemonError extends Error {
 	constructor(readonly kind: ErrorKind, message: string, readonly next: string | null = null) { super(message); }
 }
 
 export interface HelloResult { protocol: number; release: string; instance: string; pid: number; role: Role; capabilities: string[] }
-export interface Connection { hello: HelloResult; info: DaemonInfo; call: (method: string, params?: Record<string, unknown>) => Promise<unknown>; close: () => void }
+export interface Connection {
+	hello: HelloResult; info: DaemonInfo; call: (method: string, params?: Record<string, unknown>) => Promise<unknown>; close: () => void;
+	onNotify: (fn: (method: string, params: Record<string, unknown>) => void) => void;
+	onClose: (fn: (why: DaemonError) => void) => void;
+}
 
 // How a lazy start runs the daemon; resolves with its exit code if it exits (75: another daemon won the lock).
 export type SpawnDaemon = (env: NodeJS.ProcessEnv) => { exited: Promise<number | null> };
@@ -65,11 +71,20 @@ async function attempt({ env = process.env, platform = process.platform, role = 
 		throw new DaemonError("unavailable", code === "ENOENT" || code === "ECONNREFUSED" ? "no daemon answers (it stopped or is starting)" : `can't reach the daemon: ${opened.message}`, START);
 	}
 	const pending = new Map<Id, (r: Response) => void>();
+	const notified: ((method: string, params: Record<string, unknown>) => void)[] = [], closers: ((why: DaemonError) => void)[] = [];
 	let closed: DaemonError | null = null;
-	const fail = (e: DaemonError) => { closed ??= e; for (const done of pending.values()) done({ jsonrpc: "2.0", id: null, error: { code: 0, message: e.message, data: { kind: e.kind, next: e.next } } }); pending.clear(); };
+	const fail = (e: DaemonError) => {
+		if (!closed) { closed = e; for (const f of closers.splice(0)) f(e); }
+		for (const done of pending.values()) done({ jsonrpc: "2.0", id: null, error: { code: 0, message: e.message, data: { kind: e.kind, next: e.next } } });
+		pending.clear();
+	};
 	const reader = frameReader((text) => {
 		const r = parseResponse(text);
-		if (!r) { fail(new DaemonError("invalid", "the daemon sent something that isn't a response")); socket.destroy(); return; }
+		if (!r) {
+			const n = parseNotification(text);
+			if (n) { for (const f of notified) f(n.method, n.params); return; }
+			fail(new DaemonError("invalid", "the daemon sent something that isn't a response")); socket.destroy(); return;
+		}
 		if (r.id === null && "error" in r) { fail(new DaemonError(r.error.data.kind, r.error.message, r.error.data.next)); return; }
 		const done = r.id === null ? undefined : pending.get(r.id);
 		if (r.id !== null) pending.delete(r.id);
@@ -95,7 +110,7 @@ async function attempt({ env = process.env, platform = process.platform, role = 
 		const h = await call("hello", { token: info.token, protocol, release, role, client });
 		if (!isRecord(h) || typeof h.protocol !== "number" || typeof h.release !== "string" || typeof h.instance !== "string" || typeof h.pid !== "number" || (h.role !== "reader" && h.role !== "writer") || !Array.isArray(h.capabilities)) throw new DaemonError("invalid", "the daemon's hello answer isn't one");
 		const hello: HelloResult = { protocol: h.protocol, release: h.release, instance: h.instance, pid: h.pid, role: h.role, capabilities: h.capabilities.filter((c): c is string => typeof c === "string") };
-		return { hello, info, call, close: () => socket.end() };
+		return { hello, info, call, close: () => socket.end(), onNotify: (fn) => { notified.push(fn); }, onClose: (fn) => { if (closed) fn(closed); else closers.push(fn); } };
 	} catch (e) {
 		socket.destroy();
 		throw e;

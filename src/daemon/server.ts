@@ -6,7 +6,9 @@
 // for the first two and a bad hello, closed. It never runs a command a client names or takes an executable or environment
 // from one (a checkout path is data: the registry resolves it with git). It serves its own lifecycle (daemon.status, daemon.stop) and what
 // `methods` adds (the project registry's projects.*, src/projects/registry-methods.ts); a method throws MethodError to
-// answer with a kind of its own (refused, stale, …), anything else is internal.
+// answer with a kind of its own (refused, stale, …), anything else is internal. A method may push notifications on its
+// connection (conn.notify, for a subscription): notify answers false, sending nothing, while more than maxBuffer bytes
+// wait to go out to that client (a slow one is never buffered for without bound); conn.onDrain says when they've gone.
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { appendFileSync, chmodSync, renameSync, rmSync, statSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -15,11 +17,15 @@ import { fileLock } from "../runtime/file-lock.ts";
 import { redact } from "../runtime/redact.ts";
 import { TOOL, toolVersion } from "../runtime/tool-root.ts";
 import { daemonPaths, ensurePrivateDir, pipeName, readInfo, socketMax, type DaemonInfo } from "./paths.ts";
-import { MAX_FRAME, PROTOCOL, MethodError, encode, errorResponse, frameReader, negotiate, parseHello, parseRequest, rpcError, type Hello, type Id, type Response, type RpcError } from "./protocol.ts";
+import { MAX_FRAME, PROTOCOL, MethodError, encode, errorResponse, frameReader, negotiate, parseHello, parseRequest, rpcError, type Hello, type Id, type Notification, type Response, type RpcError } from "./protocol.ts";
 
 // read: any client; write: a writer on the daemon's release; lifecycle: any client, so a newer CLI can stop an older daemon.
 export type Access = "read" | "write" | "lifecycle";
-export interface Method { access: Access; run: (params: Record<string, unknown>, session: { hello: Hello; protocol: number }) => unknown }
+// The connection a method runs for: notify pushes a notification (false: not sent, the client is behind or it is over
+// the frame limit), onClose and onDrain register what to do when it closes or its backlog has gone out.
+export interface Conn { id: number; notify: (method: string, params: Record<string, unknown>) => boolean; onClose: (fn: () => void) => void; onDrain: (fn: () => void) => void }
+export interface Session { hello: Hello; protocol: number; conn: Conn }
+export interface Method { access: Access; run: (params: Record<string, unknown>, session: Session) => unknown }
 
 export interface DaemonDeps {
 	env?: NodeJS.ProcessEnv;
@@ -32,6 +38,8 @@ export interface DaemonDeps {
 	refuseStop?: (restart: boolean) => RpcError | null;
 	helloTimeout?: number;
 	maxClients?: number;
+	maxBuffer?: number; // bytes waiting to go out to one client past which notify sends nothing
+	instance?: string; // this run's generation (a fresh uuid): what clients tell a replaced daemon by
 }
 
 export type Started =
@@ -52,7 +60,7 @@ export function logger(file: string): (line: string) => void {
 
 const sameSecret = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-export async function startDaemon({ env = process.env, platform = process.platform, release = toolVersion(TOOL) ?? "unknown", methods = {}, signals = false, refuseStop, helloTimeout = 5000, maxClients = 64 }: DaemonDeps = {}): Promise<Started> {
+export async function startDaemon({ env = process.env, platform = process.platform, release = toolVersion(TOOL) ?? "unknown", methods = {}, signals = false, refuseStop, helloTimeout = 5000, maxClients = 64, maxBuffer = 4 << 20, instance = randomUUID() }: DaemonDeps = {}): Promise<Started> {
 	const paths = daemonPaths(env, platform);
 	const unsafe = ensurePrivateDir(paths.dir, platform);
 	if (unsafe) return { code: 1, error: `the daemon's folder isn't private: ${unsafe}` };
@@ -61,7 +69,6 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 	if (!("release" in held)) return { code: 1, error: `can't take daemon.lock: ${held.error ?? `exit ${held.code}`}` };
 	const lock = held;
 	const log = logger(paths.log);
-	const instance = randomUUID();
 	const endpoint = platform === "win32" ? pipeName(instance) : paths.socket;
 	if (platform !== "win32" && Buffer.byteLength(endpoint) > socketMax(platform)) {
 		lock.release();
@@ -83,19 +90,35 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 		...methods,
 	};
 	const sockets = new Set<Socket>();
+	let conns = 0;
 	const server = createServer((socket) => {
 		if (sockets.size >= maxClients) { socket.end(encode(errorResponse(null, rpcError("unavailable", `the daemon already serves ${maxClients} clients`, "Close another client and try again.")))); return; }
 		sockets.add(socket);
-		socket.on("close", () => sockets.delete(socket));
+		const closers: (() => void)[] = [];
+		socket.on("close", () => { sockets.delete(socket); for (const f of closers.splice(0)) f(); });
 		socket.on("error", () => socket.destroy());
-		let session: { hello: Hello; protocol: number } | null = null;
+		let session: Session | null = null;
 		let ended = false; // after a closing error nothing more is read or written
 		const timer = setTimeout(() => { if (!session) socket.destroy(); }, helloTimeout);
-		const write = (frame: Response, close = false) => {
-			if (ended || socket.destroyed) return;
-			if (close) { ended = true; clearTimeout(timer); socket.end(encode(frame)); } else socket.write(encode(frame));
+		const send = (frame: Response | Notification, close = false) => {
+			if (ended || socket.destroyed) return false;
+			let text: string;
+			try { text = encode(frame); } catch (e) {
+				log(`didn't send a frame: ${e instanceof Error ? e.message : String(e)}`);
+				if (!("id" in frame)) return false;
+				text = encode(errorResponse(frame.id, rpcError("too-large", "the answer is over the frame limit", "Ask for a narrower scope.")));
+			}
+			if (close) { ended = true; clearTimeout(timer); socket.end(text); } else socket.write(text);
+			return true;
 		};
+		const write = (frame: Response, close = false) => { send(frame, close); };
 		const fail = (id: Id | null, e: RpcError, close = false) => write(errorResponse(id, e), close);
+		const conn: Conn = {
+			id: ++conns,
+			notify: (method, params) => !ended && !socket.destroyed && socket.writableLength <= maxBuffer && send({ jsonrpc: "2.0", method, params }),
+			onClose: (fn) => { if (socket.destroyed) fn(); else closers.push(fn); },
+			onDrain: (fn) => { if (socket.writableLength === 0) setImmediate(fn); else socket.once("drain", fn); },
+		};
 		const reader = frameReader(async (text) => {
 			if (ended) return;
 			const parsed = parseRequest(text);
@@ -113,7 +136,7 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 				const agreed = negotiate(hello, info);
 				if (!("protocol" in agreed)) { log(`refused ${hello.client} ${hello.release} (${hello.role}): ${agreed.message}`); fail(id, agreed, true); return; }
 				clearTimeout(timer);
-				session = { hello, protocol: agreed.protocol };
+				session = { hello, protocol: agreed.protocol, conn };
 				write({ jsonrpc: "2.0", id, result: { protocol: agreed.protocol, release, instance, pid: info.pid, role: hello.role, capabilities: Object.keys(table).sort() } });
 				return;
 			}

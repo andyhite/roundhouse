@@ -3,6 +3,7 @@
 // it, and when nothing answers it reports from the daemon's files, labelled offline. start is the client's lazy start;
 // run is the daemon itself in the foreground (what a lazy start spawns). main(deps) (argv as after `roundhouse`) returns
 // the exit code, printing through stdout/stderr, so tests run it in-process.
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileLock } from "../runtime/file-lock.ts";
 import { redact } from "../runtime/redact.ts";
@@ -13,6 +14,9 @@ import { logger, startDaemon } from "./server.ts";
 import { registryMethods } from "../projects/registry-methods.ts";
 import { makeSupervisor } from "./supervisor.ts";
 import { runCommand } from "../runtime/command.ts";
+import { pidAlive } from "../runtime/process.ts";
+import { listProjects } from "../projects/registry.ts";
+import { makeViews, repoReader, watchDir } from "../views/service.ts";
 
 export const USAGE = "usage: roundhouse daemon status [--json] | start | stop | restart | logs [--lines N] | run";
 
@@ -96,7 +100,11 @@ export async function main({ argv, env = process.env, platform = process.platfor
 	if (rest.length) return bad();
 	if (sub === "run") {
 		const sup = makeSupervisor({ env, platform, log: logger(paths.log) });
-		const d = await startDaemon({ env, platform, signals: true, methods: { ...registryMethods({ env, platform, run: runCommand }), ...sup.methods }, refuseStop: sup.refuseStop });
+		const instance = randomUUID();
+		const views = makeViews({ instance, env, platform, log: logger(paths.log), list: () => listProjects({ env, platform, run: runCommand }), loops: sup.list, act: sup.act,
+			read: repoReader({ env, platform, run: runCommand, alive: pidAlive }), watch: watchDir });
+		// every registry and loop write refreshes the views, so each client sees it without asking
+		const d = await startDaemon({ env, platform, signals: true, instance, methods: { ...views.afterWrites({ ...registryMethods({ env, platform, run: runCommand }), ...sup.methods }), ...views.methods }, refuseStop: sup.refuseStop });
 		if ("error" in d) {
 			if (d.code !== 75 && existsSync(paths.dir)) logger(paths.log)(`didn't start: ${d.error}`);
 			stderr(`roundhouse daemon: ${d.error}`);
@@ -104,8 +112,10 @@ export async function main({ argv, env = process.env, platform = process.platfor
 		}
 		stdout(`roundhouse daemon: pid ${d.info.pid} serving ${d.info.endpoint}`);
 		void sup.start(); // after the lock: one supervisor per user; it reconciles every loop before acting on one
+		void views.start();
 		await d.stopped;
 		sup.close(); // the loops keep running; the next daemon adopts them
+		views.close();
 		return 0;
 	}
 	if (sub === "start" || sub === "stop" || sub === "restart") {

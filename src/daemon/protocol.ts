@@ -26,8 +26,12 @@ export class MethodError extends Error {
 	constructor(readonly error: RpcError) { super(error.message); }
 }
 
+// What the daemon pushes unasked (a subscription's changes): a request without an id, never answered. A client gets
+// them only on a connection that subscribed.
+export interface Notification { jsonrpc: "2.0"; method: string; params: Record<string, unknown> }
+
 // One frame's bytes; a message too big to send is the sender's bug.
-export function encode(message: Response | (Request & { jsonrpc: "2.0" })): string {
+export function encode(message: Response | (Request & { jsonrpc: "2.0" }) | Notification): string {
 	const text = `${JSON.stringify(message)}\n`;
 	if (Buffer.byteLength(text) > MAX_FRAME) throw new Error(`a ${Buffer.byteLength(text)}-byte frame is over the ${MAX_FRAME}-byte limit`);
 	return text;
@@ -81,6 +85,14 @@ export function parseResponse(text: string): Response | null {
 	const data = isRecord(e.data) ? e.data : {};
 	const kind = (Object.keys(ERRORS) as ErrorKind[]).find((k) => k === data.kind) ?? "internal";
 	return { jsonrpc: "2.0", id: v.id, error: { code: e.code, message: e.message, data: { kind, next: typeof data.next === "string" ? data.next : null } } };
+}
+
+// A frame as a notification (the client's side), or null when it isn't one.
+export function parseNotification(text: string): { method: string; params: Record<string, unknown> } | null {
+	let v: unknown;
+	try { v = JSON.parse(text); } catch { return null; }
+	if (!isRecord(v) || v.jsonrpc !== "2.0" || "id" in v || typeof v.method !== "string" || !METHOD.test(v.method) || !isRecord(v.params)) return null;
+	return { method: v.method, params: v.params };
 }
 
 // What a client says in hello. role: a reader only reads; a writer may change state and must run the daemon's release.

@@ -1,7 +1,12 @@
-// roundhouse projects list|import: the project registry (./registry.ts) from the CLI. main(deps) (argv as after
-// `roundhouse`) returns the exit code.
+// roundhouse projects list|status|import: the project registry (./registry.ts) and the daemon's shared views
+// (src/views/) from the CLI. main(deps) (argv as after `roundhouse`) returns the exit code.
 // - list [--json]: the registered projects in order, as the daemon answers them; when no daemon answers (list never starts
 //   one), read from registry.json and labelled offline.
+// - status [ID|NAME] [--json] [--watch]: the shared views as every client sees them (src/views/model.ts): the Dashboard's,
+//   or one project's (its id, or a display name only one project has) with its issues and decisions. --json prints the
+//   state as one JSON line { instance, seq, generation, projects }; --watch prints it again on every change, after a
+//   gap or a slow spell (a fresh snapshot) and across daemon restarts (generation true when the daemon is another
+//   instance), until interrupted. Needs a running daemon (it never starts one): without one, exit 1.
 // - import [--kv FILE] [--apply DIGEST] [--json]: the Tern plugin's project list (its kv.json: --kv, else
 //   $TERN_CONFIG_DIR/plugin-data/roundhouse/kv.json, else beside `tern plugin dir`; the plugin's data folder is the same for
 //   a linked and an installed copy). Without --apply it previews what each entry resolves to, writes nothing and prints the
@@ -17,9 +22,12 @@ import { dirname, join } from "node:path";
 import { DaemonError, connect as daemonConnect, type ConnectOptions, type Connection } from "../daemon/client.ts";
 import { errCode, isRecord } from "../runtime/files.ts";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
+import { isUuid } from "../runtime/project-state.ts";
+import { subscribe, watchViews, type ScopeParams, type State } from "../views/client.ts";
+import { ACTIONS } from "../views/model.ts";
 import { RegistryError, listProjects, parseTernKv, previewImport, readRegistry, type ImportPreview, type Listed } from "./registry.ts";
 
-export const USAGE = "usage: roundhouse projects list [--json] | import [--kv FILE] [--apply DIGEST] [--json]";
+export const USAGE = "usage: roundhouse projects list [--json] | status [ID|NAME] [--json] [--watch] | import [--kv FILE] [--apply DIGEST] [--json]";
 
 export interface ProjectsDeps {
 	argv: string[];
@@ -29,6 +37,7 @@ export interface ProjectsDeps {
 	stdout?: (s: string) => void;
 	stderr?: (s: string) => void;
 	connect?: (opts: ConnectOptions) => Promise<Connection>;
+	signal?: AbortSignal; // ends status --watch (the real process: SIGINT or SIGTERM)
 }
 
 const short = (id: string) => id.slice(0, 8);
@@ -39,6 +48,15 @@ function listText(source: string, projects: Listed[]): string {
 		...(source === "offline" ? ["offline: no daemon answers; read from registry.json"] : []),
 		...projects.map((p) => `${p.shown}  ${short(p.id)}  ${p.path ?? "(no location)"}  ${p.status}${p.slots ? `  slots ${p.slots}` : ""}${p.host ? `  host ${p.host}` : ""}${p.intent?.run ? `  run intent (${p.intent.confirmed ? "confirmed" : `unconfirmed, from ${p.intent.source}`})` : ""}${p.why ? `\n    ${p.why}` : ""}`),
 	].join("\n");
+}
+
+function statusText(s: State, generation: boolean): string {
+	if (!s.projects.length) return "No projects registered.";
+	return [...(generation ? [`daemon replaced: now instance ${s.instance.slice(0, 8)}`] : []), ...s.projects.map((p) => {
+		const loop = typeof p.loop.observed?.act === "string" ? p.loop.observed.act : p.loop.desired?.run ? "starting" : "stopped";
+		const can = ACTIONS.filter((a) => p.actions[a].enabled);
+		return `${p.settings.name}  ${short(p.id)}  ${p.state}  loop ${loop}  needs ${p.needs.length}  can ${can.length ? can.join(",") : "nothing"}${p.problem ? `\n    ${p.problem}` : ""}`;
+	})].join("\n");
 }
 
 // A command line for the shell that runs roundhouse here: sh on POSIX; on Windows cmd or PowerShell (bin\roundhouse.cmd),
@@ -64,7 +82,7 @@ function importText(p: ImportPreview, applied: boolean, platform: NodeJS.Platfor
 	return lines.join("\n");
 }
 
-export async function main({ argv, env = process.env, platform = process.platform, run = runCommand, stdout = console.log, stderr = console.error, connect = daemonConnect }: ProjectsDeps): Promise<number> {
+export async function main({ argv, env = process.env, platform = process.platform, run = runCommand, stdout = console.log, stderr = console.error, connect = daemonConnect, signal }: ProjectsDeps): Promise<number> {
 	const [, sub, ...rest] = argv;
 	const deps = { env, platform, run };
 	const fail = (e: unknown) => {
@@ -87,6 +105,39 @@ export async function main({ argv, env = process.env, platform = process.platfor
 		} catch (e) { return fail(e); }
 		stdout(rest[0] === "--json" ? JSON.stringify(out) : listText(out.source, out.projects));
 		return 0;
+	}
+	if (sub === "status") {
+		const json = rest.includes("--json"), watch = rest.includes("--watch"), named = rest.filter((a) => a !== "--json" && a !== "--watch");
+		if (named.length > 1 || named.some((a) => a.startsWith("-"))) { stderr(USAGE); return 2; }
+		const reader = () => connect({ env, platform, role: "reader", timeout: 3000 });
+		const print = (s: State, generation: boolean) => stdout(json ? JSON.stringify({ instance: s.instance, seq: s.seq, generation, projects: s.projects }) : statusText(s, generation));
+		let scope: ScopeParams = { scope: "dashboard" };
+		try {
+			const c = await reader();
+			try {
+				const target = named[0];
+				if (target !== undefined) {
+					if (isUuid(target)) scope = { scope: "project", id: target };
+					else {
+						const all = await subscribe(c, { scope: "dashboard" }, () => {});
+						await all.close();
+						const hits = all.state().projects.filter((p) => p.settings.name === target);
+						if (hits.length !== 1 || !hits[0]) throw new DaemonError("refused", hits.length ? `${hits.length} projects are named ${target}` : `no project is named ${target}`, "Name it by its id (roundhouse projects list).");
+						scope = { scope: "project", id: hits[0].id };
+					}
+				}
+				if (!watch) { const s = await subscribe(c, scope, () => {}); print(s.state(), false); await s.close(); return 0; }
+			} finally { c.close(); }
+			let stop = signal;
+			if (!stop) {
+				const ac = new AbortController();
+				for (const sig of ["SIGINT", "SIGTERM"] as const) process.once(sig, () => ac.abort());
+				stop = ac.signal;
+			}
+			await watchViews({ connect: reader, scope, signal: stop, onState: (s, why) => print(s, why === "generation"),
+				onDown: (e) => stderr(`roundhouse projects: ${e.message}; reconnecting`) });
+			return 0;
+		} catch (e) { return fail(e); }
 	}
 	if (sub === "import") {
 		let kv: string | null = null, apply: string | null = null, json = false;
