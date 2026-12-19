@@ -519,6 +519,57 @@ export async function exited(fx, loop, what, ms = 25_000) {
 	}
 }
 
+// ── an issue landing the whole way (the fake omp's land-<id>): which phase it is in, and why it stopped there ──────
+// A lifecycle test that only waits for the end (g1 closed) times out naming nothing, and a lone rerun passes: was the
+// machine slow, or did a session, the merge or the loop fail? landed() says which. Each look derives the phase from what
+// the fakes and the loop left (kata.json, omp-<id>.starts, merge-<id>.log, log.jsonl) and keeps when each phase began.
+// A genuine failure fails at once, naming it: a session's program exited nonzero (the fake tern's exited-<block>), a
+// run was finalized with a nonzero exit, or the loop exited unasked. A timeout names the phase that stalled, how long it
+// sat there, the timeline and the load then and now (slack()), so slow-but-moving reads apart from stuck.
+const PHASES = ["intake", "generator claim", "generator launching", "generator running", "generator finalizing", "evaluator claim",
+	"evaluator launching", "evaluator running", "evaluator merging", "evaluator finalizing", "finalized"];
+function landingPhase(fx, id) {
+	const i = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues[id];
+	const work = i.metadata?.["work.status"], starts = fx.lines(`omp-${id}.starts`).length;
+	if (fx.jsonl().some((r) => r.id === id && r.role === "evaluator")) return "finalized";
+	if (i.status === "closed") return "evaluator finalizing";
+	if (existsSync(fx.f(`merge-${id}.log`))) return "evaluator merging";
+	if (i.owner === "evaluator") return starts < 2 ? "evaluator launching" : "evaluator running";
+	if (i.owner === "generator") return starts < 1 ? "generator launching" : work === "building" ? "generator running" : "generator finalizing";
+	if (work === "review") return "evaluator claim";
+	if (work === "ready") return "generator claim";
+	if (work == null || work === "triage") return "intake";
+	return `unexpected (status ${i.status}, owner ${i.owner}, work.status ${work})`;
+}
+function landingFailure(fx, loop, id) {
+	const exits = readdirSync(fx.f("")).filter((n) => /^exited-\d+$/.test(n)).map((n) => [n.slice(7), readFileSync(fx.f(n), "utf8").trim()]);
+	const bad = exits.find(([, s]) => s !== "0");
+	if (bad) return `the session program in tab ${bad[0]} exited ${bad[1]}`;
+	const run = fx.jsonl().find((r) => r.id === id && r.exit !== 0);
+	if (run) return `the loop finalized the ${run.role}'s run with exit ${run.exit}`;
+	if (loop.p.exitCode != null || loop.p.signalCode != null) return `the loop exited unasked (${loop.p.exitCode ?? loop.p.signalCode})`;
+	return null;
+}
+export async function landed(fx, loop, what, target, ms = 20_000, id = "g1") {
+	const l = fx.landing ??= { t0: Date.now(), slack0: slack(), seen: [] };
+	const secs = (t) => `${((t - l.t0) / 1000).toFixed(1)} s`;
+	const report = (failed) => {
+		const [phase, since] = l.seen.at(-1);
+		const merge = existsSync(fx.f(`merge-${id}.log`)) ? `\n--- merge-${id}.log ---\n${readFileSync(fx.f(`merge-${id}.log`), "utf8")}` : "";
+		return `\n${failed ? `lifecycle failed in phase "${phase}": ${failed}` : `stalled in phase "${phase}" for ${((Date.now() - since) / 1000).toFixed(1)} s, with no session or loop failed`}`
+			+ `\nload (slack) ${l.slack0.toFixed(1)} at start, ${slack().toFixed(1)} now; ${secs(Date.now())} since the first look`
+			+ `\ntimeline: ${l.seen.map(([p, t]) => `${p} @${secs(t)}`).join(", ")}`
+			+ `\nomp starts: ${fx.lines(`omp-${id}.starts`).length}; runs: ${JSON.stringify(fx.jsonl().map((r) => [r.id, r.role, r.exit]))}${merge}${fx.dump()}`;
+	};
+	await until(what, () => {
+		const phase = landingPhase(fx, id);
+		if (l.seen.at(-1)?.[0] !== phase) l.seen.push([phase, Date.now()]);
+		const failed = landingFailure(fx, loop, id);
+		if (failed) throw new Error(`${what}: ${report(failed)}`);
+		return PHASES.indexOf(phase) >= PHASES.indexOf(target);
+	}, ms, { every: 50, why: () => report(null) });
+}
+
 // ── what the loop tests read and set (test/integration/cli.test.js, test/src/loop/loop-*.test.js) ──────────────────
 export const status = async (fx) => { const r = await cli(fx, ["status", "--json"]); if (r.code) throw new Error(`status --json exit ${r.code}: ${r.err}`); return JSON.parse(r.out); };
 export const runsDir = (fx) => join(fx.state, "runs");
