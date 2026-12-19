@@ -11,10 +11,8 @@
 -- - Drafts: a row keeps typed text from first keystroke, so a model update never takes it back; submit sends it and
 --   keeps it until the host's answer shows it took or why not (draft stays). Revert and Esc drop it. Checked before
 --   sending: number not whole or out of range, value past 4096 bytes. Host refusals show too.
--- - Revs: each write carries `rev` (the row's, from config view) for the host to pass as --rev. A draft is bound to
---   the row's rev when first edited, Remove to the rev at its first press; Reset, switches and choices send the rev
---   shown. A refusal under the row (a stale one included) keeps the draft and rebinds it to the row's rev as the
---   page reads it again, so the next Save writes over what changed.
+-- - Revs: a write carries the rev (config view's) it is bound to, for --rev: a draft's at its first edit, Remove's
+--   at its first press, else the row's. A refusal keeps the draft, rebound to the rev the page reads next.
 -- - Inheritance: a row shows its fallback (Default or Global), also as placeholder, a Set here badge while its
 --   scope's file sets it, then Reset. A choice the schema doesn't list stays an option, current.
 -- State is per instance (saved/restore keep what a reload keeps).
@@ -378,13 +376,9 @@ local function prefRow(list: any, r: any)
 		end
 		local why = if type(r.disabled) == "string" then r.disabled elseif #missing > 0 then `Fill in {table.concat(missing, ", ")} first.` else nil
 		local function act(ui: PaneUI, ev: PaneEvent)
-			local d = {}
+			local d, rev = {}, r.rev
 			for _, need in r.needs or {} do
-				d[need] = trim(drafts["pref:" .. need] or "")
-			end
-			local rev = r.rev
-			for _, need in r.needs or {} do
-				rev = revs["pref:" .. need] or rev
+				d[need], rev = trim(drafts["pref:" .. need] or ""), revs["pref:" .. need] or rev
 			end
 			sent[k] = { phase = "asked", clears = r.needs, fresh = true }
 			send(ui, ev.key, { op = "act", id = r.id, drafts = d, rev = if r.confirm then confirmRev else rev })
