@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main, optionFor } from "../../../src/integrations/agent-command.ts";
+import { main } from "../../../src/integrations/agent-command.ts";
 import { identify } from "../../support/identity.js";
 
 const OPTIONS = ["Approve", "Approve bash for this session", "Deny"];
@@ -138,6 +138,12 @@ test("a permission is decided with the request's own option, once, on a headless
 		await refused(["permission", "r2", "--request", "p9", "--deny"], "Request p9 isn't pending for a2's agent now (decided, cancelled, a question rather than an approval, or its omp was relaunched). Nothing was sent.");
 		w.pending = [["p1", { approval: true, method: "select", options: ["Approve", "Deny"] }]];
 		await refused(["permission", "r2", "--request", "p1", "--allow-session"], 'Request p1 offers no allow-session option (it offers "Approve", "Deny"). Nothing was sent.');
+		// an offer outside omp's known form is refused whole, whatever its labels say: no choice is guessed from wording
+		w.pending = [["p1", { approval: true, method: "select", options: ["Approve", "Allow all future uses", "Deny"] }]];
+		for (const c of ["--allow-once", "--allow-session", "--deny"]) await refused(["permission", "r2", "--request", "p1", c], 'Request p1\'s options ("Approve", "Allow all future uses", "Deny") aren\'t a form whose scope is known, so none is chosen for it: a label\'s wording is no proof of what it grants. Nothing was sent.');
+		w.pending = [["p1", { approval: true, method: "confirm" }]];
+		await refused(["permission", "r2", "--request", "p1", "--allow-once"], "Request p1's options are missing, so none is chosen for it: a label's wording is no proof of what it grants. Nothing was sent.");
+		w.pending = [["p1", { approval: true, method: "select", options: ["Approve", "Deny"] }]];
 		await refused(["permission", "r2", "--request", "p1", "--deny", "--generation", "g0"], "a2's omp was relaunched (generation g1 now, not g0): look at it again. Nothing was sent.");
 		w.report(w.r1, approving);
 		await refused(["permission", "r1", "--request", "p1", "--deny"], "a1's agent runs in a Tern tab, whose tool approvals are decided there: roundhouse agent open r1. Nothing was sent.");
@@ -169,10 +175,16 @@ test("a permission reports what the owner did with it: stale, not written, or un
 	} finally { w.done(); }
 });
 
-test("each choice maps only to an option the request offers", () => {
-	expect(["allow-once", "allow-session", "deny"].map((c) => optionFor(c, OPTIONS))).toEqual(["Approve", "Approve bash for this session", "Deny"]);
-	expect(optionFor("allow-session", ["Yes", "No"])).toBeNull();
-	expect(optionFor("deny", ["Allow"])).toBeNull();
+test("show offers only the choices a request in the known form has, and none for any other form", async () => {
+	const w = world();
+	try {
+		w.report(w.r2, approving);
+		const action = async () => JSON.parse((await w.result(["show", "r2", "--json"])).out[0]).actions.permission;
+		w.pending = [["p1", { approval: true, method: "select", options: ["Deny", "Approve"] }]];
+		expect(await action()).toEqual({ command: "roundhouse agent permission r2 --request p1 --generation g1 --allow-once|--deny" });
+		w.pending = [["p1", { approval: true, method: "select", options: ["Approve Once", "Always Approve", "Deny"] }]];
+		expect(await action()).toEqual({ why: "request p1's options aren't a form whose scope is known, so none is chosen for it" });
+	} finally { w.done(); }
 });
 
 test("transcript: entries by line; --from resumes a reconnecting follow with nothing printed twice; a mid-line cursor is refused", async () => {

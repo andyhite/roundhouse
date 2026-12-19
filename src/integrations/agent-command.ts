@@ -33,6 +33,7 @@ import { readReported } from "../status/reported.ts";
 import { request as ownerRequest } from "./headless/client.ts";
 import { readRecord, workerDir } from "./headless/worker.ts";
 import { ompSessionsDir } from "./omp.ts";
+import { approvalScopes, type ApprovalScope } from "./omp-rpc.ts";
 import { ompTranscript, transcriptEntries, type TranscriptEntry } from "./omp-usage.ts";
 import { inspected } from "./tern-host.ts";
 
@@ -56,7 +57,6 @@ export interface AgentDeps extends CliDeps {
 
 // An action on a session now: its command, or why not (unsupported: this host never can; else not now).
 export type Action = { command: string } | { why: string; unsupported?: true };
-type Choice = "allow-once" | "allow-session" | "deny";
 export interface PermissionRequest { id: string; title: string | null; options: string[] }
 export interface Agent {
 	attempt: string; issue: string; title: string; role: string; run: string;
@@ -79,7 +79,7 @@ export function agentOf(rec: RunRecord, sessions: string, requests?: PermissionR
 	const permission = rep?.state === "waiting_approval", generation = str(rep?.generation);
 	const transcript = ompTranscript(rec, sessions), inbox = inboxOf(rec), g = generation ? ` --generation ${generation}` : "";
 	const ended = { why: "its session has ended" };
-	const asked = requests?.[0]?.id ?? "<request>";
+	const asked = requests?.[0], offered = asked && approvalScopes(asked.options);
 	return {
 		attempt: id, issue: rec.id, title: rec.title ?? "", role: rec.role, run: rec.state,
 		host, instance: rec.attempt?.instance ?? null, handle: rec.tab ?? null,
@@ -94,7 +94,9 @@ export function agentOf(rec: RunRecord, sessions: string, requests?: PermissionR
 				: { command: `roundhouse agent steer ${id}${g} -m <text>` },
 			answer: !inbox ? ended : question ? { command: `roundhouse answer ${id} --ask ${question}${g} -m <text>` } : { why: "it isn't asking a question" },
 			permission: host !== "headless" ? { why: "its tool approvals are decided in its Tern tab (roundhouse agent open)", unsupported: true }
-				: permission ? { command: `roundhouse agent permission ${id} --request ${asked}${g} --allow-once|--allow-session|--deny` } : { why: "no permission is pending" },
+				: !permission ? { why: "no permission is pending" }
+				: asked && !offered ? { why: `request ${asked.id}'s options aren't a form whose scope is known, so none is chosen for it` }
+				: { command: `roundhouse agent permission ${id} --request ${asked?.id ?? "<request>"}${g} ${(["allow-once", "allow-session", "deny"] as const).filter((c) => !offered || offered.has(c)).map((c) => `--${c}`).join("|")}` },
 			reveal: host !== "tern" ? { why: "a headless session has no native view: read its transcript", unsupported: true }
 				: !rec.tab ? { why: "it has no tab yet" } : rec.state === "done" ? ended : { command: `roundhouse agent open ${id}` },
 		},
@@ -116,14 +118,6 @@ async function pendingRequests(rec: RunRecord, stateDir: string, request: typeof
 		});
 		return { launch: typeof r.launch === "number" ? r.launch : null, requests };
 	} catch { return null; }
-}
-
-// The option of a request's that means choice, or null when it offers none such.
-export function optionFor(choice: Choice, options: readonly string[]): string | null {
-	const session = (o: string) => /session|always/i.test(o);
-	const pick = choice === "deny" ? options.find((o) => /^\s*(deny|reject|block)/i.test(o))
-		: options.find((o) => /^\s*(approve|allow|yes)/i.test(o) && session(o) === (choice === "allow-session"));
-	return pick ?? null;
 }
 
 function agentText(a: Agent): string[] {
@@ -282,7 +276,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const choices = (["--allow-once", "--allow-session", "--deny"] as const).filter((c) => flags.has(c));
 		const req = values.get("--request");
 		if (choices.length !== 1 || !req) return bad("Name the request (--request) and one of --allow-once, --allow-session or --deny.");
-		const choice = choices[0].slice(2) as Choice;
+		const choice = choices[0].slice(2) as ApprovalScope;
 		if (hostOf(rec) !== "headless") { stderr(`${who} runs in a Tern tab, whose tool approvals are decided there: roundhouse agent open ${rec.runId}. Nothing was sent.`); return 1; }
 		if (rec.state === "done") { stderr(`${who}'s session has ended; nothing was sent.`); return 1; }
 		if (relaunched) { stderr(relaunched); return 1; }
@@ -290,8 +284,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (pending === null) { stderr(`${who}'s worker owner can't be asked (roundhouse worker show ${rec.tab ?? ""}). Nothing was sent.`); return 1; }
 		const r = pending.requests.find((p) => p.id === req);
 		if (!r) { stderr(`Request ${req} isn't pending for ${who} now (decided, cancelled, a question rather than an approval, or its omp was relaunched). Nothing was sent.`); return 1; }
-		const value = optionFor(choice, r.options);
-		if (value === null) { stderr(`Request ${req} offers no ${choice} option${r.options.length ? ` (it offers ${r.options.map((o) => JSON.stringify(o)).join(", ")})` : ""}. Nothing was sent.`); return 1; }
+		const offered = approvalScopes(r.options), value = offered?.get(choice) ?? null, list = r.options.map((o) => JSON.stringify(o)).join(", ");
+		if (!offered) { stderr(`Request ${req}'s options ${list ? `(${list}) aren't a form whose scope is known` : "are missing"}, so none is chosen for it: a label's wording is no proof of what it grants. Nothing was sent.`); return 1; }
+		if (value === null) { stderr(`Request ${req} offers no ${choice} option (it offers ${list}). Nothing was sent.`); return 1; }
 		// omp relaunched while the owner was asked: the request read belongs to a run this decision wasn't checked against
 		const after = str(readReported(rec.stateFile)?.generation);
 		if (after !== current) { stderr(`${rec.id}'s omp was relaunched while it was asked (generation ${after ?? "unknown"} now, not ${current ?? "unknown"}): look at it again. Nothing was sent.`); return 1; }
