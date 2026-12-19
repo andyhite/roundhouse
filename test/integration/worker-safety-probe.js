@@ -136,7 +136,7 @@ function attempt({ prompt = "work", args = [], config = {} } = {}) {
 		attempt: runId, dir: adir, socket: join(dirs.sock, `${runId.slice(0, 8)}.sock`), cwd: dirs.repo, prompt,
 		argv: [OMP, "--mode", "rpc-ui", "--model", "probe/scripted", "--config", run.config, "-e", EXT, ...args],
 		start: ["--session-id", run.ompSession], resume: ["--resume", run.ompSession],
-		env: { ...cleanEnv(), ...run.vars }, helper: HELPER, heartbeatMs: 1000, sampleMs: 250, lingerMs: 120_000, stderrCap: 1 << 20, journalCap: 1 << 28,
+		env: { ...cleanEnv(), ...run.vars }, helper: HELPER, heartbeatMs: 1000, sampleMs: 250, lingerMs: 120_000, stderrCap: 1 << 20, journalCap: 1 << 28, clientCap: 1 << 22,
 	};
 	writeFileSync(join(out, "spec.json"), JSON.stringify(spec));
 	const a = {

@@ -21,20 +21,26 @@
 //   checkout, started after the launch, not the owner's). Replacement is allowed only when a complete final scan finds
 //   neither and no lookup failed (cleanup.ts: a missing proof is not evidence of absence), and only on an explicit
 //   `recover` with ack "uncertain"; the reopened session gets no prompt until an explicit `continue`.
-// - Bounded files: each launch's stderr keeps spec.stderrCap bytes and the journal spec.journalCap; past it omp's output is
-//   counted (record.dropped) not kept, owner events are still journaled, and attached clients still get every frame.
+// - Bounded files: each launch's stderr keeps spec.stderrCap bytes. The journal keeps omp's frames and the frames clients sent
+//   or had refused while it is within spec.journalCap bytes (UTF-8, as written); owner lifecycle events (LIFECYCLE) may use
+//   JOURNAL_RESERVE more, so the end and the exit evidence are kept (owner.json holds them too). The rest is counted
+//   (record.dropped), and the first drop is journaled once (`journal-full`).
+// - Bounded clients: at most spec.clientCap bytes are queued for one client, and frames only while its queue is under half
+//   of that (the rest is room for replies). A client that falls behind, and every attach's replay, is fed from journal.jsonl
+//   as its socket drains, never all at once; frames the journal doesn't hold reach it as a gap frame (gapFrame). A healthy
+//   client gets every frame live, kept or not. A client whose replies alone pass clientCap is disconnected.
 // - Write order, so a reader of a dead owner's files knows what it may have left: owner.lock appears whole; owner.json is
 //   saved before omp is spawned (a record means omp may have run); `ended` is saved before owner.lock is removed.
-import { appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { isRecord } from "../../runtime/files.ts";
 import { readReported } from "../../status/reported.ts";
 import { makeCleanup, refuseRecover } from "./cleanup.ts";
 import { forward, type Gate, type PendingUi } from "./delivery.ts";
-import { liveness, psStart, readLock, readRecord, SERVICES_VAR, workerFiles, type Cleanup, type OwnerLaunch, type OwnerRecord, type OwnerSpec, type ProcessId } from "./worker.ts";
+import { gapFrame, liveness, psStart, readLock, readRecord, SERVICES_VAR, workerFiles, type Cleanup, type OwnerLaunch, type OwnerRecord, type OwnerSpec, type ProcessId } from "./worker.ts";
 
 const STRINGS = ["attempt", "dir", "socket", "cwd", "helper"] as const;
-const NUMBERS = ["heartbeatMs", "sampleMs", "lingerMs", "stderrCap", "journalCap"] as const;
+const NUMBERS = ["heartbeatMs", "sampleMs", "lingerMs", "stderrCap", "journalCap", "clientCap"] as const;
 const LISTS = ["argv", "start", "resume"] as const;
 
 // A spec read back: throws, naming the field, when it isn't an OwnerSpec.
@@ -58,11 +64,17 @@ const writeJson = (f: string, o: unknown): void => { writeFileSync(`${f}.tmp`, J
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 type Omp = Bun.Subprocess<"pipe", "pipe", "pipe">;
-interface ClientData { in: string; q: Uint8Array | null; dec: TextDecoder }
+// in: the command bytes not yet a line; q: bytes queued for the socket (queued of them); cursor: the last seq put in q;
+// pos: journal.jsonl's byte offset just past the cursor's line (or where the next kept line will go)
+interface ClientData { in: string; dec: TextDecoder; q: Uint8Array[]; queued: number; cursor: number; pos: number }
 type Client = Bun.Socket<ClientData>;
 type Frame = Record<string, unknown>;
 
 const DIALOGS: Record<string, true> = { select: true, confirm: true, input: true, editor: true, form: true, ask: true }; // the rest (setWidget, notify, …) need no answer
+// The owner events that make the attempt's history: one per state change, never one per client request.
+const LIFECYCLE: Record<string, true> = { start: true, launch: true, prompt: true, exit: true, cleanup: true, end: true, failed: true, recover: true, continue: true, "journal-full": true };
+const JOURNAL_RESERVE = 1 << 20;
+const CHUNK = 1 << 16;
 
 function ownerMain(spec: OwnerSpec): void {
 	const files = workerFiles(spec.dir);
@@ -94,13 +106,16 @@ function ownerMain(spec: OwnerSpec): void {
 
 	const clients = new Set<Client>();
 	const enc = new TextEncoder();
-	let seq = 0, journalBytes = 0;
-	// An owner event is always kept; an omp frame only while the journal is within spec.journalCap. Clients get both.
-	const journal = (o: Frame, omp = false): Frame => {
+	let seq = 0, journalBytes = 0, journalFull = false;
+	// Kept within the caps (the header's Bounded files), and sent at once to each client that is caught up and has room.
+	const journal = (o: Frame): Frame => {
 		const f = { seq: ++seq, at: now(), ...o };
-		const line = `${JSON.stringify(f)}\n`;
-		if (!omp || journalBytes + line.length <= spec.journalCap) { appendFileSync(files.journal, line); journalBytes += line.length; } else record.dropped.journal += line.length;
-		for (const c of clients) out(c, line);
+		const b = enc.encode(`${JSON.stringify(f)}\n`);
+		const reserve = typeof o.owner === "string" && LIFECYCLE[o.owner] ? JOURNAL_RESERVE : 0;
+		const kept = journalBytes + b.length <= spec.journalCap + reserve;
+		if (kept) { appendFileSync(files.journal, b); journalBytes += b.length; } else record.dropped.journal += b.length;
+		for (const c of clients) if (c.data.cursor === f.seq - 1 && room(c, b.length)) { push(c, b); c.data.cursor = f.seq; c.data.pos = journalBytes; }
+		if (!kept && !journalFull) { journalFull = true; journal({ owner: "journal-full", journalCap: spec.journalCap }); }
 		return f;
 	};
 	const record: OwnerRecord & { dropped: { stderr: number; journal: number } } = { attempt: spec.attempt, owner: me, socket: spec.socket, launches: [], status: "starting", outcome: null, cleanup: null, dropped: { stderr: 0, journal: 0 } };
@@ -130,7 +145,7 @@ function ownerMain(spec: OwnerSpec): void {
 				try { f = JSON.parse(line); } catch { continue; }
 				if (!isRecord(f) || (typeof f.id === "string" && f.id.startsWith("hb-"))) continue;
 				observe(f);
-				journal({ omp: f }, true);
+				journal({ omp: f });
 			}
 		}
 	}
@@ -225,32 +240,76 @@ function ownerMain(spec: OwnerSpec): void {
 		record.ended = now(); save();
 		if (record.status !== "blocked") rmSync(files.lock, { force: true }); // blocked keeps the attempt claimed for a person
 		journal({ owner: "end", status: record.status });
-		server.stop(true); rmSync(spec.socket, { force: true });
+		// No new client; each one gets what is queued for it and is closed once it has the end. Whoever is still behind
+		// when the owner exits reads the rest from the journal (worker follow does).
+		ending = true; server.stop(); rmSync(spec.socket, { force: true });
+		for (const c of clients) endIfDone(c);
 		setTimeout(() => process.exit(0), 100);
 	}
 
 	// ── clients ────────────────────────────────────────────────────────────────────────────
 	// A socket write takes what fits and drops the rest: queue it, and flush again on drain.
-	function flush(s: Client): void { const q = s.data.q; if (!q?.length) return; const w = s.write(q); if (w > 0) s.data.q = q.subarray(w); }
-	function out(s: Client, text: string): void {
-		const b = enc.encode(text), q = s.data.q;
-		s.data.q = q?.length ? Buffer.concat([q, b]) : b;
-		flush(s);
+	function flush(s: Client): void {
+		const d = s.data;
+		while (d.q.length) {
+			const head = d.q[0]!, w = s.write(head);
+			if (w <= 0) return;
+			d.queued -= w;
+			if (w < head.length) { d.q[0] = head.subarray(w); return; }
+			d.q.shift();
+		}
 	}
-	const reply = (s: Client, o: Frame): void => out(s, `${JSON.stringify({ reply: true, ...o })}\n`);
+	function push(s: Client, b: Uint8Array): void { s.data.q.push(b); s.data.queued += b.length; flush(s); }
+	let ending = false;
+	function endIfDone(s: Client): void { if (ending && s.data.queued === 0 && s.data.cursor === seq) s.end(); }
+	// Frames take half of clientCap (one frame always fits an empty queue): the other half is the replies'.
+	const room = (s: Client, n: number): boolean => s.data.queued === 0 || s.data.queued + n <= spec.clientCap / 2;
+	// Feeds a client that is behind from journal.jsonl, as far as its room goes; past the file's end it is caught up, and
+	// what the journal didn't keep on the way is a gap frame.
+	function pump(s: Client): void {
+		const d = s.data;
+		if (d.cursor >= seq || !room(s, 0)) return;
+		const fd = journalBytes > d.pos ? openSync(files.journal, "r") : null;
+		try {
+			let buf = Buffer.alloc(0), at = d.pos;
+			while (d.cursor < seq && room(s, 0)) {
+				let nl = buf.indexOf(10);
+				while (nl < 0 && fd !== null && at < journalBytes) {
+					const more = Buffer.alloc(Math.min(CHUNK, journalBytes - at));
+					at += readSync(fd, more, 0, more.length, at);
+					buf = Buffer.concat([buf, more]);
+					nl = buf.indexOf(10);
+				}
+				if (nl < 0) { push(s, enc.encode(`${JSON.stringify(gapFrame(d.cursor, seq + 1))}\n`)); d.cursor = seq; d.pos = journalBytes; return; }
+				const line = buf.subarray(0, nl + 1);
+				buf = buf.subarray(nl + 1);
+				d.pos += line.length;
+				const n = Number(/^\{"seq":(\d+)/.exec(line.subarray(0, 32).toString())?.[1]);
+				if (!(n > d.cursor)) continue;
+				if (n > d.cursor + 1) push(s, enc.encode(`${JSON.stringify(gapFrame(d.cursor, n))}\n`));
+				push(s, line); d.cursor = n;
+			}
+		} finally { if (fd !== null) closeSync(fd); }
+	}
+	function reply(s: Client, o: Frame): void {
+		const b = enc.encode(`${JSON.stringify({ reply: true, ...o })}\n`);
+		if (s.data.queued + b.length > spec.clientCap) { clients.delete(s); s.terminate(); return; } // it sends and never reads
+		push(s, b);
+	}
 	const refuse = (s: Client, op: string, why: string): void => { journal({ owner: "refused", op, why }); reply(s, { op, ok: false, why }); };
 	function command(s: Client, m: Frame): void {
 		const op = typeof m.op === "string" ? m.op : "";
 		if (op === "attach") {
 			if (m.attempt !== spec.attempt) return reply(s, { op, ok: false, why: `this owner runs attempt ${spec.attempt}, not ${String(m.attempt)}` });
-			const l = record.launches.at(-1), from = typeof m.from === "number" ? m.from : 0;
+			const l = record.launches.at(-1), from = typeof m.from === "number" && m.from > 0 ? m.from : 0;
 			reply(s, { op, ok: true, attempt: spec.attempt, owner: me, omp: l && { pid: l.pid, start: l.start }, status: record.status, seq });
-			if (existsSync(files.journal)) for (const line of readFileSync(files.journal, "utf8").split("\n")) { if (line && Number(/^\{"seq":(\d+)/.exec(line)?.[1]) > from) out(s, `${line}\n`); }
+			s.data.cursor = Math.min(from, seq); s.data.pos = s.data.cursor === seq ? journalBytes : 0;
 			clients.add(s);
+			pump(s);
 			return;
 		}
 		if (!clients.has(s)) return reply(s, { op, ok: false, why: "attach first" });
-		if (op === "status") return reply(s, { op, ok: true, record, launch: gate.launch()?.index ?? null, pendingUi: [...pendingUi], tools: tools.size, turn });
+		if (op === "status") return reply(s, { op, ok: true, record, launch: gate.launch()?.index ?? null, pendingUi: [...pendingUi], tools: tools.size, turn, followers: [...clients].map((c) => ({ seq: c.data.cursor, queued: c.data.queued })) });
 		if (op === "send") {
 			const f = isRecord(m.frame) ? m.frame : {};
 			void forward(gate, m).then((r) => {
@@ -281,7 +340,7 @@ function ownerMain(spec: OwnerSpec): void {
 	const server = Bun.listen<ClientData>({
 		unix: spec.socket,
 		socket: {
-			open(s) { s.data = { in: "", q: null, dec: new TextDecoder() }; },
+			open(s) { s.data = { in: "", dec: new TextDecoder(), q: [], queued: 0, cursor: seq, pos: journalBytes }; },
 			data(s, d) {
 				s.data.in += s.data.dec.decode(d, { stream: true });
 				for (let i = s.data.in.indexOf("\n"); i >= 0; i = s.data.in.indexOf("\n")) {
@@ -290,7 +349,7 @@ function ownerMain(spec: OwnerSpec): void {
 					try { const m: unknown = JSON.parse(l); if (isRecord(m)) command(s, m); else reply(s, { ok: false, why: "a command is a JSON object" }); } catch (e) { reply(s, { ok: false, why: errText(e) }); }
 				}
 			},
-			drain: flush,
+			drain(s) { flush(s); pump(s); endIfDone(s); },
 			close(s) { clients.delete(s); },
 			error(s) { clients.delete(s); },
 		},
