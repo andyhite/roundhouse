@@ -53,4 +53,23 @@ describe("lock", () => {
 		writeFileSync(join(lock, "owner.json"), JSON.stringify({ pid: -1, protocol: 2, token: "t" }));
 		expect(acquireLock(lock, { pid: 7 }).ok).toBe(true);
 	});
+	test("claimed runs for the winner alone, before owner.json shows it: a start racing it in between is refused and runs none", () => {
+		const dir = join(tmp(), "loop.lock");
+		const ran = [];
+		let racer = null;
+		const a = acquireLock(dir, { pid: 1, alive: () => true, claimed: () => {
+			ran.push("a");
+			expect(lockOwner(dir)).toBeNull(); // no reader sees an owner yet
+			racer = acquireLock(dir, { pid: 2, alive: () => true, claimed: () => ran.push("b") });
+		} });
+		expect(a.ok).toBe(true);
+		expect(racer).toMatchObject({ ok: false });
+		expect(ran).toEqual(["a"]);
+		// over a dead owner too: the takeover's winner runs it, a throw leaves the dead lock as it was
+		expect(() => acquireLock(dir, { pid: 3, alive: () => false, claimed: () => { throw new Error("disk full"); } })).toThrow("disk full");
+		expect(lockOwner(dir)?.pid).toBe(1);
+		expect(existsSync(`${dir}.takeover`)).toBe(false);
+		expect(acquireLock(dir, { pid: 4, alive: () => false, claimed: () => ran.push("d") }).ok).toBe(true);
+		expect(ran).toEqual(["a", "d"]);
+	});
 });

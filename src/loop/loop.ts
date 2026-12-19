@@ -97,7 +97,7 @@ import { trunkRefusal } from "../projects/setup.ts";
 import { precheckDir, verifyDir, verifyState } from "../publish/checks.ts";
 
 import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.ts";
-import { acquireLock, releaseLock } from "../runtime/owner-lock.ts";
+import { acquireLock, type LockResult, releaseLock } from "../runtime/owner-lock.ts";
 import { bunProblem, featureLine, lockTool, inhibitorCommand, platformFeatures, stateDir } from "../runtime/platform.ts";
 
 import { appendFeed } from "../status/feed.ts";
@@ -652,13 +652,16 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	let detachAsked: boolean | "told" = false;
 	handle.handlers.SIGUSR1 = () => { detachAsked = true; if (!initializing) detachIfAsked(); };
 	let lockToken: string | null = null;
-	// run --pause: paused from its first round, written before the lock is ours, so a resume a supervisor delivers once it
-	// sees this loop's lock is never undone by this write. Never over a running loop's (this start fails at its lock).
-	// shortcut: two loops started at once for a free lock can leave the winner unpaused; a supervisor starts one at a time.
-	if (args.paused && !(await liveOwner())) try { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); } catch (e) { fail(`Couldn't start paused: ${messageOf(e)}. Nothing was claimed.`); }
+	// run --pause: paused from its first round, written once the lock is this loop's and before its owner.json shows it, so
+	// only the winning start ever writes it (a start that loses writes nothing) and a resume, which needs that owner, comes after.
 	{
 		// launch: the daemon's launch id (run --launch), which tells its supervisor this lock is that launch's loop
-		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, host: args.host, run: runStart, hash: startHash, continuous, launch: args.launch } }); // roundhouse status --json reads slots, session, host, hash and continuous; --pause names run
+		let pauseError: unknown = null;
+		const claimed = args.paused ? () => { try { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); } catch (e) { pauseError = e; throw e; } } : undefined;
+		let got: LockResult;
+		try {
+			got = acquireLock(lockDir, { pid, now: time.now, claimed, info: { slots, session: args.session, host: args.host, run: runStart, hash: startHash, continuous, launch: args.launch } }); // roundhouse status --json reads slots, session, host, hash and continuous; --pause names run
+		} catch (e) { if (pauseError) fail(`Couldn't start paused: ${messageOf(e)}. Nothing was claimed.`); throw e; }
 		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 		lockToken = got.token;
 	}

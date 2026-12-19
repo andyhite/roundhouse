@@ -8,7 +8,9 @@ import { pidAlive } from "./process.ts";
 // owner.json as read: a JSON object whose fields (pid, protocol, token, at, and the caller's info) are the reader's to check.
 export type LockOwner = Record<string, unknown>;
 export type LockResult = { ok: true; token: string } | { ok: false; pid: number | null; why?: string };
-export interface LockOptions { pid?: number; alive?: (pid: unknown) => boolean; now?: () => number; info?: Record<string, unknown> }
+// claimed: runs once the lock is this caller's and before owner.json shows it to anyone (a reader sees no owner yet), so
+// what it writes is the winner's alone and in place before any control can reach the owner; a throw gives the lock back.
+export interface LockOptions { pid?: number; alive?: (pid: unknown) => boolean; now?: () => number; info?: Record<string, unknown>; claimed?: () => void }
 const ownerAt = (dir: string): LockOwner | null => { const o = readJsonSafe(join(dir, "owner.json"), null); return isRecord(o) ? o : null; };
 
 // mkdir is the atomic claim; owner.json carries pid, protocol, a random token and the caller's info
@@ -18,9 +20,9 @@ const ownerAt = (dir: string): LockOwner | null => { const o = readJsonSafe(join
 // waits out a timeout and steals, because a creator can always be slow. Remove it by hand if it's stale.
 // An owner that can't be written (a full disk) takes its fresh lock dir with it: an ownerless lock refuses every start.
 // ponytail: liveness is a pid check; a recycled pid keeps a dead loop's lock until removed by hand.
-export function acquireLock(dir: string, { pid = process.pid, alive = pidAlive, now = Date.now, info = {} }: LockOptions = {}): LockResult {
+export function acquireLock(dir: string, { pid = process.pid, alive = pidAlive, now = Date.now, info = {}, claimed }: LockOptions = {}): LockResult {
 	const token = randomBytes(8).toString("hex");
-	const write = (): LockResult => { atomicWrite(join(dir, "owner.json"), JSON.stringify({ ...info, pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
+	const write = (): LockResult => { claimed?.(); atomicWrite(join(dir, "owner.json"), JSON.stringify({ ...info, pid, protocol: 2, token, at: now() })); return { ok: true, token }; };
 	const make = (): LockResult => {
 		mkdirSync(dir);
 		try { return write(); } catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }

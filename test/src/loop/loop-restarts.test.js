@@ -658,6 +658,54 @@ describe("controls of a running loop", () => {
 		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
 	}, 90_000);
 
+	// Two run --pause starts at once on a free lock, their run ids apart (one a millisecond later), each held at its last
+	// command before the lock (git cat-file, the trunk check) until both are, so both pass every check before the lock
+	// (both see no owner) and then race for it step by step.
+	test("two run --pause starts at once: one owns the lock, paused under its own run; the loser writes nothing; nothing is claimed until --resume", async () => {
+		const fx = await fixture();
+		const gate = Promise.withResolvers();
+		const held = new Set();
+		const hold = (loop) => { loop.via = (cmd, opts, run) => { if (cmd[1] !== "cat-file" || held.has(loop)) return run(cmd, opts); return fx.track(run(cmd, opts).then((r) => { held.add(loop); return gate.promise.then(() => r); })); }; return loop; };
+		const a = hold(startLoop(fx, ["--pause"]));
+		const b = hold(startLoop(fx, ["--pause"], { clock: { ...fx.clock, now: () => fx.clock.now() + 1 } }));
+		b.asked = a.asked = true; // one of them is meant to lose
+		await waitFor(fx, "both starts past their last command before the lock", () => held.size === 2);
+		gate.resolve();
+		await waitFor(fx, "one start to fail at the lock", () => a.handle.code !== undefined || b.handle.code !== undefined);
+		const [winner, loser] = a.handle.code === undefined ? [a, b] : [b, a];
+		expect(loser.handle.code).toBe(1);
+		expect(loser.err).toContain("Another loop is running");
+		await until(fx, "the winner to run paused", (s) => s.running && s.paused === true);
+		const owner = JSON.parse(readFileSync(join(fx.lockDir, "owner.json"), "utf8"));
+		expect(JSON.parse(readFileSync(pauseFile(fx), "utf8"))).toEqual({ run: owner.run }); // the winner's pause, not the loser's
+		await fx.rounds("admit", 1, fx.mark());
+		expect(runs(fx)).toHaveLength(0);
+		expect(fx.issue()).toMatchObject({ owner: null, metadata: { "work.status": "ready" } }); // nothing claimed while paused
+
+		expect((await cli(fx, ["--resume"])).code).toBe(0);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		expect(existsSync(pauseFile(fx))).toBe(false); // the resume stands: nothing wrote the pause again
+		winner.stop();
+		fx.release();
+		expect(await exited(fx, winner, "the winner to exit")).toBe(0);
+	}, 90_000);
+
+	test("a run --pause start that loses to a running loop it resumed leaves the resume standing", async () => {
+		const fx = await fixture();
+		const first = startLoop(fx, ["--pause"]);
+		await until(fx, "the first loop to run paused", (s) => s.running && s.paused === true);
+		expect((await cli(fx, ["--resume"])).code).toBe(0); // acknowledged: the running loop is resumed
+		const loser = startLoop(fx, ["--pause"], { clock: { ...fx.clock, now: () => fx.clock.now() + 1 } });
+		loser.asked = true;
+		expect(await exited(fx, loser, "the second start to fail")).toBe(1);
+		expect(loser.err).toContain("Another loop is running");
+		expect(existsSync(pauseFile(fx))).toBe(false);
+		await waitFor(fx, "g1 to launch", () => existsSync(fx.f("omp-g1.started")));
+		first.stop();
+		fx.release();
+		expect(await exited(fx, first, "the first loop to exit")).toBe(0);
+	}, 90_000);
+
 	test("a loop started later uses its own --slots and drops the count --slots set for the one before", async () => {
 		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; }); // nothing to launch
