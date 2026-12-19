@@ -174,6 +174,33 @@ describe("a failed or partial lookup blocks, and nothing unproven is signalled",
 		expect(c.proven).toBe(true);
 	});
 
+	test("a transient lookup failure in the final proof is taken again: the planted suspect is still checked and reported", async () => {
+		// 602 (not the attempt's, still running) gets no answer once, in the first final observation (scan 2): a mid-exit
+		// moment, not evidence. The retried observation is complete, so the suspect 650 working in the checkout blocks.
+		const faults = {};
+		const w = world({
+			procs: [{ pid: 650, command: "disclaimed sleep", resp: 650 }, { pid: 602, ppid: 77, command: "busy", resp: 77, cwd: "/tmp" }],
+			faults, onScan: (n) => { faults.omit = n === 2 ? new Set([602]) : undefined; },
+		});
+		const c = await w.cleanup();
+		blocked(c);
+		expect(w.scans).toBe(3);
+		expect(c.errors).toEqual([]);
+		expect(c.why[0]).toMatch(/1 process\(es\) the owner can't attribute work in the checkout: 650 \(disclaimed sleep\)/);
+		expect(c.suspects.map((s) => s.pid)).toEqual([650]);
+		expect(w.killed).toEqual([]);
+	});
+
+	test("a final-proof failure that lasts the whole budget blocks, and the proof stops at the deadline", async () => {
+		const faults = {};
+		const w = world({ procs: [{ pid: 650, command: "disclaimed sleep", resp: 650 }], faults, onScan: (n) => { faults.omit = n >= 2 ? new Set([650]) : undefined; } });
+		const c = await w.cleanup();
+		blocked(c);
+		expect(c.errors[0]).toMatch(/no answer for 1 process\(es\) \(650\)/);
+		expect(w.clock - (LAUNCHED + 60_000)).toBeLessThanOrEqual(1100);
+		expect(w.killed).toEqual([]);
+	});
+
 	test("a cleanup that can't prove itself can't be recovered", () => {
 		const record = { status: "blocked", cleanup: { why: ["ps exited 1: the process table is unknown"] } };
 		expect(refuseRecover(record, "uncertain")).toMatch(/blocked and recovery can't reopen it: ps exited 1/);

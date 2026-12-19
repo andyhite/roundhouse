@@ -134,24 +134,31 @@ export function makeCleanup({ me, uid, cwd, helper, registry, run, kill, readFil
 			if (scan.error === undefined) for (const r of scan.mine) if (killIfOurs(r) === null) killed.set(r.pid, { pid: r.pid, start: r.start, pgid: r.pgid, command: r.command });
 			await sleep(100);
 		}
-		// The proof is one complete scan after the kills: an owned process it finds, however late it appeared, survived.
-		const errors: string[] = [];
-		const final = owned();
-		if (final.error !== undefined) errors.push(final.error);
-		const survivors = final.error === undefined ? final.mine : [];
-		// What this owner can't attribute: launchd's children, started after the launch, not its own, in the checkout (or
-		// whose working directory couldn't be read while they still run).
-		const orphans = final.error !== undefined ? [] : final.rows.filter((r) => r.ppid === 1 && Date.parse(r.start) >= Math.floor(launched / 1000) * 1000 && final.resp.get(r.pid) !== me.pid);
-		const cwds = cwdOf(orphans);
-		const suspects = orphans.filter((r) => { const c = cwds.get(r.pid); return c === null || (c !== "gone" && c !== undefined && inCheckout(c)); }).map((r) => ({ ...r, cwd: cwds.get(r.pid) ?? null }));
-		const unread = suspects.filter((r) => r.cwd === null);
-		if (unread.length) errors.push(`lsof gave no working directory for ${unread.length} live process(es) (${list(unread)}): whether they work in the checkout is unknown`);
+		// The proof is one complete observation after the kills: an owned process it finds, however late it appeared, survived.
+		// An observation with missing evidence (a lookup that failed or gave no answer, as a process mid-exit can for a moment)
+		// is taken again while the cleanup's budget lasts; only the last one counts, so an error still standing at the deadline
+		// blocks, and a survivor or suspect a complete one finds is never retried away.
+		let o = observe(launched);
+		while (o.errors.length && now() <= deadline) { await sleep(100); o = observe(launched); }
+		const { errors, survivors, suspects, kept } = o;
 		const why = [...errors];
 		if (survivors.length) why.push(`${survivors.length} owned process(es) survived the kill: ${list(survivors)}`);
 		const inside = suspects.filter((r) => r.cwd !== null);
 		if (inside.length) why.push(`${inside.length} process(es) the owner can't attribute work in the checkout: ${list(inside)}`);
 		if (why.length) why.push("nothing was signalled that the owner couldn't prove its own; check these by hand, then clear the attempt's owner.lock");
-		return { at: new Date(now()).toISOString(), killed: [...killed.values()], survivors, suspects, services: final.error === undefined ? final.kept : [], errors, why, proven: !why.length };
+		return { at: new Date(now()).toISOString(), killed: [...killed.values()], survivors, suspects, services: kept, errors, why, proven: !why.length };
+	}
+	// One complete observation: the owned scan, and what this owner can't attribute: launchd's children, started after the
+	// launch, not its own, in the checkout (or whose working directory couldn't be read while they still run).
+	function observe(launched: number) {
+		const final = owned();
+		if (final.error !== undefined) return { errors: [final.error], survivors: [], suspects: [], kept: [] };
+		const orphans = final.rows.filter((r) => r.ppid === 1 && Date.parse(r.start) >= Math.floor(launched / 1000) * 1000 && final.resp.get(r.pid) !== me.pid);
+		const cwds = cwdOf(orphans);
+		const suspects = orphans.filter((r) => { const c = cwds.get(r.pid); return c === null || (c !== "gone" && c !== undefined && inCheckout(c)); }).map((r) => ({ ...r, cwd: cwds.get(r.pid) ?? null }));
+		const unread = suspects.filter((r) => r.cwd === null);
+		const errors = unread.length ? [`lsof gave no working directory for ${unread.length} live process(es) (${list(unread)}): whether they work in the checkout is unknown`] : [];
+		return { errors, survivors: final.mine, suspects, kept: final.kept };
 	}
 
 	return { owned, cleanup };

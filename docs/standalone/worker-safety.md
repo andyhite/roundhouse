@@ -127,10 +127,12 @@ process is signalled. The probe's `crash` and `unproven` scenarios were rerun on
 - **Kill, then prove.** When omp exits uncertain, the owner SIGKILLs every owned process that is not a service. It repeats
   this for up to 5 s, until a complete scan finds none. Before each signal it checks the pid again: the same start time,
   not a zombie, and still responsible to the owner. A pid that has exited or been reused is skipped as a raced exit. A
-  pid whose check fails is never signalled. The proof is one more complete scan after the kills. An owned process it
-  finds, however late it appeared, is a survivor. The owner then looks for suspects: launchd children of this user,
-  started after the launch, which the owner can't attribute, whose working directory is the checkout or below it, or
-  can't be read while they still run. Suspects are never killed.
+  pid whose check fails is never signalled. The proof is one more complete observation after the kills: a complete scan,
+  then the suspects' working directories. An owned process it finds, however late it appeared, is a survivor. Suspects
+  are launchd children of this user, started after the launch, which the owner can't attribute, whose working directory
+  is the checkout or below it, or can't be read while they still run. Suspects are never killed. An observation with a
+  failed or missing lookup is taken again, whole, while the same 5 s budget lasts; only the last one counts, so a lookup
+  still failing at the deadline blocks, and a survivor or suspect a complete observation finds is never retried away.
 - **A missing proof is not evidence of absence.** Every lookup returns what it saw or an error. These are errors: `ps`
   failing, printing a line it can't parse, or leaving out the owner; the responsibility lookup failing or leaving a live
   process without an answer; the services registry as above. A process that has exited is valid absence: a pid `ps` no
