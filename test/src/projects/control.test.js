@@ -2,11 +2,12 @@
 // real in-process daemon (src/daemon/server.ts) serving the real registry and supervisor over its socket, on a fake
 // clock and fake loops: a loop is a pid the fake spawn hands out, and a loop.lock the case writes as that loop would.
 // Covered: targeting (ambiguous names, ids, paths), host precedence without Tern and an unavailable preferred host, a
-// repeated start, a conflicting host, a paused restart, a Runs-only loop, bulk targets bound to their reviewed basis
-// (revision, owner, launch settings, membership, the action and options asked) on the no-terminal and the terminal
-// paths, and the foreground run's follow, signals and exit. Nothing starts a process apart from git.
+// repeated start, a conflicting host, a paused restart, a Runs-only loop, start --slots saved only by a start that
+// launches (a refused start, a stale registry and a running loop's count left as they were), bulk targets bound to their
+// reviewed basis (revision, owner, launch settings, membership, the action and options asked) on the no-terminal and the
+// terminal paths, and the foreground run's follow, signals and exit. Nothing starts a process apart from git.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "../../../src/daemon/client.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
@@ -317,6 +318,98 @@ describe("loop controls", () => {
 		expect(asked.out).toContain(`beta (${b.id.slice(0, 8)}): skipped: it changed since the preview`);
 		expect(w.signals).toEqual([{ pid: la.pid + 500_000, name: "SIGUSR1" }, { pid: la2.pid + 500_000, name: "SIGUSR1" }]); // never beta's
 		expect(w.loops()[b.id].restart).toBeNull();
+	});
+});
+
+describe("start --slots", () => {
+	const saved = async (w, p) => JSON.parse((await w.cli(["projects", "list", "--json"])).out).projects.find((x) => x.id === p.id).slots;
+	// a connection that runs edit just before its loops.start: another client's registry change in between
+	const racing = (edit) => ({ connect: async (o) => {
+		const c = await connect({ ...o, release: "1.0.0", start: false, timeout: 5000 }), call = c.call.bind(c);
+		c.call = async (m, p) => { if (m === "loops.start") await edit(); return call(m, p); };
+		return c;
+	} });
+
+	test("a refused start saves no slots: a host that can't run here, a conflicting host, a registry changed since it was listed", async () => {
+		const w = await world({ ready: (h) => (h === "tern" ? "tern isn't on the daemon's PATH" : null) });
+		const a = w.checkout("alpha"), b = w.checkout("beta");
+		for (const p of [a, b]) await w.cli(["projects", "add", p.dir]);
+		const unready = await w.cli(["start", "alpha", "--host", "tern", "--slots", "5"]);
+		expect([unready.code, unready.err]).toEqual([1, expect.stringContaining("can't start on host tern")]);
+		expect([await saved(w, a), w.loops()[a.id]]).toEqual([null, undefined]);
+		expect((await w.cli(["start", "alpha", "--slots", "3"])).out).toContain("on host headless, 3 slots");
+		const conflict = await w.cli(["start", "alpha", "--host", "tern", "--slots", "7"]);
+		expect([conflict.code, conflict.err]).toEqual([1, expect.stringContaining("wanted on host headless, not tern")]);
+		expect([await saved(w, a), w.loops()[a.id].slots]).toEqual([3, 3]);
+		// another client renames beta between this start's listing and its start: stale, nothing saved or started
+		const stale = await w.cli(["start", "beta", "--slots", "4"], racing(() => w.cli(["projects", "set", "beta", "--display-name", "Beta"])));
+		expect([stale.code, stale.err]).toEqual([1, expect.stringContaining("the registry is at revision")]);
+		expect(stale.err).toContain("Nothing was started.");
+		expect([await saved(w, b), w.loops()[b.id]]).toEqual([null, undefined]);
+		// and another client's slots edit is never overwritten
+		const edited = await w.cli(["start", b.dir, "--slots", "4"], racing(() => w.cli(["projects", "set", b.dir, "--slots", "6"])));
+		expect([edited.code, edited.err]).toEqual([1, expect.stringContaining("the registry is at revision")]);
+		expect([await saved(w, b), w.loops()[b.id]]).toEqual([6, undefined]);
+		await w.settle(a, b);
+		expect(w.launches.map((l) => [l.cwd, l.argv.at(-1)])).toEqual([[a.dir, "3"]]);
+	});
+
+	test("a running loop keeps its count: the same --slots is Nothing changed, another is refused; projects set changes it live; a new launch saves it", async () => {
+		const w = await world(), a = w.checkout("alpha");
+		await w.cli(["projects", "add", a.dir, "--slots", "2"]);
+		await w.cli(["start", "alpha"]);
+		await w.settle(a);
+		const first = w.launches[0];
+		w.takeLock(a, first);
+		await w.settle(a);
+		expect((await w.cli(["start", "alpha", "--slots", "2"])).out).toBe(`Nothing changed: alpha (${a.id.slice(0, 8)})'s loop already runs on host headless, 2 slots.`);
+		const other = await w.cli(["start", "alpha", "--slots", "6"]);
+		expect([other.code, other.out]).toEqual([1, ""]);
+		expect(other.err).toContain("already runs with 2 slots; a start's slots apply only to a loop it launches. Nothing was changed. To change a running loop's slots, run roundhouse projects set");
+		expect([await saved(w, a), existsSync(join(a.st, "slots"))]).toEqual([2, false]);
+		await w.cli(["projects", "set", "alpha", "--slots", "6"]);
+		expect(JSON.parse(readFileSync(join(a.st, "slots"), "utf8"))).toEqual({ run: first.pid * 10, slots: 6 });
+		expect((await w.cli(["start", "alpha"])).out).toContain("already runs on host headless, 6 slots");
+		expect((await w.cli(["start", "alpha", "--slots", "6"])).code).toBe(0);
+		// a restart takes the saved count
+		await w.cli(["restart", "alpha"]);
+		w.exitLoop(a, first, 0, false);
+		await w.settle(a);
+		expect(w.launches[1].argv.slice(-2)).toEqual(["--slots", "6"]);
+		// stopped, a start with --slots launches with that count and saves it
+		w.takeLock(a, w.launches[1]);
+		await w.settle(a);
+		await w.cli(["stop", "alpha"]);
+		w.exitLoop(a, w.launches[1], 0);
+		await w.settle(a);
+		expect((await w.cli(["start", "alpha", "--slots", "3"])).out).toContain("Started alpha");
+		await w.settle(a);
+		expect([await saved(w, a), w.launches[2].argv.slice(-2)]).toEqual([3, ["--slots", "3"]]);
+	});
+
+	test("foreground run --slots: refused on a running loop with another count, saved on a launch", async () => {
+		const w = await world(), a = w.checkout("alpha");
+		await w.cli(["projects", "add", a.dir]);
+		await w.cli(["start", "alpha"]);
+		await w.settle(a);
+		const refused = await w.cli(["run", "--slots", "4"], { cwd: a.dir, onSignal: () => () => {}, sleep: async () => {} });
+		expect([refused.code, refused.err]).toEqual([1, expect.stringContaining("already runs with 2 slots")]);
+		expect(await saved(w, a)).toBe(null);
+		await w.cli(["stop", "alpha", "--now"]);
+		w.launches[0].exit(0);
+		await w.settle(a);
+		let send = () => {}, n = 0;
+		const r = await w.cli(["run", "--slots", "4"], { cwd: a.dir, onSignal: (fn) => { send = fn; return () => {}; }, sleep: async () => {
+			const l = w.launches[1];
+			if (n === 0) w.takeLock(a, l);
+			if (n === 1) send("SIGINT");
+			if (n === 2) w.exitLoop(a, l, 0);
+			n++;
+			await w.settle(a);
+		} });
+		expect(r.code).toBe(0);
+		expect(r.out).toContain("on host headless, 4 slots");
+		expect([await saved(w, a), w.launches[1].argv.slice(-2)]).toEqual([4, ["--slots", "4"]]);
 	});
 });
 

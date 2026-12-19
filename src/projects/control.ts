@@ -9,8 +9,10 @@
 //   reviewed again and sent with what it expects, which the supervisor checks in its checkout's queue; a target removed
 //   or changed since is skipped and reported, never replaced by another project of the same name.
 // - start [--host tern|headless] [--slots N] [--paused] [--runs]: the host is the explicit one, else the project's saved
-//   preference, else headless (the CLI's interface); a host that can't run here is refused, never swapped. --slots
-//   saves the project's slots first (every launch takes the saved count). stop drains; stop --now detaches.
+//   preference, else headless (the CLI's interface); a host that can't run here is refused, never swapped. --slots goes
+//   with the start (loops.start, at the registry revision listed): the daemon saves it only when that start launches a
+//   loop; a refused start saves nothing, and a loop already running keeps its count (another one is refused: `projects
+//   set --slots` changes a running loop's). stop drains; stop --now detaches.
 // - run (no --session, no daemon --launch, no --issue/--epic; parsed by src/cli/args.ts): starts the loop of the
 //   checkout it runs in as start does, then follows it until it ends: exit 0 once it stopped, 1 when it failed. The
 //   first Ctrl-C or SIGTERM drains it, a second Ctrl-C detaches it (its sessions left for the next loop); a hangup (the
@@ -147,11 +149,10 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 	try {
 		const c = await writer();
 		try {
-			const { projects, loops } = await lists(c);
+			const { revision: registry, projects, loops } = await lists(c);
 			if (!all) {
 				const p = await resolveTarget(deps, projects, target);
-				if (slots !== undefined) await c.call("projects.set", { id: p.id, slots });
-				const r = await c.call(method, params(p.id)) as Result; // the supervisor's own answer
+				const r = await c.call(method, { ...params(p.id), ...(slots !== undefined && { slots, registry }) }) as Result; // the supervisor's own answer
 				stdout(json ? JSON.stringify({ project: { id: p.id, name: p.shown }, ...r }) : said(now ? "stop --now" : verb, p, r));
 				return 0;
 			}
@@ -214,11 +215,11 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 		let c = await writer();
 		let id: string;
 		try {
-			const p = await resolveTarget(deps, (await lists(c)).projects, undefined);
+			const { revision: registry, projects } = await lists(c);
+			const p = await resolveTarget(deps, projects, undefined);
 			id = p.id;
-			if (a.slotsGiven) await c.call("projects.set", { id, slots: a.slots });
 			const m = models(a);
-			const r = await c.call("loops.start", { id, ...(a.hostGiven && { host: a.host }), ...(a.runs && { mode: "runs" }), ...(a.paused && { paused: true }), ...(m && { models: m }) }) as Result;
+			const r = await c.call("loops.start", { id, ...(a.hostGiven && { host: a.host }), ...(a.slotsGiven && { slots: a.slots, registry }), ...(a.runs && { mode: "runs" }), ...(a.paused && { paused: true }), ...(m && { models: m }) }) as Result;
 			stdout(`${said("start", p, r)} Following it: Ctrl-C stops it (it drains; a second Ctrl-C stops it now, leaving its sessions for the next loop); closing the terminal leaves it running.`);
 		} catch (e) { c.close(); throw e; }
 		const asked: Sig[] = [];
