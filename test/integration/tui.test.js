@@ -80,11 +80,10 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		await t.waitFor("Window restoration");
 		expect(t.screen()).toContain("Project · ballast");
 		await t.send(KEY.down);
-		await t.waitFor(() => chosen(t) !== "Window restoration");
+		await t.waitFor(() => { const c = chosen(t); return c !== "" && c !== "Window restoration"; }); // a real moved row, not an empty or partial frame
 		const picked = chosen(t);
 		await t.send(KEY.tab); // into the inspector: the issue stays selected, unfocused
-		await t.waitFor("▌Inspector");
-		expect(t.line(picked)).toContain("▏");
+		await t.waitFor((s) => s.includes("▌Inspector") && t.line(picked).includes("▏")); // both at once, in one frame
 		await t.send(KEY.esc); // inspector → list
 		await t.waitFor(() => t.line(picked).includes("▌"));
 		await t.send(KEY.esc); // Project → Dashboard
@@ -258,6 +257,30 @@ describe("the Dashboard operates every project", () => {
 		await t.send(KEY.esc);
 		await t.send("q");
 		expect(await t.exited).toBe(0);
+	}, 30_000);
+
+	test("below 80×24 a q aimed at the hidden Add dialog neither quits nor edits the draft; Ctrl-C still quits", async () => {
+		const w = await fleet({ empty: true }), t = await w.open({ cols: 80, rows: 24 });
+		await t.waitFor("No projects registered. Add one: press n");
+		await t.send("n");
+		await t.waitFor("Add project");
+		await t.send("/tmp/a");
+		await t.waitFor("/tmp/a");
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24 (now 70×20)");
+		await t.send("q");
+		await t.send("zz");
+		await t.send(KEY.enter, 300);
+		expect(t.screen()).toContain("needs at least 80×24");
+		await t.resize(80, 24);
+		await t.waitFor("/tmp/a"); // the draft is back, unchanged: the q and zz went nowhere
+		expect(t.screen()).not.toContain("/tmp/aq");
+		expect(t.screen()).not.toContain("/tmp/azz");
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24 (now 70×20)");
+		await t.send(KEY.ctrlC);
+		expect(await t.exited).toBe(0);
+		expect(w.fx.state.acts).toEqual([]);
 	}, 30_000);
 
 	test("an action in one client shows in another: pause, retry a failed start through its preview, reorder", async () => {

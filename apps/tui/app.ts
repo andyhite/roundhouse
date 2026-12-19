@@ -763,7 +763,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	// edit. Quit stays (Ctrl+C; q too unless it would be typed into a hidden dialog or search) and resize redraws; the
 	// nav, so a draft and its focus, is untouched and shows again at the floor.
 	const hidden = () => !fits(r.width, r.height);
-	const mayQuit = (k: KeyEvent) => { const p = top(nav); return (k.ctrl && k.name === "c") || (k.name === "q" && !k.ctrl && !k.meta && !(p.kind === "project" && (p.dialog || p.find))); };
+	const mayQuit = (k: KeyEvent) => { const p = top(nav); return (k.ctrl && k.name === "c") || (k.name === "q" && !k.ctrl && !k.meta && !nav.dialog && !(p.kind === "project" && (p.dialog || p.find))); };
 	r.keyInput.on("keypress", (k: KeyEvent) => guard(() => {
 		if (hidden()) { if (mayQuit(k)) quit(0); return; }
 		for (const f of feeds.values()) f.generation = false; // the restart note is seen once something is pressed
