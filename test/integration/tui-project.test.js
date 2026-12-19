@@ -482,11 +482,13 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 			expect(dialog()).toMatch(new RegExp(`otherisproject${OTHER}(now)?,not${ID}:itscheckoutmovedorwasreplaced\\.`));
 			if (draft) expect(dialog()).toContain(draft.replace(/\s/g, ""));
 		};
+		// Esc, then the dialog gone before the next key: an Esc and a key read together would be one Alt-key
+		const close = async () => { await t.send(KEY.esc); await t.waitFor(() => dialog() === ""); };
 		await t.send(KEY.enter);
 		await refused("Start an epic Run of win");
 		expect(dialog()).toContain("Nothingwasstartedorchanged.");
 		shot(t, "wide-swapped-run");
-		await t.send(KEY.esc);
+		await close();
 		// the Run's controls, a reply and an approval, each opened on what the view showed
 		await t.send("2");
 		await t.waitFor("Running · 1 session running · outside the regular slots");
@@ -494,7 +496,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor("Run of w3");
 		await t.send(KEY.enter);
 		await refused("Run of w3");
-		await t.send(KEY.esc);
+		await close();
 		await t.send("3");
 		await t.waitFor("Question · Restore windows after a crash");
 		await t.send("a");
@@ -503,7 +505,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send(KEY.enter);
 		await refused("Newest wins");
 		expect(dialog()).toContain("Nothingwasposted.");
-		await t.send(KEY.esc);
+		await close();
 		await downTo(t, "Pick the focus order");
 		await t.send("a");
 		await t.waitFor("Approve applies patch aaaaaaaaaaaa");
@@ -527,8 +529,9 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor(() => t.line(" issues") !== shown);
 		await t.send(KEY.enter);
 		await t.waitFor("proposal changed since the patch you reviewed");
-		await t.send(KEY.esc);
+		await close();
 		await t.send("1");
+		await t.waitFor("[1 Issues]");
 		await t.send("R");
 		await t.waitFor("Start an epic Run of win");
 		await t.send(KEY.enter);
@@ -536,7 +539,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(dialog()).not.toContain("itscheckoutmovedorwasreplaced");
 		expect(existsSync(join(w.state, "scopes"))).toBe(false);
 		expect(w.kata.read().writes).toEqual([]);
-		await t.send(KEY.esc);
+		await close();
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 60_000);
