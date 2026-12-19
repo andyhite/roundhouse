@@ -203,6 +203,37 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(await t.exited).toBe(0);
 	}, 60_000);
 
+	test("a comment's late answer, after Esc and a newer edit of the same draft, keeps the newer text and its dialog", async () => {
+		const w = await world(), t = await w.open(140, 42);
+		await t.waitFor("Window restoration");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		w.kata.hold();
+		await t.send("c");
+		await t.send("first");
+		await t.waitFor("first█");
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("Working…");
+		await t.send(KEY.esc); // the post still runs
+		await t.waitFor(() => !t.screen().includes("Working…"));
+		await t.send("c");
+		await t.waitFor("first█");
+		await t.send(" more");
+		await t.waitFor("first more█");
+		w.kata.release();
+		await t.waitFor("Posted your comment on n601.");
+		expect(w.kata.read().writes).toEqual([["comment", "n601", "first", null]]);
+		expect(t.screen()).toContain("first more█"); // the newer draft and its dialog stay, not busy
+		expect(t.screen()).not.toContain("Working…");
+		await t.send(KEY.esc);
+		await t.send("c");
+		await t.waitFor("first more█"); // kept after the dialog closed and reopened too
+		await t.send(KEY.esc);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
+
 	test("narrow: the inspector is a page, the Board stacks, the Graph is an outline; long titles end with …", async () => {
 		const w = await world(), t = await w.open(80, 24);
 		await t.waitFor("Window restoration");

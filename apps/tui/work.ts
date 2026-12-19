@@ -12,6 +12,7 @@ import type { ShellNeeds } from "../../src/tower/needs.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { Block } from "./inspector.ts";
 import type { NeedNow, RunNow } from "./state.ts";
+import type { Result } from "./ops.ts";
 
 export interface QLine { key: string | null; issue: string | null; text: string; style?: "head" | "muted" | "warn" }
 const HELD: Record<string, string> = { collision: "Collision", blocker: "Blocked", schedule: "Scheduled", someday: "Someday", intake: "Intake", you: "Needs you", source: "Ticket" };
@@ -111,4 +112,17 @@ export function needBlocks(nv: ShellNeeds | null | undefined, id: string): Block
 	if (t?.inbox) out.push(text(`a answers${t.inbox.buttons.length ? `: ${t.inbox.buttons.map((b) => b.label).join(", ")}` : ""}${ask ? " (or pick an option)" : ""}`, "muted"));
 	else if (!r.disabled) out.push(text("Nothing to answer here: it says what it waits on; its session settles it.", "muted"));
 	return out;
+}
+
+// Run starts waiting to settle, each submission once: by its command's answer, or (a start that made its process the
+// project's loop never exits) by the view listing a Run of its issue, whichever comes first.
+export function runStarts() {
+	const waiting = new Map<number, { project: string; issue: string; answer: (r: Result) => void }>();
+	const fin = (sent: number, r: Result) => { const w = waiting.get(sent); if (!w) return; waiting.delete(sent); w.answer(r); };
+	return {
+		add: (sent: number, project: string, issue: string, answer: (r: Result) => void) => { waiting.set(sent, { project, issue, answer }); return (r: Result) => fin(sent, r); },
+		listed: (has: (project: string, issue: string) => boolean) => {
+			for (const [sent, w] of waiting) if (has(w.project, w.issue)) fin(sent, { ok: true, message: `The Run of ${w.issue} started, in none of the regular slots.` });
+		},
+	};
 }

@@ -131,9 +131,9 @@ describe("Project page: browser, inspector and edits", () => {
 		expect(draftOf(nav, "P", "i1").text).toBe("first line\nsecond");
 		nav = go(nav, ["tab"], p);
 		const out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "comment", project: "P", issue: "i1", text: "first line\nsecond", reply: null });
+		expect(out.effect).toEqual({ kind: "comment", sent: 23, project: "P", issue: "i1", text: "first line\nsecond", reply: null, rev: 17 });
 		nav = settled(out.nav, out.effect, { ok: false, error: "kata comment: offline" });
-		expect([top(nav).dialog.error, top(nav).dialog.busy, draftOf(nav, "P", "i1").text]).toEqual(["kata comment: offline", false, "first line\nsecond"]);
+		expect([top(nav).dialog.error, top(nav).dialog.busy, draftOf(nav, "P", "i1").text]).toEqual(["kata comment: offline", null, "first line\nsecond"]);
 		const again = press(nav, { name: "return" }, p.at(nav));
 		nav = settled(again.nav, again.effect, { ok: true, message: "Posted your comment on i1." });
 		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", "i1").text, draftOf(nav, "P", "i2").text]).toEqual([null, "Posted your comment on i1.", "", "other"]);
@@ -177,12 +177,12 @@ describe("Project page: browser, inspector and edits", () => {
 		expect([out.effect, top(out.nav).dialog.error]).toEqual([undefined, "That would make a cycle: i1 already comes before i3."]);
 		nav = go(out.nav, ["tab"], p);
 		out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "link", project: "P", op: "add", blocker: "i1", dependent: "i3" });
+		expect(out.effect).toEqual({ kind: "link", sent: 1, project: "P", op: "add", blocker: "i1", dependent: "i3" });
 		nav = settled(out.nav, out.effect, { ok: false, error: "That would make a cycle: i3 already comes before i1. Nothing changed." }); // kata's own recheck
 		expect(top(nav).dialog.error).toContain("cycle");
 		nav = go(nav, ["escape", "d"], p);
 		out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "link", project: "P", op: "rm", blocker: "i1", dependent: "i3" });
+		expect(out.effect).toEqual({ kind: "link", sent: 2, project: "P", op: "rm", blocker: "i1", dependent: "i3" });
 		nav = go(start(project("P")), ["v", "left", "return", "o"], p); // Graph is one step left of Tree; on i1 (a parent): into it
 		expect(top(nav).browse.gpath).toEqual(["i1"]);
 		nav = go(nav, ["escape"], p);
@@ -194,7 +194,7 @@ describe("Project page: browser, inspector and edits", () => {
 		let nav = go(start(project("P")), ["p", "right", "right"], p);
 		expect(top(nav).dialog.draft).toEqual({ publish: "merge-request" });
 		let out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "pub", project: "P", issue: "i1", rev: "r1", draft: { publish: "merge-request" } });
+		expect(out.effect).toEqual({ kind: "pub", sent: 1, project: "P", issue: "i1", rev: "r1", draft: { publish: "merge-request" } });
 		nav = settled(out.nav, out.effect, { ok: false, error: "i1's publication changed since it was shown: nothing changed. Look at it again and save once more." });
 		expect([top(nav).dialog.kind, top(nav).dialog.draft, top(nav).dialog.error]).toEqual(["pub", { publish: "merge-request" }, expect.stringContaining("changed since it was shown")]);
 	});
@@ -207,6 +207,95 @@ describe("Project page: browser, inspector and edits", () => {
 		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", "i2").text]).toEqual([null, "i2 is no longer in the list: its dialog closed; your draft is kept.", "half"]);
 		expect(selected(top(nav), "issues", ["i1", "i3"])).toBe(1);
 		expect(reconcile(nav, () => true)).toBe(nav); // nothing gone, nothing changed
+	});
+
+	// Esc while an edit runs closes its dialog; its answer may then arrive over a newer draft, another dialog or a reopened page.
+	const post = (nav, p) => { const out = press(go(nav, ["tab"], p), { name: "return" }, p.at(go(nav, ["tab"], p))); return out; };
+	const ok = (message) => ({ ok: true, message }), no = (error) => ({ ok: false, error });
+
+	test("a late post on the same issue clears only the text it sent, never a draft edited since, in either order", () => {
+		const p = pctx();
+		let nav = typeIn(go(start(project("P")), ["c"], p), "A", p);
+		const a = post(nav, p);
+		nav = go(a.nav, ["escape", "c"], p); // the same issue's dialog again, before A's answer
+		expect(top(nav).dialog.busy).toBe(null);
+		nav = typeIn(nav, " more", p);
+		const b = post(nav, p);
+		expect([a.effect.sent, b.effect.sent, b.effect.text]).toEqual([2, 8, "A more"]);
+		// A first: B's dialog stays busy, the newer draft stays; then B clears it
+		let n = settled(b.nav, a.effect, ok("Posted your comment on i1."));
+		expect([top(n).dialog?.busy, top(n).notice, draftOf(n, "P", "i1").text]).toEqual([8, "Posted your comment on i1.", "A more"]);
+		n = settled(n, b.effect, ok("Posted your comment on i1."));
+		expect([top(n).dialog, draftOf(n, "P", "i1").text]).toEqual([null, ""]);
+		// B first: it clears its draft and closes its dialog; A's late answer touches nothing
+		n = settled(b.nav, b.effect, ok("Posted your comment on i1."));
+		n = typeIn(go(n, ["c"], p), "next", p);
+		n = settled(n, a.effect, ok("Posted your comment on i1."));
+		expect([top(n).dialog?.kind, top(n).dialog?.busy, draftOf(n, "P", "i1").text]).toEqual(["comment", null, "next"]);
+		// reopened but not edited, the draft is the text posted and goes; one edit since and it stays
+		n = settled(go(a.nav, ["escape", "c"], p), a.effect, ok("Posted your comment on i1."));
+		expect([draftOf(n, "P", "i1").text, top(n).dialog?.kind]).toEqual(["", "comment"]);
+		n = typeIn(go(a.nav, ["escape", "c"], p), "!", p);
+		n = settled(n, a.effect, ok("Posted your comment on i1."));
+		expect([draftOf(n, "P", "i1").text, top(n).dialog?.kind]).toEqual(["A!", "comment"]);
+		// B clears the draft first; a new draft typed as long as A's never takes A's revision, so A's late answer leaves it
+		n = settled(b.nav, b.effect, ok("Posted your comment on i1."));
+		n = typeIn(go(n, ["c"], p), "x", p);
+		n = settled(n, a.effect, ok("Posted your comment on i1."));
+		expect(draftOf(n, "P", "i1").text).toBe("x");
+	});
+
+	test("a late answer never closes or attaches to another issue's dialog; a failure is a notice naming the edit", () => {
+		const p = pctx();
+		let nav = typeIn(go(start(project("P")), ["c"], p), "on i1", p);
+		const a = post(nav, p);
+		nav = typeIn(go(a.nav, ["escape", "down", "c"], p), "on i2", p);
+		const b = post(nav, p);
+		let n = settled(b.nav, a.effect, ok("Posted your comment on i1."));
+		expect([top(n).dialog?.issue, top(n).dialog?.busy, draftOf(n, "P", "i1").text, draftOf(n, "P", "i2").text]).toEqual(["i2", b.effect.sent, "", "on i2"]);
+		n = settled(b.nav, a.effect, no("kata comment: offline"));
+		expect([top(n).dialog?.busy, top(n).dialog?.error, top(n).notice, draftOf(n, "P", "i1").text])
+			.toEqual([b.effect.sent, null, "Posting your comment on i1 failed: kata comment: offline (your draft is kept)", "on i1"]);
+		n = settled(n, b.effect, no("kata comment: busy")); // B's own refusal still lands on B
+		expect([top(n).dialog?.issue, top(n).dialog?.busy, top(n).dialog?.error]).toEqual(["i2", null, "kata comment: busy"]);
+		// a label dialog opened since isn't closed by a comment's answer, nor a comment dialog by a label's
+		const l = press(go(a.nav, ["escape", "l"], p), { name: "return" }, p.at(go(a.nav, ["escape", "l"], p)));
+		n = settled(l.nav, a.effect, ok("Posted your comment on i1."));
+		expect([top(n).dialog?.kind, top(n).dialog?.busy]).toEqual(["label", l.effect.sent]);
+		n = settled(n, l.effect, ok("Removed label bug from i1."));
+		expect([top(n).dialog, top(n).notice]).toEqual([null, "Removed label bug from i1."]);
+	});
+
+	test("a page reopened after Back gets the old page's answer as a notice only", () => {
+		const p = pctx();
+		let nav = keys(start(dashboard()), ["down", "return"]); // project b
+		nav = typeIn(go(nav, ["c"], p), "x", p);
+		const a = post(nav, p);
+		nav = go(a.nav, ["escape"], p);
+		nav = keys(nav, ["escape", "return"]); // Back to the Dashboard, then b again: a new page
+		nav = typeIn(go(nav, ["c"], p), "y", p);
+		const b = post(nav, p);
+		const n = settled(b.nav, a.effect, no("kata comment: offline"));
+		expect([top(n).dialog?.busy, top(n).dialog?.error, top(n).notice, draftOf(n, "b", "i1").text])
+			.toEqual([b.effect.sent, null, "Posting your comment on i1 failed: kata comment: offline (your draft is kept)", "xy"]);
+	});
+
+	test("Graph: a late link or unlink answer leaves the dialog opened since alone and names itself", () => {
+		const p = pctx();
+		let nav = go(start(project("P")), ["v", "right", "right", "right", "return"], p);
+		nav = go(nav, ["L", "end", "return"], p); // i1 blocks i3
+		const link = press(nav, { name: "return" }, p.at(nav));
+		nav = go(link.nav, ["escape", "d"], p);
+		const unlink = press(nav, { name: "return" }, p.at(nav));
+		expect([link.effect.sent, unlink.effect.sent, top(unlink.nav).dialog.kind]).toEqual([1, 2, "unlink"]);
+		let n = settled(unlink.nav, link.effect, no("kata: offline"));
+		expect([top(n).dialog?.kind, top(n).dialog?.busy, top(n).dialog?.error, top(n).notice]).toEqual(["unlink", 2, null, "Making i1 block i3 failed: kata: offline"]);
+		n = settled(n, unlink.effect, ok("i1 no longer blocks i3."));
+		expect([top(n).dialog, top(n).notice]).toEqual([null, "i1 no longer blocks i3."]);
+		// unlink first, then the link's late success: the unlink dialog's refusal stays; the success is a notice
+		n = settled(unlink.nav, unlink.effect, no("kata: busy"));
+		n = settled(n, link.effect, ok("i1 now blocks i3."));
+		expect([top(n).dialog?.kind, top(n).dialog?.error, top(n).notice]).toEqual(["unlink", "kata: busy", "i1 now blocks i3."]);
 	});
 
 	test("Board and Graph open the inspector as a page at any width; q types into a field instead of quitting", () => {
@@ -255,9 +344,9 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		expect(top(nav).dialog).toMatchObject({ kind: "run", issue: "i2", epic: false, models: ["m-fast", "m-deep"] });
 		nav = go(nav, ["right"], p); // Generator: the first model
 		let out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "runStart", project: "P", issue: "i2", epic: false, workers: 1, generator: "m-fast", evaluator: null });
+		expect(out.effect).toEqual({ kind: "runStart", sent: out.effect.sent, project: "P", issue: "i2", epic: false, workers: 1, generator: "m-fast", evaluator: null });
 		nav = settled(out.nav, out.effect, { ok: false, error: "No Run started: i2 is waiting on you." });
-		expect([top(nav).dialog.error, top(nav).dialog.busy, top(nav).dialog.generator]).toEqual(["No Run started: i2 is waiting on you.", false, "m-fast"]);
+		expect([top(nav).dialog.error, top(nav).dialog.busy, top(nav).dialog.generator]).toEqual(["No Run started: i2 is waiting on you.", null, "m-fast"]);
 		out = press(nav, { name: "return" }, p.at(nav));
 		nav = settled(out.nav, out.effect, { ok: true, message: "The Run of i2 started, in none of the regular slots." });
 		expect([top(nav).dialog, top(nav).notice, focus(top(nav), "wide"), selectedKey(top(nav), "queue", ["run:R1", "next:i2"])]).toEqual([null, "The Run of i2 started, in none of the regular slots.", "queue", "next:i2"]);
@@ -273,7 +362,7 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		let nav = go(start(project("P")), ["2", "R"], p); // on the Run
 		expect(top(nav).dialog).toMatchObject({ kind: "runctl", run: "R1", revision: 3, owner: "171" });
 		let out = press(nav, { name: "return" }, p.at(nav)); // Pause
-		expect(out.effect).toEqual({ kind: "runCtl", project: "P", run: "R1", issue: "i1", op: "pause", revision: 3, owner: "171", workers: 2 });
+		expect(out.effect).toEqual({ kind: "runCtl", sent: out.effect.sent, project: "P", run: "R1", issue: "i1", op: "pause", revision: 3, owner: "171", workers: 2 });
 		nav = settled(out.nav, out.effect, { ok: false, error: "Run R1 not changed: the repo's loop changed since (you saw loop run 171; loop run 172 runs now): read it again." });
 		expect([top(nav).dialog.kind, top(nav).dialog.error]).toEqual(["runctl", expect.stringContaining("not changed")]);
 		nav = go(nav, ["down", "right"], p);
@@ -291,7 +380,7 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		const p = wctx();
 		let nav = go(start(project("P")), ["2", "b", "right", "down"], p); // Keep slots, then Add 2
 		const out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "boost", project: "P", mode: "keep", expect: "i2,i3", plan: "p1", owner: "171", to: 4 });
+		expect(out.effect).toEqual({ kind: "boost", sent: out.effect.sent, project: "P", mode: "keep", expect: "i2,i3", plan: "p1", owner: "171", to: 4 });
 		nav = settled(out.nav, out.effect, { ok: false, error: "No slots added: the plan changed (now 0123456789abcdef): i3's place moved." });
 		expect([top(nav).dialog.kind, top(nav).dialog.plan, top(nav).dialog.error]).toEqual(["boost", "p1", expect.stringContaining("No slots added")]);
 		nav = reconcile(nav, (_p, kind) => kind !== "boost");
@@ -307,7 +396,7 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		nav = typeIn(nav, "Use the old API", p);
 		nav = go(nav, ["tab"], p); // Reply
 		let out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "reply", project: "P", need: "ask d#i2", issue: "i2", text: "Use the old API", hold: "h1" });
+		expect(out.effect).toEqual({ kind: "reply", sent: out.effect.sent, project: "P", need: "ask d#i2", issue: "i2", text: "Use the old API", hold: "h1", rev: draftOf(nav, "P", needDraft("ask d#i2")).rev });
 		nav = settled(out.nav, out.effect, { ok: false, error: "Not posted: i2 holds another question now. Nothing was changed." });
 		expect([top(nav).dialog.error, draftOf(nav, "P", needDraft("ask d#i2")).text]).toEqual([expect.stringContaining("another question"), "Use the old API"]);
 		const asked = wctx({ need: (id) => (id === "ask d#i2" ? { ...NEEDS[id], asks: "a2", hold: "h2" } : NEEDS[id]) });
@@ -323,7 +412,7 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		const p = wctx();
 		let nav = go(start(project("P")), ["3", "down", "a", "tab", "tab"], p); // i3's proposal: field, Reject, Approve
 		let out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "approve", project: "P", need: "ask d#i3", issue: "i3", digest: "d1", reject: null });
+		expect(out.effect).toEqual({ kind: "approve", sent: out.effect.sent, project: "P", need: "ask d#i3", issue: "i3", digest: "d1", reject: null, rev: 0 });
 		nav = settled(out.nav, out.effect, { ok: false, error: "Not applied: i3's proposal changed since it was shown (patch d2). Review it again." });
 		expect([top(nav).dialog.kind, top(nav).dialog.digest, top(nav).dialog.error]).toEqual(["answer", "d1", expect.stringContaining("changed since")]);
 		nav = go(nav, [{ name: "tab", shift: true }], p);
@@ -331,7 +420,7 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		expect([out.effect, top(out.nav).dialog.error]).toEqual([undefined, "Type the reason first."]);
 		nav = go(nav, ["escape", "down", "a"], p); // i1's structured question: its first option
 		out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "reply", project: "P", need: "ask d#i1", issue: "i1", text: "Keep it", hold: "h4" });
+		expect(out.effect).toMatchObject({ kind: "reply", project: "P", need: "ask d#i1", issue: "i1", text: "Keep it", hold: "h4" });
 	});
 
 	test("narrow: Enter opens the request as a page and Enter there answers it; a row nothing answers says so", () => {
@@ -342,5 +431,80 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		expect(top(nav).dialog).toMatchObject({ kind: "answer", need: "ask d#i2" });
 		nav = go(nav, ["escape", "escape", "a"], wctx({ need: () => null }, "narrow"));
 		expect([top(nav).dialog, top(nav).notice]).toEqual([null, expect.stringContaining("Nothing here is answered")]);
+	});
+
+	// Esc while a Run, boost or answer runs closes its dialog; its answer may then arrive over a dialog opened since.
+	const ok = (message) => ({ ok: true, message }), no = (error) => ({ ok: false, error });
+	const enter = (nav, p) => press(nav, { name: "return" }, p.at(nav));
+
+	test("a late Run start, Run control or boost answer never closes or attaches to the dialog opened since; it names itself", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["2", "down", "R"], p);
+		const a = enter(nav, p); // Start Run on i2
+		nav = go(a.nav, ["escape", "R"], p); // i2's Start Run again
+		const b = enter(nav, p);
+		expect([a.effect.sent < b.effect.sent, top(b.nav).dialog.busy]).toEqual([true, b.effect.sent]);
+		// A's success first: B still waits; then B's own refusal lands on B
+		let n = settled(b.nav, a.effect, ok("The Run of i2 started, in none of the regular slots."));
+		expect([top(n).dialog?.kind, top(n).dialog?.busy, top(n).notice]).toEqual(["run", b.effect.sent, "The Run of i2 started, in none of the regular slots."]);
+		n = settled(n, b.effect, no("No Run started: i2 has a Run already."));
+		expect([top(n).dialog?.busy, top(n).dialog?.error]).toEqual([null, "No Run started: i2 has a Run already."]);
+		// B first, then A's late failure: a notice naming the start, no dialog reopened
+		n = settled(b.nav, b.effect, ok("The Run of i2 started, in none of the regular slots."));
+		n = settled(n, a.effect, no("roundhouse: offline"));
+		expect([top(n).dialog, top(n).notice]).toEqual([null, "Starting a Run of i2 failed: roundhouse: offline"]);
+		// a boost sent, Esc, then the Run's controls: the boost's answers leave Pause waiting
+		nav = go(start(project("P")), ["2", "b"], p);
+		const boost = enter(go(nav, ["down"], p), p);
+		nav = go(boost.nav, ["escape", "up", "R"], p);
+		const pause = enter(nav, p);
+		expect([top(pause.nav).dialog.kind, pause.effect.op]).toEqual(["runctl", "pause"]);
+		n = settled(pause.nav, boost.effect, no("No slots added: the plan changed."));
+		expect([top(n).dialog?.kind, top(n).dialog?.busy, top(n).dialog?.error, top(n).notice])
+			.toEqual(["runctl", pause.effect.sent, null, "The capacity boost failed: No slots added: the plan changed."]);
+		n = settled(n, boost.effect, ok("Added 2 slots."));
+		expect([top(n).dialog?.busy, top(n).notice]).toEqual([pause.effect.sent, "Added 2 slots."]);
+		// and Pause's late answer leaves a boost dialog opened since alone
+		nav = go(pause.nav, ["escape", "b"], p);
+		n = settled(nav, pause.effect, no("Run R1 not changed: the repo's loop changed since."));
+		expect([top(n).dialog?.kind, top(n).dialog?.busy, top(n).dialog?.error, top(n).notice])
+			.toEqual(["boost", null, null, "Pausing the Run of i1 failed: Run R1 not changed: the repo's loop changed since."]);
+	});
+
+	test("a late reply or decision clears only the answer draft it sent, never one edited since, in either order; another request's dialog stays", () => {
+		const p = wctx(), need = needDraft("ask d#i2");
+		let nav = typeIn(go(start(project("P")), ["3", "a"], p), "A", p);
+		const a = enter(go(nav, ["tab"], p), p);
+		nav = typeIn(go(a.nav, ["escape", "a"], p), " more", p); // reopened: the draft is still there, edited since
+		const b = enter(go(nav, ["tab"], p), p);
+		expect([a.effect.text, b.effect.text, a.effect.rev < b.effect.rev]).toEqual(["A", "A more", true]);
+		// A first: the newer draft and B's dialog stay; then B clears it
+		let n = settled(b.nav, a.effect, ok("Answered i2."));
+		expect([top(n).dialog?.busy, draftOf(n, "P", need).text, top(n).notice]).toEqual([b.effect.sent, "A more", "Answered i2."]);
+		n = settled(n, b.effect, ok("Answered i2."));
+		expect([top(n).dialog, draftOf(n, "P", need).text]).toEqual([null, ""]);
+		// B first, a new draft typed as long as A's: A's late answer leaves it
+		n = settled(b.nav, b.effect, ok("Answered i2."));
+		n = typeIn(go(n, ["a"], p), "x", p);
+		n = settled(n, a.effect, ok("Answered i2."));
+		expect([top(n).dialog?.kind, top(n).dialog?.busy, draftOf(n, "P", need).text]).toEqual(["answer", null, "x"]);
+		// A's late failure over i3's dialog: a notice, i3's dialog keeps waiting on nothing of A's
+		nav = go(a.nav, ["escape", "down", "a"], p);
+		n = settled(nav, a.effect, no("kata: offline"));
+		expect([top(n).dialog?.need, top(n).dialog?.busy, top(n).dialog?.error, top(n).notice])
+			.toEqual(["ask d#i3", null, null, "Answering i2 failed: kata: offline (your draft is kept)"]);
+		// Approve sent, Esc, then a Reject reason typed: Approve's late success keeps the reason
+		nav = go(start(project("P")), ["3", "down", "a", "tab", "tab"], p);
+		const appr = enter(nav, p);
+		nav = typeIn(go(appr.nav, ["escape", "a"], p), "too broad", p);
+		n = settled(nav, appr.effect, ok("Approved i3's proposal."));
+		expect([top(n).dialog?.kind, draftOf(n, "P", needDraft("ask d#i3")).text, top(n).notice]).toEqual(["answer", "too broad", "Approved i3's proposal."]);
+		// the Reject itself: its success clears the reason it sent; its refusal keeps it with a named notice once Esc'd
+		const rej = enter(go(n, ["tab"], p), p); // from the reason field to Reject
+		expect(rej.effect).toMatchObject({ kind: "approve", reject: "too broad" });
+		n = settled(go(rej.nav, ["escape"], p), rej.effect, no("kata: busy"));
+		expect([top(n).notice, draftOf(n, "P", needDraft("ask d#i3")).text]).toEqual(["Rejecting i3's proposal failed: kata: busy (your draft is kept)", "too broad"]);
+		n = settled(rej.nav, rej.effect, ok("Rejected i3's proposal."));
+		expect([top(n).dialog, draftOf(n, "P", needDraft("ask d#i3")).text]).toEqual([null, ""]);
 	});
 });

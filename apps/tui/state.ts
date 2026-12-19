@@ -13,7 +13,9 @@
 // comes back through settled(). A dialog keeps the token it was opened on (a Run's revision and the loop's owner, the
 // boost's plan, a request's hold and digest) and its effect carries it, so the command refuses what changed since.
 // Drafts (a comment and the comment it replies to; an answer to a request) are kept per project and issue or request on
-// the Nav, across selection changes, pages, dialogs closed and refusals, until a post succeeds.
+// the Nav, across selection changes, pages, dialogs closed and refusals, until a post of that very revision succeeds.
+// Each submission has its own number: its answer acts only on the dialog still waiting on that number, never on one
+// opened since.
 import { browse0, groupsFor, LAYOUTS, SORTS, CLOSED, type Browse, type ViewOpts } from "./browser.ts";
 import { SORTS as COLUMNS, addDialog, findDialog, type Dialog as DashDialog, type Op, type Sort } from "./dashboard.ts";
 import { TABS, type PubField, type Tab } from "./inspector.ts";
@@ -25,8 +27,8 @@ export type Dest = "issues" | "queue" | "needs"; // a Project page's lists, each
 export const DESTS: { id: Dest; label: string }[] = [{ id: "issues", label: "Issues" }, { id: "queue", label: "Queue" }, { id: "needs", label: "Needs you" }];
 export interface Pick { key: string; at: number }
 interface Common { region: Region; sel: Partial<Record<Region, Pick>> }
-// A dialog over a Project page. busy: its edit is running (keys wait); error: why the last one was refused (kept draft).
-export type Dialog = { busy: boolean; error: string | null } & (
+// A dialog over a Project page. busy: the number of its running edit (keys wait); error: why the last one was refused (kept draft).
+export type Dialog = { busy: number | null; error: string | null } & (
 	| { kind: "view"; draft: ViewOpts; field: number }
 	| { kind: "comment"; issue: string; focus: "text" | "post" | "cancel" }
 	| { kind: "label"; issue: string; text: string; pick: number }
@@ -46,9 +48,12 @@ export interface ProjectPage extends Common {
 }
 export type DashboardPage = Common & { kind: "dashboard"; sort: Sort; folded: string[] };
 export type Page = DashboardPage | ProjectPage;
-export interface Draft { text: string; reply: string | null }
+// rev is the draft's last change, stamped from seq so it never repeats, even after a cleared draft starts over: a
+// post's answer clears only the revision it sent, never text typed since.
+export interface Draft { text: string; reply: string | null; rev: number }
 // dialog: the Dashboard's one dialog (./dashboard.ts: a project's actions, All loops, Add, Set up, Find)
-export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draft>; dialog: DashDialog | null } // pages never empty
+// seq: the last number handed to a submission or a draft change. pages never empty.
+export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draft>; dialog: DashDialog | null; seq: number }
 
 // S04's width classes, recomputed on every resize, and the floor below which no layout is drawn.
 export type Width = "wide" | "mid" | "narrow";
@@ -61,10 +66,10 @@ export const project = (id: string, issue: string | null = null): ProjectPage =>
 	kind: "project", id, inspector: false, dest: "issues", region: "issues", sel: issue ? { issues: { key: issue, at: 0 } } : {},
 	browse: browse0(), find: false, tab: "issue", expanded: [], linking: null, dialog: null, notice: null,
 });
-export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null });
+export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null, seq: 0 });
 export const top = (nav: Nav): Page => nav.pages[nav.pages.length - 1];
 export const draftKey = (projectId: string, issue: string) => `${projectId}\t${issue}`;
-export const draftOf = (nav: Nav, projectId: string, issue: string): Draft => nav.drafts[draftKey(projectId, issue)] ?? { text: "", reply: null };
+export const draftOf = (nav: Nav, projectId: string, issue: string): Draft => nav.drafts[draftKey(projectId, issue)] ?? { text: "", reply: null, rev: 0 };
 export const needDraft = (need: string) => `need:${need}`; // an answer's draft, keyed by its request beside the issues' own
 
 // The regions a page shows at a width, in Tab order. A Project's Tree and List, its Queue and its Needs you sit beside
@@ -130,20 +135,19 @@ export interface Ctx {
 	move?: (key: string, delta: number) => Op | string; // reorder a project row: the op, or why not
 	finds?: (text: string) => { id: string; issue: string | null }[]; // Find's results, in order: what each opens
 }
-// An edit the app runs for a Project page (./ops.ts), whose answer it hands back to settled().
-export type Effect =
-	| { kind: "comment"; project: string; issue: string; text: string; reply: string | null }
-	| { kind: "label"; project: string; issue: string; op: "add" | "rm"; name: string }
-	| { kind: "link"; project: string; op: "add" | "rm"; blocker: string; dependent: string }
-	| { kind: "pub"; project: string; issue: string; rev: string; draft: Record<string, string> }
-	| { kind: "labels"; project: string }
-	| { kind: "runStart"; project: string; issue: string; epic: boolean; workers: number; generator: string | null; evaluator: string | null }
-	| { kind: "runCtl"; project: string; run: string; issue: string; op: RunOp; revision: number; owner: string; workers: number }
-	| { kind: "boost"; project: string; mode: "batch" | "keep"; expect: string; plan: string; owner: string; to: number }
-	| { kind: "reply"; project: string; need: string; issue: string; text: string; hold: string | null }
-	| { kind: "approve"; project: string; need: string; issue: string; digest: string | null; reject: string | null };
-// The dialog each edit answers.
-const DIALOG: Record<Exclude<Effect["kind"], "labels">, Dialog["kind"][]> = { comment: ["comment"], label: ["label"], link: ["link", "unlink"], pub: ["pub"], runStart: ["run"], runCtl: ["runctl"], boost: ["boost"], reply: ["answer"], approve: ["answer"] };
+// An edit the app runs for a Project page (./ops.ts), whose answer it hands back to settled() with its submission's
+// number (sent); rev: the draft revision it sends, the only one its success clears.
+export type Edit =
+	| { kind: "comment"; sent: number; project: string; issue: string; text: string; reply: string | null; rev: number }
+	| { kind: "label"; sent: number; project: string; issue: string; op: "add" | "rm"; name: string }
+	| { kind: "link"; sent: number; project: string; op: "add" | "rm"; blocker: string; dependent: string }
+	| { kind: "pub"; sent: number; project: string; issue: string; rev: string; draft: Record<string, string> }
+	| { kind: "runStart"; sent: number; project: string; issue: string; epic: boolean; workers: number; generator: string | null; evaluator: string | null }
+	| { kind: "runCtl"; sent: number; project: string; run: string; issue: string; op: RunOp; revision: number; owner: string; workers: number }
+	| { kind: "boost"; sent: number; project: string; mode: "batch" | "keep"; expect: string; plan: string; owner: string; to: number }
+	| { kind: "reply"; sent: number; project: string; need: string; issue: string; text: string; hold: string | null; rev: number }
+	| { kind: "approve"; sent: number; project: string; need: string; issue: string; digest: string | null; reject: string | null; rev: number };
+export type Effect = Edit | { kind: "labels"; project: string };
 // quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an edit to
 // run; op: a loop action to send (./actions.ts); notice: a line to show.
 export type Scroll = { lines: number } | { pages: number } | "start" | "end";
@@ -281,7 +285,7 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 	const sel = selectedKey(page, region, keys);
 	const browse = (x: Partial<Browse>): Nav => put({ ...page, browse: { ...b, ...x } });
 	const dialog = (d: Dialog): Nav => put({ ...page, dialog: d });
-	const fresh = { busy: false, error: null };
+	const fresh = { busy: null, error: null };
 	const s = key.sequence;
 	const dest = s && /^[1-3]$/.test(s) ? DESTS[Number(s) - 1]?.id : undefined;
 	if (dest) return { nav: put({ ...page, dest, region: dest, inspector: false, linking: null }) };
@@ -289,8 +293,10 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 	if (s === "v") return { nav: dialog({ kind: "view", draft: structuredClone(b.opts), field: 0, ...fresh }) };
 	if (page.linking && key.name === "escape") return { nav: put({ ...page, linking: null }) };
 	// Comment drops the reply target, Reply on a comment sets it; the text written so far stays either way
-	const comment = (on: string, reply: string | null): Outcome =>
-		({ nav: { ...put({ ...page, dialog: { kind: "comment", issue: on, focus: "text", ...fresh } }), drafts: { ...nav.drafts, [draftKey(page.id, on)]: { ...draftOf(nav, page.id, on), reply } } } });
+	const comment = (on: string, reply: string | null): Outcome => {
+		const was = draftOf(nav, page.id, on), changed = was.reply !== reply, seq = nav.seq + (changed ? 1 : 0);
+		return { nav: { ...put({ ...page, dialog: { kind: "comment", issue: on, focus: "text", ...fresh } }), seq, drafts: { ...nav.drafts, [draftKey(page.id, on)]: { ...was, reply, rev: changed ? seq : was.rev } } } };
+	};
 	if (issue && s === "c") return comment(issue, null);
 	if (issue && s === "r" && region === "detail" && sel && pc.comment(sel)) return comment(issue, sel);
 	if (issue && s === "l") return { nav: dialog({ kind: "label", issue, text: "", pick: 0, ...fresh }), effect: { kind: "labels", project: page.id } };
@@ -383,9 +389,11 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 		if (text !== null) return set({ browse: { ...page.browse, q: page.browse.q + line(text) } });
 		return { nav };
 	}
-	if (d.busy) return key.name === "escape" ? set({ dialog: null }) : { nav };
+	if (d.busy !== null) return key.name === "escape" ? set({ dialog: null }) : { nav };
 	if (key.name === "escape") return set({ dialog: null });
-	const project = page.id;
+	const project = page.id, sent = nav.seq + 1;
+	// The dialog waits on this submission's number; its answer comes back to settled() with it.
+	const send = (effect: Edit): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, busy: sent, error: null } }), seq: sent }, effect });
 	switch (d.kind) {
 		case "view": {
 			const FIELDS = 4, draft = d.draft, by = key.name === "left" ? -1 : key.name === "right" || key.name === "space" ? 1 : 0;
@@ -408,7 +416,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			const order = ["text", "post", "cancel"] as const;
 			if (key.name === "tab") return setD({ focus: cycle(order, d.focus, key.shift ? -1 : 1) });
 			if (d.focus === "text") {
-				const edit = (t: string): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, error: null } }), drafts: { ...nav.drafts, [dk]: { ...draft, text: t } } } });
+				const edit = (t: string): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, error: null } }), seq: sent, drafts: { ...nav.drafts, [dk]: { ...draft, text: t, rev: sent } } } });
 				if (key.name === "return") return edit(`${draft.text}\n`); // free text keeps its line breaks
 				if (key.name === "backspace") return edit(chopped(draft.text));
 				if (text !== null) return edit(draft.text + text.replace(/\r\n?/g, "\n"));
@@ -417,7 +425,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (key.name !== "return") return { nav };
 			if (d.focus === "cancel") return set({ dialog: null });
 			if (!draft.text.trim()) return setD({ error: "Write something first: an empty comment isn't posted." });
-			return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "comment", project, issue: d.issue, text: draft.text, reply: draft.reply } };
+			return send({ kind: "comment", sent, project, issue: d.issue, text: draft.text, reply: draft.reply, rev: draft.rev });
 		}
 		case "label": {
 			const { on, all } = pc.labels(d.issue);
@@ -428,7 +436,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (key.name === "return") {
 				const name = shown[d.pick] ?? d.text.trim();
 				if (!name) return { nav };
-				return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "label", project, issue: d.issue, op: on.includes(name) ? "rm" : "add", name } };
+				return send({ kind: "label", sent, project, issue: d.issue, op: on.includes(name) ? "rm" : "add", name });
 			}
 			if (text !== null) return setD({ text: d.text + line(text), pick: 0, error: null });
 			return { nav };
@@ -438,14 +446,14 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (key.name !== "return") return { nav };
 			const why = pc.refusal(d.blocker, d.dependent);
 			if (why) return setD({ error: why });
-			return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "link", project, op: "add", blocker: d.blocker, dependent: d.dependent } };
+			return send({ kind: "link", sent, project, op: "add", blocker: d.blocker, dependent: d.dependent });
 		}
 		case "unlink": {
 			const step = ARROWS[key.name];
 			if (step !== undefined && Number.isFinite(step)) return setD({ pick: clamp(d.pick + step, d.pairs.length) });
 			const pair = d.pairs[d.pick];
 			if (key.name !== "return" || !pair) return { nav };
-			return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "link", project, op: "rm", blocker: pair[0], dependent: pair[1] } };
+			return send({ kind: "link", sent, project, op: "rm", blocker: pair[0], dependent: pair[1] });
 		}
 		case "pub": {
 			const ed = pc.pub(d.issue, d.draft);
@@ -464,7 +472,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 				if (text !== null && key.name !== "return") return setD({ draft: { ...d.draft, [f.key]: v + line(text) }, error: null });
 			}
 			if (key.name !== "return") return { nav };
-			return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "pub", project, issue: d.issue, rev: d.rev, draft: d.draft } };
+			return send({ kind: "pub", sent, project, issue: d.issue, rev: d.rev, draft: d.draft });
 		}
 		case "run": { // Start Run: an epic's workers, then each role's model (null: the project's routing), then Start; Enter starts
 			const fields = [...(d.epic ? ["workers"] : []), "generator", "evaluator", "start"], f = fields[d.field];
@@ -473,7 +481,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (by && f === "workers") return setD({ workers: Math.max(1, Math.min(d.max, d.workers + by)), error: null });
 			if (by && (f === "generator" || f === "evaluator")) return setD({ [f]: cycle([null, ...d.models], d[f], by), error: null });
 			if (key.name !== "return") return { nav };
-			return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "runStart", project, issue: d.issue, epic: d.epic, workers: d.workers, generator: d.generator, evaluator: d.evaluator } };
+			return send({ kind: "runStart", sent, project, issue: d.issue, epic: d.epic, workers: d.workers, generator: d.generator, evaluator: d.evaluator });
 		}
 		case "runctl": { // Pause or Resume, an epic's Workers, Stop… (which asks first: Stop Run or Cancel)
 			const fields = d.confirm ? ["stop", "cancel"] : [d.paused ? "resume" : "pause", ...(d.epic ? ["workers"] : []), "stop"], f = fields[d.field];
@@ -484,13 +492,13 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (f === "cancel") return setD({ confirm: false, field: 0 });
 			if (f === "stop" && !d.confirm) return setD({ confirm: true, field: 0, error: null });
 			const op = f === "stop" ? "stop" : f === "workers" ? "workers" : f === "resume" ? "resume" : "pause";
-			return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "runCtl", project, run: d.run, issue: d.issue, op, revision: d.revision, owner: d.owner, workers: d.workers } };
+			return send({ kind: "runCtl", sent, project, run: d.run, issue: d.issue, op, revision: d.revision, owner: d.owner, workers: d.workers });
 		}
 		case "boost": { // This batch or Keep slots, then Add N: the plan shown is what is confirmed
 			if (key.name === "tab" || key.name === "up" || key.name === "down") return setD({ field: d.field ? 0 : 1 });
 			if (d.field === 0 && (key.name === "left" || key.name === "right" || key.name === "space")) return setD({ mode: d.mode === "batch" ? "keep" : "batch", error: null });
 			if (key.name !== "return") return { nav };
-			return { nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect: { kind: "boost", project, mode: d.mode, expect: d.expect, plan: d.plan, owner: d.owner, to: d.to } };
+			return send({ kind: "boost", sent, project, mode: d.mode, expect: d.expect, plan: d.plan, owner: d.owner, to: d.to });
 		}
 		case "answer": {
 			const n = pc.need(d.need);
@@ -499,7 +507,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			const dk = draftKey(project, needDraft(d.need)), draft = draftOf(nav, project, needDraft(d.need));
 			if (key.name === "tab") return setD({ focus: (at + (key.shift ? ctl.length - 1 : 1)) % ctl.length });
 			if (c === "text") {
-				const edit = (t: string): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, error: null } }), drafts: { ...nav.drafts, [dk]: { ...draft, text: t } } } });
+				const edit = (t: string): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, error: null } }), seq: sent, drafts: { ...nav.drafts, [dk]: { ...draft, text: t, rev: sent } } } });
 				if (key.name === "return") return edit(`${draft.text}\n`); // free text keeps its line breaks
 				if (key.name === "backspace") return edit(chopped(draft.text));
 				if (text !== null) return edit(draft.text + text.replace(/\r\n?/g, "\n"));
@@ -507,36 +515,48 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			}
 			if (key.name === "up" || key.name === "down") return setD({ focus: clamp(at + (key.name === "up" ? -1 : 1), ctl.length) });
 			if (key.name !== "return") return { nav };
-			const busy = (effect: Effect): Outcome => ({ nav: put({ ...page, dialog: { ...d, busy: true, error: null } }), effect });
-			if (c === "approve") return n.off ? setD({ error: n.off }) : busy({ kind: "approve", project, need: d.need, issue: d.issue, digest: d.digest, reject: null });
-			if (c === "reject") return draft.text.trim() ? busy({ kind: "approve", project, need: d.need, issue: d.issue, digest: d.digest, reject: draft.text }) : setD({ error: "Type the reason first." });
+			const base = { sent, project, need: d.need, issue: d.issue, rev: draft.rev };
+			if (c === "approve") return n.off ? setD({ error: n.off }) : send({ kind: "approve", ...base, digest: d.digest, reject: null });
+			if (c === "reject") return draft.text.trim() ? send({ kind: "approve", ...base, digest: d.digest, reject: draft.text }) : setD({ error: "Type the reason first." });
 			// a question asked again or edited since this opened (the inbox's asks): read it, then Enter answers what shows
 			if (n.asks !== d.asks) return setD({ asks: n.asks, hold: n.hold, digest: n.digest, error: "What it asks changed since you opened this: read it again; Enter now answers what is shown." });
 			const reply = c.startsWith("opt:") ? n.options[Number(c.slice(4))] ?? "" : draft.text;
 			if (!reply.trim()) return setD({ error: "Type a reply first." });
-			return busy({ kind: "reply", project, need: d.need, issue: d.issue, text: reply, hold: d.hold });
+			return send({ kind: "reply", ...base, text: reply, hold: d.hold });
 		}
 	}
 }
 
-// An edit's answer: done closes its dialog (a posted comment's or answer's draft goes), a refusal keeps the dialog and its
-// draft with the reason. The page it was made on may be gone or show another dialog by now: then the answer is a notice.
-export function settled(nav: Nav, effect: Effect, result: { ok: true; message: string } | { ok: false; error: string }): Nav {
+// An edit's answer goes to the dialog waiting on its submission: done closes it, a refusal keeps it and its draft with
+// the reason. A posted comment's or answer's draft goes only if it is still the revision posted. When that dialog is gone
+// (Esc, Back, a page reopened) the answer is a notice that names the edit, so it never reads as the dialog open now.
+export function settled(nav: Nav, effect: Edit, result: { ok: true; message: string } | { ok: false; error: string }): Nav {
 	let drafts = nav.drafts;
-	const done = result.ok && (effect.kind === "comment" ? draftKey(effect.project, effect.issue) : effect.kind === "reply" || effect.kind === "approve" ? draftKey(effect.project, needDraft(effect.need)) : null);
-	if (done) {
-		const { [done]: _gone, ...rest } = drafts;
+	const dk = effect.kind === "comment" ? draftKey(effect.project, effect.issue) : effect.kind === "reply" || effect.kind === "approve" ? draftKey(effect.project, needDraft(effect.need)) : null;
+	if (dk && result.ok && "rev" in effect && drafts[dk]?.rev === effect.rev) {
+		const { [dk]: _gone, ...rest } = drafts;
 		drafts = rest;
 	}
+	const notice = result.ok ? result.message : `${what(effect)} failed: ${result.error}${dk && drafts[dk] ? " (your draft is kept)" : ""}`;
 	const pages = nav.pages.map((p): Page => {
 		if (p.kind !== "project" || p.id !== effect.project) return p;
-		const d = p.dialog, mine = d?.busy && effect.kind !== "labels" && DIALOG[effect.kind].includes(d.kind);
-		if (!mine) return { ...p, notice: result.ok ? result.message : result.error };
+		const d = p.dialog;
+		if (d?.busy !== effect.sent) return { ...p, notice };
 		if (result.ok) return { ...p, dialog: null, notice: result.message };
-		return { ...p, dialog: { ...d, busy: false, error: result.error } };
+		return { ...p, dialog: { ...d, busy: null, error: result.error } };
 	});
 	return { ...nav, pages, drafts };
 }
+const what = (e: Edit) =>
+	e.kind === "comment" ? `Posting your ${e.reply ? "reply" : "comment"} on ${e.issue}`
+	: e.kind === "label" ? `${e.op === "add" ? "Adding" : "Removing"} label ${e.name} ${e.op === "add" ? "to" : "from"} ${e.issue}`
+	: e.kind === "link" ? `${e.op === "add" ? "Making" : "Removing"} ${e.blocker} ${e.op === "add" ? "block" : "blocking"} ${e.dependent}`
+	: e.kind === "pub" ? `Saving ${e.issue}'s publication`
+	: e.kind === "runStart" ? `Starting a Run of ${e.issue}`
+	: e.kind === "runCtl" ? `${{ pause: "Pausing", resume: "Resuming", stop: "Stopping", workers: "Setting the workers of" }[e.op]} the Run of ${e.issue}`
+	: e.kind === "boost" ? "The capacity boost"
+	: e.kind === "reply" ? `Answering ${e.issue}`
+	: `${e.reject === null ? "Approving" : "Rejecting"} ${e.issue}'s proposal`;
 
 // After the rows change: a dialog or Link bound to what is no longer listed (an issue, a request waiting on you, an
 // active Run, the boost on offer) closes, its draft kept, and says so.

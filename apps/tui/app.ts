@@ -34,7 +34,7 @@ import {
 	type Ctx, type Effect, type Nav, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
-import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow, type QLine } from "./work.ts";
+import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
 
 // Moves a laid-out inspector box as the key asked; the native box bounds it to its content.
 function scrollBox(box: ScrollBoxRenderable, s: Scroll) {
@@ -94,8 +94,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	let pend: Scroll[] = [];
 	const { promise: done, resolve } = Promise.withResolvers<number>();
 	const got = new Map<string, Got>(), labelsOf = new Map<string, string[]>();
-	// Run starts waiting for the view to list their Run (a start that became the project's loop never exits), by project and issue
-	const starting = new Map<string, (r: Result) => void>();
+	const starting = runStarts();
 	const syntax = SyntaxStyle.fromStyles({ "markup.heading": { fg: C.accent, bold: true }, "markup.strong": { bold: true }, "markup.raw": { fg: C.warn }, "markup.link": { fg: C.accent, underline: true } }, r.nativeScene);
 
 	const quit = (code: number, message?: string) => {
@@ -120,10 +119,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			if (kind === "run") return !iv?.runs || iv.runs.active.some((r) => r.id === key);
 			return !iv || Boolean(iv.boost);
 		});
-		for (const [k, fin] of starting) {
-			const [pid = "", issue = ""] = k.split("\t");
-			if (viewOf(pid)?.issues?.runs?.active.some((r) => r.issue === issue)) fin({ ok: true, message: `The Run of ${issue} started, in none of the regular slots.` });
-		}
+		starting.listed((pid, issue) => Boolean(viewOf(pid)?.issues?.runs?.active.some((r) => r.issue === issue)));
 		draw();
 	});
 
@@ -238,23 +234,18 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	// ── edits ────────────────────────────────────────────────────────────────────────────────────────────────
 	function run(e: Effect) {
 		const at = checkoutFor(feeds.get(e.project), viewOf(e.project)), ops = "why" in at ? null : opsFor(at);
+		if (e.kind === "labels") { void ops?.labels().then((x) => { if (x.ok) { labelsOf.set(e.project, x.labels); redraw(); } }); return; }
 		const answer = (res: Result) => guard(() => {
 			nav = settled(nav, e, res);
 			if (res.ok) for (const i of e.kind === "link" ? [e.blocker, e.dependent] : "issue" in e ? [e.issue] : []) got.delete(gotKey(e.project, i));
 			draw();
 		})();
-		if (e.kind === "labels") { void ops?.labels().then((x) => { if (x.ok) { labelsOf.set(e.project, x.labels); redraw(); } }); return; }
 		if (!ops) { answer({ ok: false, error: "why" in at ? at.why : "" }); return; }
 		if (e.kind === "comment") void ops.comment(e.issue, e.text, e.reply).then(answer);
 		else if (e.kind === "label") void ops.label(e.issue, e.op, e.name).then(answer);
 		else if (e.kind === "link") void ops.link(e.op, e.blocker, e.dependent).then(answer);
-		else if (e.kind === "runStart") {
-			const k = gotKey(e.project, e.issue);
-			let once = false;
-			const fin = (res: Result) => { if (once) return; once = true; starting.delete(k); answer(res); };
-			starting.set(k, fin);
-			void ops.runStart(e).then(fin);
-		} else if (e.kind === "runCtl") void ops.runControl(e.run, e.op, e.revision, e.owner, e.workers).then(answer);
+		else if (e.kind === "runStart") void ops.runStart(e).then(starting.add(e.sent, e.project, e.issue, answer));
+		else if (e.kind === "runCtl") void ops.runControl(e.run, e.op, e.revision, e.owner, e.workers).then(answer);
 		else if (e.kind === "boost") void ops.boost(e.mode, e.expect, e.plan, e.owner, e.mode === "keep" ? { project: e.project, to: e.to } : null).then(answer);
 		else if (e.kind === "reply") void ops.reply(e.issue, e.text, e.hold).then(answer);
 		else if (e.kind === "approve") void ops.approve(e.issue, e.digest, e.reject).then(answer);
@@ -706,7 +697,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				break;
 			}
 		}
-		if (d.busy) add("Working…", { fg: C.accent, marginTop: 1 });
+		if (d.busy !== null) add("Working…", { fg: C.accent, marginTop: 1 });
 		if (d.error) add(d.error, { fg: C.warn, marginTop: 1 });
 		const h = Math.min(out.length + 6 + (d.kind === "comment" || d.kind === "answer" ? 4 : 0), r.height - 2);
 		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.max(1, Math.floor((r.height - h) / 2)), width: w, maxHeight: r.height - 2,

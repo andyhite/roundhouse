@@ -2,7 +2,7 @@
 // terminal) and the commands its dialogs run, each carrying the token it was shown (a fake RunCommand records them).
 import { describe, expect, test } from "bun:test";
 import { issueOps, launchDetached } from "../../../apps/tui/ops.ts";
-import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow } from "../../../apps/tui/work.ts";
+import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts } from "../../../apps/tui/work.ts";
 
 const row = (issue, title, x = {}) => ({ issue, title, depth: 0, kids: 0, ...x });
 const run = (x = {}) => ({ id: "R1", kind: "epic", issue: "e1", state: "running", label: "Running", revision: 3, workers: 2, busy: 1, progress: { closed: 1, total: 3 }, requests: [], note: "", stop: "Its sessions finish.", models: { generator: null, evaluator: "m-deep" }, ...x });
@@ -117,5 +117,24 @@ describe("the commands the dialogs run", () => {
 		const launch = launchDetached();
 		expect(await launch(["sh", "-c", "echo 'No Run started: b2 is owned.' >&2; exit 1"], { cwd: "/", env: process.env })).toEqual({ ok: false, error: "No Run started: b2 is owned." });
 		expect(await launch(["sh", "-c", "echo 'Run R3 of b2. Handed to loop 9.'"], { cwd: "/", env: process.env })).toEqual({ ok: true, message: "Run R3 of b2. Handed to loop 9." });
+	});
+
+	test("a Run start settles once: listed in the view before its process exits, the exit adds nothing; a second start of the issue settles on its own", () => {
+		const s = runStarts(), got = [], listed = new Set();
+		const a = s.add(1, "P", "b2", (r) => got.push(["a", r]));
+		const b = s.add(2, "P", "b2", (r) => got.push(["b", r]));
+		const c = s.add(3, "P", "c3", (r) => got.push(["c", r]));
+		b({ ok: false, error: "No Run started: b2 is owned." }); // the start sent again after Esc is refused first
+		s.listed((p, i) => listed.has(`${p}/${i}`)); // nothing listed yet: nothing settles
+		listed.add("P/b2");
+		s.listed((p, i) => listed.has(`${p}/${i}`));
+		s.listed((p, i) => listed.has(`${p}/${i}`)); // listed again on the next update
+		a({ ok: true, message: "Run R3 of b2. Handed to loop 9." }); // its process exits later
+		c({ ok: false, error: "kata: offline" });
+		expect(got).toEqual([
+			["b", { ok: false, error: "No Run started: b2 is owned." }],
+			["a", { ok: true, message: "The Run of b2 started, in none of the regular slots." }],
+			["c", { ok: false, error: "kata: offline" }],
+		]);
 	});
 });

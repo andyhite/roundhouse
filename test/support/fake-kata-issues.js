@@ -1,13 +1,15 @@
 // A fake `kata` for the issue commands `roundhouse issue …` runs (src/issues/issue.ts), over issues as `kata list` gives
 // them (test/support/graph-fixture.js's): show, list, labels, comment, label, edit --blocked-by, meta set|unset with
 // --if-match, whoami (you), and no Docbank. Its state is a JSON file beside it, so a test can read what was written or
-// change an issue under a running view (a stale publication edit). Every write is appended to its `writes`.
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+// change an issue under a running view (a stale publication edit). Every write is appended to its `writes`. hold() keeps
+// every `kata comment` waiting, before it reads the state, until release(): an answer that arrives late.
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const SCRIPT = String.raw`#!/usr/bin/env bun
-const { readFileSync, writeFileSync } = require("node:fs");
+const { existsSync, readFileSync, writeFileSync } = require("node:fs");
 const file = process.env.FAKE_KATA_STATE;
+if (process.argv[2] === "comment") while (existsSync(file + ".hold")) Bun.sleepSync(20);
 const s = JSON.parse(readFileSync(file, "utf8"));
 const save = () => writeFileSync(file, JSON.stringify(s));
 const args = process.argv.slice(2).filter((a) => a !== "--json");
@@ -54,12 +56,13 @@ if (cmd === "meta") {
 fail(2, "fake kata: no answer for " + args.join(" "));
 `;
 
-// Writes the fake as `kata` in bin (put it first on PATH) and its state; returns { env, read, change }.
+// Writes the fake as `kata` in bin (put it first on PATH) and its state; returns { env, read, change, hold, release }.
 export function fakeKataIssues(bin, { open, closed }) {
 	const state = join(bin, "kata-state.json");
 	writeFileSync(state, JSON.stringify({ issues: [...open, ...closed].map((i) => ({ revision: 1, ...i })), comments: {}, writes: [] }));
 	writeFileSync(join(bin, "kata"), SCRIPT);
 	chmodSync(join(bin, "kata"), 0o755);
 	const read = () => JSON.parse(readFileSync(state, "utf8"));
-	return { env: { FAKE_KATA_STATE: state }, read, change: (fn) => { const s = read(); fn(s); writeFileSync(state, JSON.stringify(s)); } };
+	return { env: { FAKE_KATA_STATE: state }, read, change: (fn) => { const s = read(); fn(s); writeFileSync(state, JSON.stringify(s)); },
+		hold: () => writeFileSync(`${state}.hold`, ""), release: () => rmSync(`${state}.hold`) };
 }
