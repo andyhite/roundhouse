@@ -118,7 +118,7 @@ $XDG_DATA_HOME/roundhouse/            # %LOCALAPPDATA%\roundhouse on Windows
 | macOS arm64, x64 | yes | `core-darwin-arm64`, `-x64` | arm64 rehearsed; x64 built only |
 | Linux x64, arm64 (glibc) | yes | `core-linux-x64`, `-arm64` | built only |
 | Linux x64, arm64 (musl) | x64-musl built | `-musl` variants | built only |
-| Windows x64, arm64 | yes | `core-win32-x64`, `-arm64` | built only; nothing run |
+| Windows x64, arm64 | yes | `core-win32-x64`, `-arm64` | built only; nothing run; unverified and blocked for release (roundhouse#xttr) |
 
 ## Windows launcher
 
@@ -173,5 +173,7 @@ exists; until then an install names its key with `--trust-key`. Differences from
   files; `install gc` keeps them with current and previous. Not on Windows.
 - `test/integration/release.test.js` builds three releases, installs them under a HOME with spaces and runs the launcher
   and a symlink to it with `PATH=/usr/bin:/bin`, the daemon and CLI with the native OpenTUI package removed, a switch
-  under a running daemon and gc. Windows is covered in-process only (`.cmd` text, pointer-file switch); Linux and Intel
-  macOS are not run. Tern plugin linking is S25; update, rollback and the remote index are S26.
+  under a running daemon and gc. Linux and Intel macOS are not run. Tern plugin linking is S25; update, rollback and the
+  remote index are S26.
+- Windows is unverified, not passed: the `.cmd` launcher and pointer-file switch are tested in-process only and have never
+  run on Windows. A native Windows run (roundhouse#xttr) gates any Windows release.
