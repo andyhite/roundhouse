@@ -86,6 +86,7 @@ interface Shown { iv: ShellIssues | null; nv: ShellNeeds | null; m: ListModel | 
 // to read; opsFor runs the issue commands in a project's checkout, bound to its id; actions sends the Dashboard's loop actions.
 export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops, actions: Omit<OpsDeps, "view">): App {
 	let nav = nav0, finished = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean } | null = null, notice: string | null = null;
+	let moved = 0; // bumped by each key that opens or closes a dialog, page or help, and by each op sent (send)
 	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
 	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
 	let keep: { key: string; top: number; sel: string | null } | null = null;
@@ -258,14 +259,19 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		}
 	}
 
-	// Sends op; its outcome is a notice or a dialog. Offline, nothing is sent: what a dialog showed can't be checked.
+	// Sends op; its outcome is a notice or a dialog. Offline, nothing is sent: what a dialog showed can't be checked. A
+	// dialog that answers after a newer op, a dialog or page opened, or help shown since (moved: those keys count) is never
+	// put over them, where it would take the focus and the next Enter: a preview is dropped (Start… asks again), another
+	// dialog's lines (a bulk's results) become the notice.
 	const send = (op: Op) => {
 		const f = feeds.get("dashboard");
 		if (f?.down || f?.ended) { notice = "Offline: nothing was sent. Actions come back once the daemon answers."; return; }
 		notice = "Working…";
+		const at = ++moved;
 		void runOp(op, { ...actions, view: (id) => views().find((v) => v.id === id) ?? null }).then((out) => {
 			if (finished) return;
 			if ("notice" in out) notice = out.notice;
+			else if (moved !== at) notice = op.kind === "preview" ? "A start's preview came back after you moved on, so it was dropped: choose Start… again." : out.dialog.lines.join(" · ");
 			else { notice = null; nav = { ...nav, dialog: out.dialog }; }
 			redraw();
 		});
@@ -763,6 +769,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			if (viewport.laid) scrollBox(viewport.box, s);
 			else pend.push(s);
 		}
+		if (out.nav.dialog !== nav.dialog || out.nav.pages.length !== nav.pages.length || out.nav.help !== nav.help) moved++;
 		nav = out.nav;
 		if (out.effect) run(out.effect);
 		if (out.notice) notice = out.notice;

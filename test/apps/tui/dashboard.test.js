@@ -90,6 +90,45 @@ describe("the Dashboard's actions", () => {
 			{ kind: "act", action: "start", target: { id: IDS.delta, name: "delta", basis: v.delta.actions.start.basis } }]);
 	});
 
+	// The dry run answers only when the test says, so the views can change while it runs.
+	const previewing = (w, name) => {
+		let views = viewsOf(w), answer;
+		const calls = [], answered = new Promise((res) => { answer = res; });
+		const done = runOp({ kind: "preview", id: IDS[name] }, { write: async () => { throw new Error("no writes"); }, roundhouse: ["rh"],
+			run: async (argv, o) => { calls.push([argv, o.cwd]); return answered; }, view: (id) => views.find((v) => v.id === id) ?? null });
+		return { calls, done, answer, set: (next) => { views = next; } };
+	};
+	const LAUNCH = { code: 0, out: JSON.stringify({ launch: [{ role: "generator", id: "c1", title: "First" }], skipped: [] }), err: "" };
+	test("a start's preview runs in the project's checkout at its slots and confirms on the basis it was made for", async () => {
+		const w = world("/r"), p = previewing(w, "charlie");
+		await Bun.sleep(0);
+		expect(p.calls).toEqual([[["rh", "--dry-run", "--json", "--slots", "3"], "/r/charlie"]]);
+		p.set(viewsOf(w)); // a new read of the same facts: nothing it starts from changed
+		p.answer(LAUNCH);
+		const { dialog } = await p.done;
+		expect([dialog.lines, dialog.choices[0].op.target.basis]).toEqual([["Host: headless · slots: 3 · checkout: /r/charlie", "Would launch: generator c1 First"], byName(viewsOf(w)).charlie.actions.start.basis]);
+	});
+
+	test("a preview whose slots, host, checkout or loop changed while it ran, or whose project left, is dropped with no confirm", async () => {
+		const changes = {
+			slots: (w) => { w.state.members.find((m) => m.name === "charlie").slots = 10; },
+			host: (w) => { w.state.members.find((m) => m.name === "charlie").host = "tern"; },
+			path: (w) => { w.state.members.find((m) => m.name === "charlie").path = "/r/elsewhere"; },
+			loop: (w) => w.act("start", IDS.charlie),
+		};
+		for (const [what, change] of Object.entries(changes)) {
+			const w = world("/r"), p = previewing(w, "charlie");
+			change(w);
+			p.set(viewsOf(w));
+			p.answer(LAUNCH);
+			expect([what, await p.done]).toEqual([what, { notice: "charlie changed while its preview ran, so it was dropped: choose Start… again for a fresh one." }]);
+		}
+		const w = world("/r"), p = previewing(w, "charlie");
+		p.set(viewsOf(w).filter((v) => v.settings.name !== "charlie"));
+		p.answer(LAUNCH);
+		expect(await p.done).toEqual({ notice: "That project is no longer listed." });
+	});
+
 	test("keys: a opens the menu, Stop… then Stop now sends a detach on the shown basis; a disabled choice says why and sends nothing", () => {
 		const views = viewsOf(world("/r")), v = byName(views);
 		const ctx = { width: "wide", keys: () => [IDS.alpha, IDS.bravo], open: () => null, menu: (k) => menuOf(views.find((x) => x.id === k), views, ORDER) };

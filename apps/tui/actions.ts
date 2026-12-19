@@ -4,7 +4,9 @@
 // - bulk: the same, once per previewed project, in order; one refused leaves the others acted on, and each is reported;
 // - move, remove, add: projects.move/remove/add with the registry's revision (a list changed meanwhile is refused);
 //   a move whose list no longer has the order it was decided on is refused here, never moved to another place;
-// - preview: a start's dry run (`roundhouse --dry-run --json` in its checkout), then the confirm that starts it;
+// - preview: a start's dry run (`roundhouse --dry-run --json` in its checkout, at its slots), then the confirm that starts
+//   it; a view whose start basis (checkout, host, slots, loop) changed while the dry run ran gets no confirm: its result
+//   is dropped and Start… is asked again, so a launch list is never shown under settings it wasn't made for;
 // - setup: `roundhouse projects setup <dir> --check … --project … --expect <id>`, what Tern's Set up runs, bound to the project
 //   the form was opened for: a checkout that moved, was replaced or was removed since is refused before anything is written.
 //   A failed one reopens the form on the project's view now, the check typed kept, with why; one no longer listed or set up
@@ -77,10 +79,12 @@ export async function runOp(op: Op, deps: OpsDeps): Promise<Done> {
 				if (!v) return { notice: "That project is no longer listed." };
 				if (!v.settings.path) return { dialog: startDialog(v, null, "its checkout is missing") };
 				const r = await deps.run([...deps.roundhouse, "--dry-run", "--json", "--slots", String(v.settings.slots ?? 2)], { cwd: v.settings.path, timeout: 30_000 });
+				const now = deps.view(op.id);
+				if (!now) return { notice: "That project is no longer listed." };
+				if (now.actions.start.basis !== v.actions.start.basis) return { notice: `${v.settings.name} changed while its preview ran, so it was dropped: choose Start… again for a fresh one.` };
 				let dry: unknown = null;
 				try { dry = JSON.parse(r.out); } catch { /* not JSON: said below */ }
-				const now = deps.view(op.id) ?? v; // the basis is the view's when the preview is shown
-				return { dialog: startDialog(now, dry, dry === null ? (r.err || r.out || `exit ${r.code}`).split("\n")[0] ?? null : null) };
+				return { dialog: startDialog(v, dry, dry === null ? (r.err || r.out || `exit ${r.code}`).split("\n")[0] ?? null : null) };
 			}
 			case "setup": {
 				const r = await deps.run([...deps.roundhouse, "projects", "setup", op.dir, "--check", op.check, "--project", op.project, "--expect", op.id], { timeout: 120_000 });

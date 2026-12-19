@@ -171,13 +171,17 @@ describe("roundhouse dashboard and project in a terminal", () => {
 });
 
 // The five projects of test/support/dashboard-fixture.js (or none) behind a daemon in this process, their checkouts real
-// (empty) folders; the registry's writes are fakes that change its list (projects.move) and refresh every client.
+// (empty) folders; the registry's writes are fakes that change its list (projects.move) and refresh every client. hold(name)
+// keeps a start's preview in that checkout waiting (its dry run's first git call, through a git on the clients' PATH)
+// until release(name).
 async function fleet({ empty = false } = {}) {
 	const home = mkdtempSync("/tmp/rh-tui-dash-");
 	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
 	const fx = dashWorld(join(home, "co"), { empty });
 	for (const m of fx.state.members) mkdirSync(m.path, { recursive: true });
-	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: process.env.PATH };
+	mkdirSync(join(home, "bin"));
+	writeFileSync(join(home, "bin/git"), `#!/bin/sh\nwhile [ -e "${home}/hold-$(basename "$(pwd)")" ]; do sleep 0.05; done\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
+	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` };
 	const views = makeViews({ instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000, list: fx.list, loops: fx.loops, read: fx.read, act: fx.supervise });
 	const registry = views.afterWrites({
 		"projects.list": { access: "read", run: () => fx.list() },
@@ -188,7 +192,7 @@ async function fleet({ empty = false } = {}) {
 	await views.start();
 	cleanup.push(async () => { views.close(); await d.stop(); });
 	const open = async (size) => { const t = await pty([process.execPath, BIN, "dashboard"], { ...size, env }); cleanup.push(() => t.close()); return t; };
-	return { fx, views, open };
+	return { fx, views, open, hold: (name) => writeFileSync(join(home, `hold-${name}`), ""), release: (name) => rmSync(join(home, `hold-${name}`)) };
 }
 const shot = (t, name) => { const dir = process.env.TUI_EVIDENCE; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
 // Selects the table's row of name (a project row's name follows its fold mark).
@@ -374,4 +378,46 @@ describe("the Dashboard operates every project", () => {
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 45_000);
+
+	test("a start's preview that answers late is dropped when its project changed, and never put over a newer dialog or page", async () => {
+		const w = await fleet(), t = await w.open({ cols: 130, rows: 36 });
+		await t.waitFor("echo");
+		const retry = async () => { await pick(t, "delta"); await t.send("a"); await t.waitFor("Retry…"); await t.send(KEY.enter); await t.waitFor("Working…"); };
+		// delta's slots go 3 → 10 while its preview runs: what came back was made for 3, so no Retry is offered on it
+		w.hold("delta");
+		await retry();
+		w.fx.state.members.find((m) => m.name === "delta").slots = 10;
+		await w.views.refreshAll();
+		await t.waitFor(() => /delta .*—\/10/.test(t.line("delta")));
+		w.release("delta");
+		await t.waitFor("delta changed while its preview ran, so it was dropped: choose Start… again for a fresh one.", 20_000);
+		expect(t.screen()).not.toContain("Retry delta?");
+		// superseded: charlie's Start… is opened and previewed while delta's still runs; delta's late answer leaves it, and Enter starts charlie
+		w.hold("delta");
+		await retry();
+		await pick(t, "charlie");
+		await t.send("a");
+		await t.waitFor("Start…");
+		await t.send(KEY.enter);
+		await t.waitFor("Start charlie?", 20_000);
+		w.release("delta");
+		await t.waitFor("A start's preview came back after you moved on, so it was dropped: choose Start… again.", 20_000);
+		expect(t.screen()).toContain("Start charlie?");
+		expect(t.screen()).not.toContain("Retry delta?");
+		await t.send(KEY.enter);
+		await t.waitFor(() => /charlie .*Running/.test(t.line("charlie")));
+		// a page opened meanwhile: the late preview opens nothing over the Project, nor on the Dashboard once back
+		w.hold("delta");
+		await retry();
+		await t.send(KEY.enter);
+		await t.waitFor("Project · delta");
+		w.release("delta");
+		await t.waitFor("A start's preview came back after you moved on", 20_000);
+		await t.send(KEY.esc);
+		await t.waitFor("Roundhouse · Dashboard");
+		expect(t.screen()).not.toContain("Retry delta?");
+		expect(w.fx.state.acts).toEqual([["start", "charlie"]]);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
 });
