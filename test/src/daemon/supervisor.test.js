@@ -158,7 +158,7 @@ describe("hosts: chosen once, never switched silently", () => {
 		const w = world(), a = w.project("alpha", { host: "headless", slots: 3 }), s = w.sup();
 		await s.act("start", { id: a.id, ...w.client() });
 		await s.reconcile(a.id);
-		expect(w.launches.map((l) => argsOf(l))).toEqual([["run", "--host", "headless", "--checkout", a.id, "--slots", "3"]]);
+		expect(w.launches.map((l) => argsOf(l))).toEqual([["run", "--host", "headless", "--checkout", a.id, "--launch", w.launches[0].launch, "--slots", "3"]]);
 		w.takeLock(a, w.launches[0].pid, "headless");
 		await w.advance(s, 1000, a.id);
 		expect((await s.list()).loops[0].desired.host).toBe("headless");
