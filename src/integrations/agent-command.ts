@@ -32,10 +32,11 @@ import { checkoutOf, projectState } from "../runtime/project-state.ts";
 import { readReported } from "../status/reported.ts";
 import { request as ownerRequest } from "./headless/client.ts";
 import { readRecord, workerDir } from "./headless/worker.ts";
+import { ompMarks } from "./omp-harness.ts";
 import { ompSessionsDir } from "./omp.ts";
 import { approvalScopes, type ApprovalScope } from "./omp-rpc.ts";
 import { ompTranscript, transcriptEntries, type TranscriptEntry } from "./omp-usage.ts";
-import { inspected } from "./tern-host.ts";
+import { identifies, inspected, reachesTarget } from "./tern-host.ts";
 
 const USAGE = [
 	"usage: roundhouse agent list [--waiting] [--json]",
@@ -304,28 +305,50 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		return 1;
 	}
 
-	// open: the Tern host's tab, in the window the loop launched it in
+	// open: the Tern host's tab, on the window key and daemon its loop launched it on (Attempt.target), shown only once
+	// the tab proves it is the attempt's (identifies, as the loop's recovery does). Where the target can't be proven the
+	// one reached (a daemon socket named on one side only, or a record from before targets, whose display name
+	// `<session> (window K)` a project's own name can end in: its tab is on window K or the first, on any daemon), only
+	// the launch token is proof. A record from before launch tokens has its tab id alone, which a shell can reuse.
 	if (hostOf(rec) !== "tern") { stderr(`${who} runs headless, with no native view: read it with roundhouse agent transcript ${rec.runId} --follow.`); return 1; }
 	if (!rec.tab || rec.state === "done") { stderr(`${who} has no tab ${rec.tab ? "now: its session has ended" : "yet"}.`); return 1; }
-	const key = /\(window (.*)\)$/.exec(rec.attempt?.instance ?? "")?.[1] ?? "", W = ["--window", key], where = key ? `Tern window ${key}` : "Tern's first window";
-	const tern = async (cmd: string[]) => { try { return await run(["tern", ...cmd, ...W], { env, timeout: 15_000 }); } catch (e) { return { code: 127, out: "", err: messageOf(e), signal: null, timedOut: false }; } };
-	const fault = (r: { out: string; err: string; code: number }) => {
-		const t = `${r.err}\n${r.out}`;
-		return /no Tern is running/.test(t) ? "Tern isn't running, so nothing can show it"
-			: /no window has key/.test(t) ? `no ${where} is open: open it, then try again (the agent runs on)`
-			: /no block is called/.test(t) ? "its tab is gone"
-			: r.code === 127 ? "tern can't be run here" : (t.trim().split("\n")[0] || `tern exited ${r.code}`);
-	};
-	const inspect = await tern(["inspect", "--json"]);
-	if (inspect.code !== 0) { stderr(`${who}'s tab can't be shown: ${fault(inspect)}.`); return 1; }
-	let block;
-	try { block = inspected(inspect.out).blocks.find((b) => b.id === rec.tab); } catch (e) { stderr(`${who}'s tab can't be shown: ${messageOf(e)}.`); return 1; }
-	if (!block) { stderr(`${who}'s tab ${rec.tab} isn't in ${where}: it is in another window, or gone.`); return 1; }
-	const token = rec.attempt?.launchToken;
-	if (token && block.token !== null && block.token !== token) { stderr(`Tab ${rec.tab} runs something else now, not ${who}. Nothing was shown.`); return 1; }
-	if (block.session === null) { stderr(`${who} is parked (in no tab): Tern's CLI can't reveal a parked block. Show it from ${where}'s Roundhouse block (Show tab).`); return 1; }
-	const focus = await tern(["focus", rec.tab]);
-	if (focus.code !== 0) { stderr(`${who}'s tab can't be shown: ${fault(focus)}.`); return 1; }
-	stdout(`Showing ${who} in ${where} (session ${block.session}, tab ${rec.tab}).`);
-	return 0;
+	const at = rec.attempt;
+	if (!at?.launchToken) { stderr(`${who}'s run is from before launch tokens, so nothing can show tab ${rec.tab} is still its session. Nothing was shown: look for it in Tern yourself.`); return 1; }
+	const { window: tw, daemon: td } = at.target ?? {};
+	const targeted = typeof tw === "string" && (typeof td === "string" || td === null);
+	const callEnv = targeted && typeof td === "string" ? { ...env, TERN_DAEMON_SOCKET: td } : env; // tern-host's daemon: TERN_DAEMON_SOCKET first
+	const daemon = callEnv.TERN_DAEMON_SOCKET || callEnv.TERN_PANE_SOCKET || null;
+	const suffix = /.*\(window (.*)\)$/.exec(at.instance)?.[1];
+	const keys = targeted ? [tw] : [...new Set([suffix ?? "", ""])];
+	const unproven = targeted ? "its loop's Tern daemon and the one reached here can't be told the same (a socket is named on one side only)" : "its run was recorded before roundhouse saved its Tern target";
+	let refusal: string | null = null; // the first key's reason, said when no key shows the tab as the run's
+	for (const key of keys) {
+		const W = ["--window", key], where = key ? `Tern window ${key}` : "Tern's first window";
+		const tern = async (cmd: string[]) => { try { return await run(["tern", ...cmd, ...W], { env: callEnv, timeout: 15_000 }); } catch (e) { return { code: 127, out: "", err: messageOf(e), signal: null, timedOut: false }; } };
+		const fault = (r: { out: string; err: string; code: number }) => {
+			const t = `${r.err}\n${r.out}`;
+			return /no Tern is running/.test(t) ? "Tern isn't running, so nothing can show it"
+				: /no window has key/.test(t) ? `no ${where} is open: open it, then try again (the agent runs on)`
+				: /no block is called/.test(t) ? "its tab is gone"
+				: r.code === 127 ? "tern can't be run here" : (t.trim().split("\n")[0] || `tern exited ${r.code}`);
+		};
+		const inspect = await tern(["inspect", "--json"]);
+		if (inspect.code !== 0) { refusal ??= `${who}'s tab can't be shown: ${fault(inspect)}.`; continue; }
+		let block;
+		try { block = inspected(inspect.out).blocks.find((b) => b.id === rec.tab); } catch (e) { refusal ??= `${who}'s tab can't be shown: ${messageOf(e)}.`; continue; }
+		if (!block) { refusal ??= `${who}'s tab ${rec.tab} isn't in ${where}: it is in another window, or gone.`; continue; }
+		const sure = reachesTarget(key, daemon, at) === true;
+		if (!identifies(block.command, { token: at.launchToken, marks: sure ? ompMarks(rec) : [] })) {
+			refusal ??= sure || block.token !== null ? `Tab ${rec.tab} runs something else now, not ${who}. Nothing was shown.`
+				: `Tab ${rec.tab} in ${where} doesn't show ${who}'s launch token, and ${unproven}, so it can't be told from a shell or another program there. Nothing was shown.`;
+			continue;
+		}
+		if (block.session === null) { stderr(`${who} is parked (in no tab): Tern's CLI can't reveal a parked block. Show it from ${where}'s Roundhouse block (Show tab).`); return 1; }
+		const focus = await tern(["focus", rec.tab]);
+		if (focus.code !== 0) { stderr(`${who}'s tab can't be shown: ${fault(focus)}.`); return 1; }
+		stdout(`Showing ${who} in ${where} (session ${block.session}, tab ${rec.tab}).`);
+		return 0;
+	}
+	stderr(refusal ?? `${who}'s tab can't be shown.`);
+	return 1;
 }

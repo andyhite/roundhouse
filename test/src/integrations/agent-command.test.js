@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../../src/integrations/agent-command.ts";
 import { identify } from "../../support/identity.js";
+import { ternHostWorld } from "../../support/tern-host-world.js";
 
 const OPTIONS = ["Approve", "Approve bash for this session", "Deny"];
 const attempt = (host, instance, launchToken) => ({ host, instance, harness: "omp", launchToken, release: { version: null, hash: "h" } });
@@ -31,13 +32,14 @@ function world() {
 	writeFileSync(join(state, "workers", "tok-2", "owner.json"), JSON.stringify({ attempt: "tok-2", owner: { pid: 1, start: "x" }, socket: join(dir, "owner.sock"), launches: [], status: "running", outcome: null, cleanup: null }));
 	let t = 1_000_000;
 	const out = [], err = [], calls = [], sent = [];
-	const w = { dir, state, runs, sessions, r1, r2, out, err, calls, sent, msgs: [], onSleep: () => {}, onStatus: () => {}, pending: [], sendAnswer: { ok: true } };
+	const w = { dir, state, runs, sessions, r1, r2, out, err, calls, sent, msgs: [], onSleep: () => {}, onStatus: () => {}, pending: [], sendAnswer: { ok: true }, env, rec };
 	w.tern = { inspect: { code: 0, out: JSON.stringify({ sessions: [{ name: "loop", tabs: [{ blocks: [{ id: 12, cwd: dir, args: ["env", "ROUNDHOUSE_LAUNCH=tok-1", "omp"] }] }] }], detached: [] }), err: "" }, focus: { code: 0, out: "", err: "" } };
 	const run = async (cmd) => {
 		if (cmd[0] === "tern") { calls.push(cmd); return { signal: null, timedOut: false, ...w.tern[cmd[1]] }; }
 		if (cmd[1] === "ls-files") return { code: 0, out: "", err: "" };
 		return { code: 0, out: join(dir, ".git"), err: "" };
 	};
+	w.exec = run;
 	const request = async (socket, att, msg) => {
 		expect({ socket, att }).toEqual({ socket: join(dir, "owner.sock"), att: "tok-2" });
 		if (msg.op === "status") { await w.onStatus(); return { reply: true, op: "status", ok: true, launch: 0, pendingUi: w.pending }; }
@@ -239,5 +241,70 @@ test("open shows a Tern session's own tab in its loop's window; a parked block, 
 		expect(await w.result(["open", "r2"])).toEqual({ code: 1, out: [], err: ["a2's agent runs headless, with no native view: read it with roundhouse agent transcript r2 --follow."] });
 		expect(w.calls).toEqual([]);
 		expect(existsSync(join(w.runs, "r1.json"))).toBe(true);
+	} finally { w.done(); }
+});
+
+// Each Tern daemon is its own fake (tern-host-world), told apart by the socket a tern call's env reaches; both number
+// their first tab 101, as two daemons do.
+test("open routes to the run's saved window key and daemon, and focuses only a tab proven to be the run's", async () => {
+	const w = world(), A = "/tmp/a.sock", B = "/tmp/b.sock", ternA = ternHostWorld("loop"), ternB = ternHostWorld("loop");
+	const daemons = { [A]: ternA, [B]: ternB };
+	const run = async (cmd, o) => (cmd[0] === "tern" ? daemons[o.env.TERN_DAEMON_SOCKET || o.env.TERN_PANE_SOCKET].tern(cmd.slice(1)) : w.exec(cmd));
+	const caller = { ...w.env, TERN_PANE_SOCKET: B }; // agent open run from a pane of daemon B
+	const cfg = join(w.runs, "r3.config.yml"), launch = `env ROUNDHOUSE_LAUNCH=tok-3 omp --config ${cfg} --session-id s-r3 /roundhouse-next generator a3`;
+	const r3 = (target, instance = "loop (window 2)") => w.rec("r3", "a3", { tab: "101", configFile: cfg, attempt: { ...attempt("tern", instance, "tok-3"), ...(target && { target }) } });
+	const focused = () => [...ternA.commands(), ...ternB.commands()].filter((c) => c[0] === "focus");
+	const open = async (env = caller) => { for (const t of [ternA, ternB]) t.commands().length = 0; w.out.length = 0; w.err.length = 0; return { code: await w.run(["open", "r3"], { run, env }), out: [...w.out], err: [...w.err] }; };
+	try {
+		// a valid current launch on daemon A, window 2, while B has a shell at the same number: A's tab is shown
+		ternA.tab(w.dir, launch); ternB.shell(w.dir);
+		r3({ window: "2", daemon: A });
+		expect(await open()).toEqual({ code: 0, out: ["Showing a3's agent in Tern window 2 (session loop, tab 101)."], err: [] });
+		expect(ternA.commands()).toEqual([["inspect", "--json", "--window", "2"], ["focus", "101", "--window", "2"]]);
+		expect(ternB.commands()).toEqual([]);
+
+		// valid restored marks: Tern restored the tab without its env, on the proven target
+		ternA.restoreBare("101");
+		expect((await open()).code).toBe(0);
+		expect(focused()).toEqual([["focus", "101", "--window", "2"]]);
+
+		// a shell reusing the tab id on the proven target
+		ternA.shellIn("101");
+		expect(await open()).toEqual({ code: 1, out: [], err: ["Tab 101 runs something else now, not a3's agent. Nothing was shown."] });
+		expect(focused()).toEqual([]);
+
+		// wrong endpoint: the loop ran on Tern's default daemon, this caller names B: its 101, a shell or even the run's
+		// command without the token, is never taken for the run's
+		r3({ window: "2", daemon: null });
+		const unproven = "Tab 101 in Tern window 2 doesn't show a3's agent's launch token, and its loop's Tern daemon and the one reached here can't be told the same (a socket is named on one side only), so it can't be told from a shell or another program there. Nothing was shown.";
+		expect(await open()).toEqual({ code: 1, out: [], err: [unproven] });
+		ternB.tab(w.dir, launch); ternB.restoreBare("102"); ternB.hide("101");
+		w.rec("r3", "a3", { tab: "102", configFile: cfg, attempt: { ...attempt("tern", "loop (window 2)", "tok-3"), target: { window: "2", daemon: null } } });
+		expect((await open()).code).toBe(1);
+		expect(focused()).toEqual([]);
+		// the saved daemon A has no tab 102: B's 102 is never shown in its place
+		w.rec("r3", "a3", { tab: "102", configFile: cfg, attempt: { ...attempt("tern", "loop (window 2)", "tok-3"), target: { window: "2", daemon: A } } });
+		expect(await open()).toEqual({ code: 1, out: [], err: ["a3's agent's tab 102 isn't in Tern window 2: it is in another window, or gone."] });
+		expect(focused()).toEqual([]);
+		// unproven, but the tab shows the run's launch token: that is proof enough
+		ternB.tab(w.dir, launch);
+		w.rec("r3", "a3", { tab: "103", configFile: cfg, attempt: { ...attempt("tern", "loop (window 2)", "tok-3"), target: { window: "2", daemon: null } } });
+		expect((await open()).code).toBe(0);
+		expect(focused()).toEqual([["focus", "103", "--window", "2"]]);
+
+		// a record from before targets whose session name only looks like a window suffix ("proj (window 3)" on the first
+		// window): neither key's tab is shown without the launch token, a restored one's marks included
+		w.rec("r3", "a3", { tab: "102", configFile: cfg, attempt: attempt("tern", "proj (window 3)", "tok-3") });
+		expect((await open()).err).toEqual(["Tab 102 in Tern window 3 doesn't show a3's agent's launch token, and its run was recorded before roundhouse saved its Tern target, so it can't be told from a shell or another program there. Nothing was shown."]);
+		expect(ternB.commands().map((c) => c.join(" "))).toEqual(["inspect --json --window 3", "inspect --json --window "]);
+		expect(focused()).toEqual([]);
+		w.rec("r3", "a3", { tab: "103", configFile: cfg, attempt: attempt("tern", "proj (window 3)", "tok-3") });
+		expect((await open()).code).toBe(0);
+		expect(focused()).toEqual([["focus", "103", "--window", "3"]]);
+
+		// a record from before launch tokens: its tab id alone proves nothing
+		w.rec("r3", "a3", { tab: "103" });
+		expect(await open()).toEqual({ code: 1, out: [], err: ["a3's agent's run is from before launch tokens, so nothing can show tab 103 is still its session. Nothing was shown: look for it in Tern yourself."] });
+		expect(focused()).toEqual([]);
 	} finally { w.done(); }
 });

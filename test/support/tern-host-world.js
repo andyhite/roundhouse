@@ -16,6 +16,8 @@
 // retarget's): the socket the loop's env names (TERN_PANE_SOCKET; null: none); retarget({ session, window, daemon })
 // starts the next loops with those, on the same blocks (a renamed --session, another window key or another daemon);
 // hide(id) takes a block out of this Tern's sight without closing it (it lives on where this loop can't see).
+// For a client that isn't the loop (roundhouse agent): tern(argv) answers one tern command (argv without "tern"; focus
+// too), and tab(cwd, command) opens a tab in the session running command, as a launch's would.
 import { makeTernHost } from "../../src/integrations/tern-host.ts";
 
 const answer = (code, out = "", err = "", timedOut = false) => ({ code, out, err, signal: null, timedOut });
@@ -66,6 +68,7 @@ export function ternHostWorld(session = "loop", { session: made = true, window =
 			return answer(0);
 		}
 		if (argv[0] === "rename") return answer(0);
+		if (argv[0] === "focus") { const b = blocks.get(argv[1]); return b && !b.closed && !b.hidden ? answer(0) : answer(1, "", `tern focus: no block is called \`${argv[1]}\``); }
 		throw new Error(`unexpected tern ${argv.join(" ")}`);
 	}
 	// `tern wait <block> --until exit --json`: its status once the block exits, or nothing (exit 1) once it is closed,
@@ -109,6 +112,8 @@ export function ternHostWorld(session = "loop", { session: made = true, window =
 		restoreBare: (id) => { const b = blocks.get(String(id)); b.args = ["-c", b.args[1].replace(/^env (\S+=\S* )+/, "")]; },
 		retarget: (o) => { ({ session = session, window = window, daemon = daemon } = o); },
 		hide: (id) => { blocks.get(String(id)).hidden = true; },
+		tern,
+		tab: (cwd, command) => add(cwd, session, ["-c", command]),
 		host({ dir, time, after, gone, alert }) {
 			const cleanups = [];
 			const run = async (cmd) => { if (cmd[0] !== "tern") throw new Error(`unexpected ${cmd.join(" ")}`); return tern(cmd.slice(1)); };

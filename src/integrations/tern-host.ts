@@ -73,6 +73,12 @@ export function reachesTarget(window: string, daemon: string | null, { instance,
 	if (d === daemon) return true;
 	return d === null || daemon === null ? null : false;
 }
+// Whether a block's command shows it is the attempt's: its launch token when it carries one, else (a Tern that restored it
+// without its env, or Windows) every mark; neither (a shell, another program in a reused id) never is.
+export function identifies(command: string, { token, marks }: Identity): boolean {
+	const has = tokenIn(command);
+	return has ? has === token : marks.length > 0 && marks.every((m) => command.includes(m));
+}
 
 export function makeTernHost({ session: ternSession, window, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, broke, cleanups }: TernHostDeps): TernHost {
 	// The daemon every tern call reaches: its socket as the env names it (TERN_DAEMON_SOCKET, else a pane's
@@ -184,8 +190,7 @@ export function makeTernHost({ session: ternSession, window, platform, tool, roo
 			if (!fresh) return "gone";
 			command = fresh.command;
 		}
-		const has = tokenIn(command);
-		return (has ? has === token : marks.length > 0 && marks.every((m) => command.includes(m))) ? "there" : "other";
+		return identifies(command, { token, marks }) ? "there" : "other";
 	}
 	// Abandoning a launch: a tab that won't close is reported with its id, never dropped; one already gone (a dead pane) is closed.
 	async function abandon(tab: string, id: string): Promise<void> {

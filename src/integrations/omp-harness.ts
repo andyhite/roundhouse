@@ -12,6 +12,7 @@ import type { Config, Tier } from "../config/load.ts";
 import { presetRoles, readOmpModels, resolveModel, selectorRole } from "../config/models.ts";
 import { LAUNCH_VAR } from "../loop/host.ts";
 import type { Harness } from "../loop/host.ts";
+import type { RunRecord } from "../loop/records.ts";
 import { runEnvFile, sessionPath } from "../loop/sessions.ts";
 import { messageOf, type Run } from "../loop/types.ts";
 import type { UsageRecord } from "./omp-usage.ts";
@@ -29,6 +30,10 @@ export function ompReaders(env: NodeJS.ProcessEnv) {
 	const sessions = ompSessionsDir(env);
 	return { usage: (rec: UsageRecord) => ompUsage(rec, sessions), spent: (rec: UsageRecord) => runUsage(rec, sessions), steps: (rec: UsageRecord) => ompSteps(rec, sessions) };
 }
+// The run's overlay (its path names the run) and its omp session id: both stay in the command a Tern restart runs again
+// (the reopen filter swaps --session-id for Tern's --restore <session>), and the Windows launcher's command shows them
+// where it shows no token. Together, not one alone.
+export const ompMarks = (rec: Pick<RunRecord, "configFile" | "ompSession">): string[] => (rec.configFile && rec.ompSession ? [rec.configFile, rec.ompSession] : []);
 
 export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier, run, symlink }: OmpHarnessDeps): Harness {
 	const { usage, spent } = ompReaders(env);
@@ -104,10 +109,6 @@ export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier,
 			if (transport === "rpc-ui") return { argv: [...program, "--mode", "rpc-ui"], vars, envFile, rpc: { prompt, start: ["--session-id", rec.ompSession], resume: ["--resume", rec.ompSession] } };
 			return { argv: [...program, "--session-id", rec.ompSession, prompt], vars, envFile };
 		},
-		usage, spent,
-		// The run's overlay (its path names the run) and its omp session id: both stay in the command a Tern restart runs
-		// again (the reopen filter swaps --session-id for Tern's --restore <session>), and the Windows launcher's command
-		// shows them where it shows no token. Together, not one alone.
-		marks: (rec) => (rec.configFile && rec.ompSession ? [rec.configFile, rec.ompSession] : []),
+		usage, spent, marks: ompMarks,
 	};
 }
