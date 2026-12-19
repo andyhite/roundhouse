@@ -286,12 +286,22 @@ test("after the plugin reloads the block's pane mounts the dashboard again on th
 	ctl("resize", ...DASH.ordinary);
 	await until("the table", () => where() === "Dashboard", 20_000, { why });
 	await clickUntil("[data-ui='dashboard'] .rhb-head-actions .rhd-button[data-variant='primary']", "Add project", () => nodes("[aria-label='Name (optional)']").length === 1, 10_000, { why });
-	ctl("click", "[data-ui='dashboard'] [aria-label='Name (optional)']");
-	ctl("type", "Sync-then-pull");
+	const field = () => nodes("[aria-label='Name (optional)']")[0];
+	// Type until the field holds the whole name before the reload: under load a key's event can overrun and pause the
+	// entry, and its Reload brings back only the draft typed before it ("Sync-then-p"), so the rest is typed again.
+	let typed = 0;
+	await until("the name typed", () => {
+		if ((field()?.value ?? field()?.text ?? "").includes("Sync-then-pull")) return true;
+		if (field() && Date.now() - typed > 2000) {
+			press(field(), "the name field");
+			ctl("type", "Sync-then-pull");
+			typed = Date.now();
+		}
+		return false;
+	}, 10_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
 	settle();
 	const tabs = ctl("state").tabs.length;
 	ctl("plugins", "fixtures");
-	const field = () => nodes("[aria-label='Name (optional)']")[0];
 	await until("the pane's mount drawn again on Add project", () => where().includes("Add project") && field(), 30_000, { why });
 	await until("the draft back in its field", () => (field()?.value ?? field()?.text ?? "").includes("Sync-then-pull"), 20_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
 	expect(ctl("state").tabs.length).toBe(tabs); // the same pane, no new one
