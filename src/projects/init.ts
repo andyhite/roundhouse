@@ -86,7 +86,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const tools = toolFindings({ version: Bun.version, path: process.execPath }, which, await ternVersion(run, which, env));
 		if (tools.some((f) => f.data.name === "kata" && f.status === "fail")) fail("kata isn't on PATH: install it first.");
 		if (!lockTool(which, platform)) fail(noLockTool(platform).join(". "));
-		warnings.push(...tools.flatMap((f) => (f.status === "fail" && f.next ? [f.next] : [])));
+		warnings.push(...tools.flatMap((f) => ((f.status === "fail" || f.status === "note") && f.next ? [f.next] : [])));
 		// The loop's trunk is the branch named main; say so now rather than at the first landing.
 		if ((await run(["git", "rev-parse", "--verify", "--quiet", "refs/heads/main"], { cwd: here, env })).code) {
 			const branch = (await run(["git", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: here, env })).out || null;

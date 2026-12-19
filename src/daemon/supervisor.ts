@@ -15,7 +15,7 @@
 //   The launch's id (run --launch, written into the lock it takes) is what says a lock owner is that launch's loop.
 // - The host is chosen at start (explicit, else the member's preference, else the client's interface: tern for the
 //   Tern plugin, headless otherwise) and never changes while the loop is wanted or runs: another host is refused. A
-//   start whose chosen host can't run here (no tern on the daemon's PATH; headless off macOS) is refused, never moved
+//   start whose chosen host can't run here (no tern, or one older than MIN_TERN, on the daemon's PATH; headless off macOS) is refused, never moved
 //   to the other host. A headless loop is launched as `run --host headless` (no Tern session); a running loop's host
 //   is the one its lock records (info.host; absent: an older loop, Tern). Each launch takes the member's saved slots
 //   (the registry's, as `projects set --slots` saves them) and the model overrides the start asked for. A start's slots
@@ -53,7 +53,7 @@ import { atomicWrite, isRecord, readJsonSafe } from "../runtime/files.ts";
 import { fileLock } from "../runtime/file-lock.ts";
 import { lockOwner, ownerAlive, type LockOwner } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
-import { stateDir } from "../runtime/platform.ts";
+import { MIN_TERN, stateDir, ternReady } from "../runtime/platform.ts";
 import { isUuid, launchCheckout, projectsDir, recordAt, type Flock } from "../runtime/project-state.ts";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { TOOL } from "../runtime/tool-root.ts";
@@ -96,7 +96,7 @@ export interface SupervisorDeps {
 	flock?: Flock;
 	roundhouse?: string[]; // the argv that runs bin/roundhouse
 	log?: (line: string) => void;
-	hostReady?: (host: Host) => string | null; // why host can't run a loop here; null: it can
+	hostReady?: (host: Host) => string | null | Promise<string | null>; // why host can't run a loop here; null: it can
 }
 
 const int = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
@@ -107,7 +107,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	const { env = process.env, platform = process.platform, run = runCommand, now = Date.now, alive = pidAlive, log = () => {} } = deps;
 	const hostReady = deps.hostReady ?? ((host: Host) => host === "headless"
 		? platform === "darwin" ? null : "the headless host needs macOS process attribution"
-		: Bun.which("tern", { PATH: env.PATH ?? "" }) ? null : "tern isn't on the daemon's PATH");
+		: ternReady(run, (n) => Bun.which(n, { PATH: env.PATH ?? "" }), env));
 	const timer = deps.timer ?? ((ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
 	const spawn = deps.spawn ?? realSpawn;
 	const flock = deps.flock ?? ((f: string) => fileLock(f, Bun.which, platform));
@@ -347,8 +347,8 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			else {
 				const where = launchCheckout(id, env, platform);
 				if ("why" in where) throw refused(`${id} can't be started: ${where.why}`, where.next);
-				const unready = owner ? null : hostReady(host);
-				if (unready) throw refused(`${id}'s loop can't start on host ${host}: ${unready}`, `Nothing was started and no other host is tried. ${host === "tern" ? "Install Tern or put it on the daemon's PATH (roundhouse daemon restart from a shell that has it)" : "Run it on macOS"}, or start it on the other host explicitly (--host ${host === "tern" ? "headless" : "tern"}).`);
+				const unready = owner ? null : await hostReady(host);
+				if (unready) throw refused(`${id}'s loop can't start on host ${host}: ${unready}`, `Nothing was started and no other host is tried. ${host === "tern" ? `Install Tern ${MIN_TERN} or newer, or put it on the daemon's PATH (roundhouse daemon restart from a shell that has it)` : "Run it on macOS"}, or start it on the other host explicitly (--host ${host === "tern" ? "headless" : "tern"}).`);
 				// accepted: the slots it launches with are saved now, unless the registry changed since the client saw it
 				if (ask.slots !== undefined && ask.slots !== member.slots) {
 					try { await setProject({ env, platform, run }, { id, slots: ask.slots, revision: ask.registry }); } catch (e) {

@@ -525,20 +525,21 @@ concurrent("a Bun older than the README's minimum is a failing tools finding nam
 	for (const version of [MIN_BUN, "1.10.0"]) expect(toolFindings({ version, path: "/x/bun" }, () => "/bin/x")[0].status).toBe("ok");
 });
 
-concurrent("a Tern older than the floor is a failing tools finding with its update step; one with no version is unknown, not ok", async () => {
+concurrent("a Tern older than the floor is a note with its update step, not a failure; one with no version is unknown, not ok", async () => {
 	const { w } = healthy();
 	const tern = join(w.bin, "tern");
 	expect((await doctor(w)).find("tools", /^tern /)).toEqual([{ area: "tools", status: "ok", text: `tern ${MIN_TERN} at ${tern}`, next: null, data: { name: "tern", path: tern, version: MIN_TERN } }]);
 	w.ternVersion = "0.9.54";
 	const old = await doctor(w);
-	expect(old.code).toBe(1);
-	expect(old.find("tools", /^tern /)).toEqual([{ area: "tools", status: "fail", text: `tern 0.9.54 at ${tern} is older than ${MIN_TERN}, the oldest the Roundhouse block runs on: its pages draw wrong or don't load.`, next: `Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.`, data: { name: "tern", path: tern, version: "0.9.54" } }]);
+	expect(old.code).toBe(0);
+	expect(old.report).toMatchObject({ ok: true, failed: 0 });
+	expect(old.find("tools", /^tern /)).toEqual([{ area: "tools", status: "note", text: `tern 0.9.54 at ${tern} is older than ${MIN_TERN}, the oldest the Tern host and the Roundhouse block run on: the block's pages draw wrong or don't load.`, next: `Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.`, data: { name: "tern", path: tern, version: "0.9.54" } }]);
 	w.ternVersion = "0.10.0";
 	expect((await doctor(w)).find("tools", /^tern /)[0].status).toBe("ok");
 	w.ternVersion = null;
 	const unknown = await doctor(w);
 	expect(unknown.code).toBe(0);
-	expect(unknown.find("tools", /^tern at /)).toEqual([expect.objectContaining({ status: "unknown", text: `tern at ${tern} didn't say its version (tern --version: tern: unknown flag); the Roundhouse block needs Tern ${MIN_TERN} or newer.` })]);
+	expect(unknown.find("tools", /^tern at /)).toEqual([expect.objectContaining({ status: "unknown", text: `tern at ${tern} didn't say its version (tern --version: tern: unknown flag); the Tern host and the Roundhouse block need Tern ${MIN_TERN} or newer.` })]);
 });
 
 concurrent("without Tern on PATH tern is a note, not a failure: doctor never runs tern and leaves out the plugin's copy", async () => {

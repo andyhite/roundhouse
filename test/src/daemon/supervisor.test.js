@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { LAUNCH_GRACE, OPS_KEEP, makeSupervisor } from "../../../src/daemon/supervisor.ts";
+import { MIN_TERN } from "../../../src/runtime/platform.ts";
 import { makeViews } from "../../../src/views/service.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
 import { connect } from "../../../src/daemon/client.ts";
@@ -115,6 +116,27 @@ describe("starting and adopting", () => {
 		await s.reconcile(a.id);
 		expect([x.did, y.did]).toEqual(["started", "already"]);
 		expect(w.launches).toHaveLength(1);
+	});
+
+	test("the Tern host's start checks the Tern floor: no tern or one older than MIN_TERN is refused with nothing started; a current one, or one naming no version, starts; headless never asks tern", async () => {
+		// a fresh world per answer; said: what `tern --version` answers, null: no tern on PATH
+		const start = async (said, project = "tern") => {
+			const w = world(), a = w.project("alpha", { host: project }), bin = join(w.root, "bin"), asked = [];
+			mkdirSync(bin);
+			if (said) writeFileSync(join(bin, "tern"), "#!/bin/sh\n", { mode: 0o755 });
+			const s = w.sup({ hostReady: undefined, platform: "darwin", env: { ...w.env, PATH: bin }, run: async (cmd) => { asked.push(cmd); return said; } });
+			const r = await s.act("start", { id: a.id, ...w.client() }).then((x) => x.did, (e) => e.error.message);
+			return { r, asked, launches: w.launches.length, tern: join(bin, "tern") };
+		};
+		const old = await start({ code: 0, out: "tern 0.9.54 (201d3ca)", err: "" });
+		expect(old).toMatchObject({ launches: 0, asked: [["tern", "--version"]] });
+		expect(old.r).toContain(`tern 0.9.54 at ${old.tern} is older than ${MIN_TERN}`);
+		const none = await start(null);
+		expect(none).toMatchObject({ launches: 0, asked: [] });
+		expect(none.r).toContain("tern isn't on the daemon's PATH");
+		for (const out of [`tern ${MIN_TERN} (201d3ca)`, "tern 0.10.0 (201d3ca)"]) expect((await start({ code: 0, out, err: "" })).r).toBe("started");
+		expect((await start({ code: 1, out: "", err: "tern: unknown flag" })).r).toBe("started");
+		expect(await start({ code: 0, out: "tern 0.9.54 (201d3ca)", err: "" }, "headless")).toMatchObject({ r: "started", asked: [] });
 	});
 
 	test("a loop already holding the lock (started by hand) is adopted, never started twice", async () => {

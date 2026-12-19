@@ -49,24 +49,49 @@ export const bunProblem = ({ version, path }: { version: string; path: string })
 	: null;
 
 // The oldest Tern the plugin runs on: the SDK its Luau cases pin (test/tern/run.js's SNAPSHOT_NAME), which named UI
-// entries ([ui.<name>]) and the block's tab labels need. Doctor and init check it; Tern itself never compares versions.
+// entries ([ui.<name>]) and the block's tab labels need. It binds only actual Tern use: the daemon refuses to start a loop on
+// the Tern host below it (ternReady), and doctor and init name it. Tern itself never compares versions.
 export const MIN_TERN = "0.9.55";
 
-// The tern finding from `tern --version`'s answer r ({ code, out, err }; "tern 0.9.55 (201d3ca)") for the tern at path:
-// ok, a fail when it is older than MIN_TERN, unknown when it names no version.
-export function ternFinding(r: Pick<CommandResult, "code" | "out" | "err">, path: string): Finding {
-	const version = r.code === 0 ? /^tern (\d+\.\d+\.\d+)\b/.exec(r.out.trim())?.[1] ?? null : null;
+type TernAnswer = Pick<CommandResult, "code" | "out" | "err">;
+
+// The version `tern --version`'s answer r ("tern 0.9.55 (201d3ca)") names, or null.
+const ternVersionOf = (r: TernAnswer): string | null => (r.code === 0 ? /^tern (\d+\.\d+\.\d+)\b/.exec(r.out.trim())?.[1] ?? null : null);
+
+// What's wrong with the tern at path when its answer r names a version older than MIN_TERN, or null: { text, next }.
+const ternOlder = (r: TernAnswer, path: string): { text: string; next: string } | null => {
+	const version = ternVersionOf(r);
+	return version && Bun.semver.order(version, MIN_TERN) < 0
+		? { text: `tern ${version} at ${path} is older than ${MIN_TERN}, the oldest the Tern host and the Roundhouse block run on: the block's pages draw wrong or don't load.`, next: `Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.` }
+		: null;
+};
+
+// The tern finding from `tern --version`'s answer r for the tern at path. Tern is optional, so none of it fails doctor: ok,
+// a note when older than MIN_TERN (with the update step; the Tern host refuses to start there, ternReady), unknown when it
+// names no version.
+export function ternFinding(r: TernAnswer, path: string): Finding {
+	const version = ternVersionOf(r);
 	const data = { name: "tern", path, version };
-	if (!version) return { area: "tools", status: "unknown", text: `tern at ${path} didn't say its version (tern --version: ${(r.err || r.out).trim() || `exit ${r.code}`}); the Roundhouse block needs Tern ${MIN_TERN} or newer.`, next: null, data };
-	if (Bun.semver.order(version, MIN_TERN) < 0) return { area: "tools", status: "fail", text: `tern ${version} at ${path} is older than ${MIN_TERN}, the oldest the Roundhouse block runs on: its pages draw wrong or don't load.`, next: `Update Tern to ${MIN_TERN} or newer, then reopen the Roundhouse block.`, data };
+	if (!version) return { area: "tools", status: "unknown", text: `tern at ${path} didn't say its version (tern --version: ${(r.err || r.out).trim() || `exit ${r.code}`}); the Tern host and the Roundhouse block need Tern ${MIN_TERN} or newer.`, next: null, data };
+	const old = ternOlder(r, path);
+	if (old) return { area: "tools", status: "note", ...old, data };
 	return { area: "tools", status: "ok", text: `tern ${version} at ${path}`, next: null, data };
 }
 
+// Why the Tern host can't run a loop here, or null: tern isn't on PATH (which) or its version is below MIN_TERN. A version it
+// doesn't name isn't refused (doctor says unknown); run is asked only when tern is on PATH, and never reaches its daemon.
+export async function ternReady(run: RunCommand, which: Which, env: CommandOptions["env"]): Promise<string | null> {
+	const at = which("tern");
+	if (!at) return "tern isn't on the daemon's PATH";
+	const r = await run(["tern", "--version"], { env, timeout: 10_000 });
+	return ternOlder(r, at)?.text ?? null;
+}
+
 // The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH, then tern, which is
-// optional: absent it is a note, never a failure; on PATH, with its version when its `tern --version` answer is given (tern:
-// that answer, or null). `tern --version` prints the build's version without reaching a daemon; omp's isn't asked, since
-// running omp could start a session.
-export function toolFindings({ version, path }: { version: string; path: string }, which: Which = Bun.which, tern: Pick<CommandResult, "code" | "out" | "err"> | null = null): Finding[] {
+// optional: absent or older than MIN_TERN it is a note, never a failure; on PATH, with its version when its `tern --version`
+// answer is given (tern: that answer, or null). `tern --version` prints the build's version without reaching a daemon; omp's
+// isn't asked, since running omp could start a session.
+export function toolFindings({ version, path }: { version: string; path: string }, which: Which = Bun.which, tern: TernAnswer | null = null): Finding[] {
 	const old = bunProblem({ version, path });
 	const out: Finding[] = [old
 		? { area: "tools", status: "fail", ...old, data: { name: "bun", path, version } }
