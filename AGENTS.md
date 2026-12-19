@@ -1,7 +1,8 @@
 # roundhouse
 
-Bun scripts in strict TypeScript (`src/`, `omp/extensions/`, `omp/internal/`), which Bun runs directly: no build step. The only dependencies are
-development ones, TypeScript and Bun's types, pinned in `package.json`/`bun.lock` and installed by the typecheck (`bun test/typecheck.js`:
+Bun scripts in strict TypeScript (`src/`, `omp/extensions/`, `omp/internal/`), which Bun runs directly: no build step. The dependencies are
+development ones (TypeScript, Bun's types and the PTY tests' `@xterm/headless`) plus `@opentui/core`, which only `apps/tui` (the terminal
+views, `roundhouse dashboard` and `project`) depends on and loads, lazily; all pinned in `package.json`/`bun.lock` and installed by `test/check.js` and the typecheck (`bun test/typecheck.js`:
 `tsc --noEmit` on `tsconfig.json`, part of the check and the precheck). Shipped code adds no `.js`, no explicit `any` and no `@ts-` suppression;
 outside data (JSON files, command output) is `unknown` until narrowed. Tests stay JavaScript.
 
