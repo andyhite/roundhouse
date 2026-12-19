@@ -1101,18 +1101,31 @@ test("a verify process killed alone doesn't free the lock while its command live
 	const a = verify(r, "a", { body: trap });
 	await until("a to hold", () => r.order().includes("enter-a"));
 	// enter-a can print before verify rewrites its holder record with the guard's pid; killed in that gap its record names only the dead verify
-	await until("the holder record to name its guard", () => { try { return Number.isInteger(JSON.parse(readFileSync(join(r.vdir, "holder.0.json"), "utf8")).guard); } catch { return false; } });
-	const cmdPid = Number(readFileSync(join(r.dir, "a.pid"), "utf8"));
-	a.p.kill("SIGKILL"); // the verify process only, not its command or guard
-	expect(await a.done).toBe(137);
-	await until("the guard to stop a's command", () => r.order().includes("term-a"));
-	expect(pidAlive(cmdPid)).toBe(true);
+	const holder = () => { try { return JSON.parse(readFileSync(join(r.vdir, "holder.0.json"), "utf8")); } catch { return null; } };
+	await until("the holder record to name its guard", () => Number.isInteger(holder()?.guard));
+	const guardPid = holder().guard, cmdPid = Number(readFileSync(join(r.dir, "a.pid"), "utf8"));
+	// b queues while a's verify still lives. The guard TERMs a's command the moment that verify dies and KILLs it 50 rounds
+	// of `sleep 0.2` later (10 s idle, more under load), freeing the lock without a's cleanup: a b started after the kill
+	// whose startup outlasts that under load finds the lock free and enters unqueued. Its ticket is taken before it asks
+	// for a slot, so even a b that never waits shows in the queue for a moment: its feed line is the proof it waited.
 	const b = verify(r, "b", { body: "echo enter-b >> order.log" });
-	await until("b to wait", () => r.waiting().length === 1);
-	expect((await r.status()).verify.holders[0]).toMatchObject({ pid: a.p.pid, for: "a" }); // its verify is gone, its guard holds on
+	let bExit, termed;
+	exitOf(b.p).then((code) => { bExit = code; });
+	const why = () => `; order: ${r.order().join(", ") || "none"}; b ${bExit === undefined ? "alive" : `exited ${bExit}`}; lock: ${JSON.stringify(verifyState(r.vdir))}; guard ${pidAlive(guardPid) ? "alive" : "gone"}; a's command ${pidAlive(cmdPid) ? "alive" : "gone"}${termed ? `; ${Date.now() - termed} ms since term-a` : ""}`;
+	const bLives = async () => { if (bExit !== undefined) throw new Error(`b exited before it was let in${why()}`); await Bun.sleep(25); };
+	await poll("b to say it waits", () => said(r, "b"), 10_000, { retry: true, step: bLives, why });
+	a.p.kill("SIGKILL"); // the verify process only, not its command or guard
+	await poll("the guard to stop a's command", () => r.order().includes("term-a"), 10_000, { retry: true, step: bLives, why });
+	termed = Date.now();
+	// From here to go-a only reads of files and pids: nothing slow stands between the guard's TERM and a's cleanup ending
+	expect(pidAlive(cmdPid)).toBe(true);
+	expect(verifyState(r.vdir)).toMatchObject({ holders: [{ pid: a.p.pid, for: "a", guard: guardPid }], waiting: [{ pid: b.p.pid, for: "b" }] }); // its verify is gone, its guard holds on, b waits
 	expect(r.order()).toEqual(["enter-a", "term-a"]);
+	const goAfter = Date.now() - termed;
 	r.go("a");
+	expect(await a.done).toBe(137);
 	expect(await b.done).toBe(0);
+	if (!r.order().includes("exit-a")) throw new Error(`a's command ended without its cleanup (the guard's KILL?); go-a came ${goAfter} ms after term-a${why()}`);
 	expect(r.order()).toEqual(["enter-a", "term-a", "exit-a", "enter-b"]); // b entered only after a's command exited
 	expect(pidAlive(cmdPid)).toBe(false);
 	expect(b.err).toContain("held by a");
