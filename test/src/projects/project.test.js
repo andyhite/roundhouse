@@ -2,9 +2,11 @@
 // temp HOME and TMPDIR, and the fake kata (fakeKata in test/support/fake-loop-kata.js), all in-process on test/support/repo-world.js; only the usage
 // refusals run bin/roundhouse, which they reach before any command.
 import { expect } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { main, tempFolders } from "../../../src/projects/project.ts";
+import { REGISTRY_FILE } from "../../../src/projects/registry.ts";
+import { stateDir } from "../../../src/runtime/platform.ts";
 import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
 import { identify } from "../../support/identity.js";
 import { concurrent as test, exitOf } from "../../support/loop-fixture.js";
@@ -253,6 +255,45 @@ test("setup: the git status deadline stretches with ROUNDHOUSE_DEADLINE_SCALE, s
 	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse/.gitignore", ".roundhouse/config.json"] });
 });
 
+test("setup --expect: a listed project's checkout that moved, was replaced, removed or isn't that folder is refused before any write; its own checkout sets up", async () => {
+	const { w, home, code, repo, project } = fixture();
+	const UA = "aaaaaaaa-0000-4000-8000-00000000000a", UB = "bbbbbbbb-0000-4000-8000-00000000000b";
+	const list = (...ids) => { mkdirSync(stateDir(w.env), { recursive: true }); writeFileSync(join(stateDir(w.env), REGISTRY_FILE), JSON.stringify({ version: 1, revision: 1, projects: ids.map((id) => ({ id, name: null, slots: null, host: null, added: "x" })), intents: {}, imports: [] })); };
+	// A moved to a-moved; its record (the registry's location) names where it was until something rewrites it
+	const old = repo(join(code, "a")).dir, moved = repo(join(code, "a-moved")).dir;
+	const record = (dir) => writeFileSync(join(identify(moved, w.env, UA), "project.json"), JSON.stringify({ id: UA, checkout: existsSync(dir) ? realpathSync(dir) : dir }));
+	record(old);
+	list(UA);
+	writeFileSync(join(home, "fake-kata-projects.json"), JSON.stringify({ zeta: ["/elsewhere/zeta"] }));
+	const snap = () => [readdirSync(old).sort(), existsSync(join(old, ".roundhouse")) && readdirSync(join(old, ".roundhouse")).sort(), readFileSync(join(home, "fake-kata-projects.json"), "utf8")];
+	const refused = async (dir, why) => {
+		const before = snap(), calls = w.calls.length;
+		const r = await project("setup", dir, "--check", "true", "--expect", UA);
+		expect([r.code, r.json]).toEqual([1, { ok: false, wrote: [], output: "", error: expect.stringContaining(why), field: null }]);
+		expect(r.json.error).toEndWith("Nothing was written.");
+		expect(w.calls.slice(calls).filter((c) => c.cmd[0] !== "git" || c.cmd[1] !== "rev-parse")).toEqual([]); // no kata, no git status, no init
+		expect(snap()).toEqual(before);
+	};
+	// B, a plain checkout, now sits at A's old path; then B with an identity of its own
+	await refused(old, "no longer holds this project's identity");
+	identify(old, w.env, UB);
+	await refused(old, "no longer holds this project's identity");
+	// the record follows A to where it is now, but the form still names the old folder
+	record(moved);
+	await refused(old, `project ${UA} is at ${realpathSync(moved)} now, not ${old}.`);
+	// A's folder gone, or A removed from the list
+	record(join(code, "gone"));
+	await refused(moved, "doesn't exist");
+	record(moved);
+	list(UB);
+	await refused(moved, `project ${UA} isn't listed any more.`);
+	// listed again, at its own checkout: a fresh setup still works
+	list(UA);
+	const r = await project("setup", moved, "--check", "true", "--project", "alpha", "--expect", UA);
+	expect(r.json).toMatchObject({ ok: true, error: null, wrote: [".kata.toml", ".roundhouse/config.json"] });
+	expect(existsSync(join(old, ".kata.toml"))).toBe(false);
+});
+
 test("check-move: a checkout bound to the same kata project, by alias (~, symlink, trailing slash) or itself, answers its main checkout", async () => {
 	const { w, home, code, repo, project } = fixture();
 	writeFileSync(join(home, "fake-kata-strict"), "");
@@ -326,8 +367,9 @@ test("usage: setup without a check or with a blank one, a --project without a na
 		const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
 		return { code: await exitOf(p), out, err };
 	};
-	const setupUsage = { ok: false, error: "usage: roundhouse projects setup <dir> --check <command> [--project <name>]" };
-	for (const args of [["setup", code], ["setup", code, "--check"], ["setup", code, "--check", ""], ["setup", code, "--check", "   "], ["setup", code, "--check", "true", "--project"], ["setup", code, "--check", "true", "--project", " "], ["setup", code, "--check", "true", "--nope", "x"]]) {
+	const setupUsage = { ok: false, error: "usage: roundhouse projects setup <dir> --check <command> [--project <name>] [--expect <uuid>]" };
+	for (const args of [["setup", code], ["setup", code, "--check"], ["setup", code, "--check", ""], ["setup", code, "--check", "   "], ["setup", code, "--check", "true", "--project"], ["setup", code, "--check", "true", "--project", " "], ["setup", code, "--check", "true", "--nope", "x"],
+		["setup", code, "--check", "true", "--expect", "not-a-uuid"], ["setup", code, "--check", "true", "--check", "make"], ["setup", code, "--project", "p"]]) {
 		const r = await cli(...args);
 		expect([args, r.code, JSON.parse(r.out), r.err]).toEqual([args, 2, setupUsage, ""]);
 	}

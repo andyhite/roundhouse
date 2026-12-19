@@ -6,8 +6,11 @@
 // states and widths, its actions reaching the daemon and showing in a second client, no desktop notifier).
 // TUI_EVIDENCE=<dir> keeps the Dashboard's screens there.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { REGISTRY_FILE } from "../../src/projects/registry.ts";
+import { stateDir } from "../../src/runtime/platform.ts";
+import { identify } from "../support/identity.js";
 import { startDaemon } from "../../src/daemon/server.ts";
 import { issueTree } from "../../src/tower/issues.ts";
 import { makeViews } from "../../src/views/service.ts";
@@ -303,4 +306,72 @@ describe("the Dashboard operates every project", () => {
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 30_000);
+
+	test("Set up stays bound to its project: a checkout replaced while the form is open is refused untouched, the check kept; set up where it is now", async () => {
+		const home = mkdtempSync("/tmp/rh-tui-setup-"), bin = join(home, "bin"), ID = "ffffffff-6666-4666-8666-666666666666";
+		cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+		mkdirSync(bin);
+		const kata = join(import.meta.dir, "../support/fake-loop-kata.js");
+		writeFileSync(join(bin, "kata"), `#!${process.execPath}\nconst { fakeKata } = await import(${JSON.stringify(kata)});\nconst r = fakeKata(process.argv.slice(2), { cwd: process.cwd(), home: process.env.HOME });\nif (r.out) console.log(r.out);\nif (r.err) console.error(r.err);\nprocess.exitCode = r.code;\n`);
+		chmodSync(join(bin, "kata"), 0o755);
+		const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${process.env.PATH}` };
+		const git = (dir, ...a) => runCommand(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir });
+		const repo = async (dir) => { mkdirSync(dir); writeFileSync(join(dir, "README.md"), "x\n"); await git(dir, "init", "-q", "-b", "main"); await git(dir, "add", "."); await git(dir, "commit", "-qm", "init"); };
+		const a = join(home, "foxtrot"), moved = join(home, "foxtrot-moved");
+		await repo(a);
+		identify(a, env, ID); // registered, its identity in place, no .roundhouse/config.json yet
+		writeFileSync(join(stateDir(env), REGISTRY_FILE), JSON.stringify({ version: 1, revision: 1, projects: [{ id: ID, name: "foxtrot", slots: 2, host: "headless", added: "x" }], intents: {}, imports: [] }));
+		const listed = { id: ID, name: "foxtrot", slots: 2, host: "headless", added: "x", shown: "foxtrot", path: a, status: "ok", why: null, intent: null };
+		const views = makeViews({
+			instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000,
+			list: async () => ({ revision: 1, projects: [listed] }),
+			loops: async () => ({ loops: [{ id: ID, desired: { revision: 1, run: false, mode: "continuous", paused: false, stop: null, error: null }, observed: { stale: false, act: null, alive: false, owner: null } }] }),
+			read: async (path) => ({ dir: path, name: "foxtrot", listed: true, status: null, error: null, waiting: [], setup: existsSync(join(path, ".roundhouse/config.json")) ? null : { check: "true", project: "foxtrot", bound: false } }),
+			act: async () => ({}),
+		});
+		const d = await startDaemon({ env, release: toolVersion(TOOL), instance: "aaaaaaaa-0000-4000-8000-000000000001", methods: { ...views.methods, "projects.list": { access: "read", run: () => ({ revision: 1, projects: [listed] }) } } });
+		expect(d.code).toBe(0);
+		await views.start();
+		cleanup.push(async () => { views.close(); await d.stop(); });
+		const t = await pty([process.execPath, BIN, "dashboard"], { cols: 130, rows: 36, env });
+		cleanup.push(() => t.close());
+		const setUp = async () => {
+			await pick(t, "foxtrot");
+			await t.send("a");
+			await t.waitFor("Set up…");
+			for (let i = 0; i < 4; i++) await t.send(KEY.down);
+			await t.send(KEY.enter);
+			await t.waitFor("Set up foxtrot");
+		};
+		await setUp();
+		const flat = () => t.screen().replace(/[\s│]/g, ""); // the dialog wraps a long path anywhere
+		expect(flat()).toContain(`in${a}withthischeck`);
+		await t.send(" && echo ok"); // the check typed: "true && echo ok"
+		// meanwhile foxtrot's checkout moves away and another checkout, B, takes its folder
+		renameSync(a, moved);
+		await repo(a);
+		const b = () => [readdirSync(a).sort(), existsSync(join(a, ".kata.toml"))];
+		const before = b();
+		await t.send(KEY.enter);
+		await t.waitFor("Not set up: ", 20_000);
+		expect(flat()).toContain(`${a}nolongerholdsthisproject'sidentity`);
+		expect(t.screen()).toContain("> true && echo ok"); // the form and the typed check stay
+		expect(flat()).toContain("pressEntertotryagain");
+		shot(t, "setup-refused");
+		expect(before).toEqual([[".git", "README.md"], false]);
+		expect(b()).toEqual(before); // nothing written in B
+		// the project is pointed at where its checkout is now; Set up there works
+		writeFileSync(join(stateDir(env), "projects", ID, "project.json"), JSON.stringify({ id: ID, checkout: realpathSync(moved) })); // as a relocation records it
+		listed.path = moved;
+		await views.refresh(ID);
+		await t.send(KEY.esc);
+		await setUp();
+		await t.waitFor(() => flat().includes(`in${moved}withthischeck`));
+		await t.send(KEY.enter);
+		await t.waitFor("foxtrot is set up.", 20_000);
+		expect(existsSync(join(moved, ".roundhouse/config.json"))).toBe(true);
+		expect(b()).toEqual(before);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 45_000);
 });

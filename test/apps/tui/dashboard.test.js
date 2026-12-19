@@ -2,6 +2,7 @@
 // projectView) of the five projects in test/support/dashboard-fixture.js: cells, rows and folds, sort, rails, footer,
 // Find, the actions menu as each view's own availability says, bulk targets with their basis, and the dialogs' keys.
 import { describe, expect, test } from "bun:test";
+import { runOp } from "../../../apps/tui/actions.ts";
 import { activityRows, allDialog, cellsOf, failureOf, footerOf, found, menuOf, moveWhy, rowsOf, sessionLine, startDialog } from "../../../apps/tui/dashboard.ts";
 import { dashboard, press, start, top } from "../../../apps/tui/state.ts";
 import { projectView } from "../../../src/views/model.ts";
@@ -122,5 +123,32 @@ describe("the Dashboard's actions", () => {
 		for (const ch of "window") nav = key(nav, ch).nav;
 		nav = key(nav, "return").nav;
 		expect([nav.dialog, top(nav)]).toEqual([null, expect.objectContaining({ kind: "project", id: IDS.alpha, sel: { issues: { key: "a1", at: 0 } } })]);
+	});
+
+	test("Set up sends the project's id with the checkout its form names; a refusal reopens the form on the view now, the typed check kept", async () => {
+		const notSetUp = (v, path = v.settings.path) => ({ ...v, settings: { ...v.settings, path }, summary: { ...v.summary, setup: { check: "true", project: "charlie", bound: false } } });
+		const views = viewsOf(world("/r")), v = notSetUp(byName(views).charlie);
+		const ctx = { width: "wide", keys: () => [IDS.charlie], open: () => null, menu: () => menuOf(v, views, ORDER) };
+		const key = (nav, name, sequence = name) => press(nav, { name, sequence }, ctx);
+		let out = key(start(dashboard()), "a");
+		for (const k of ["down", "down", "down", "down", "return"]) out = key(out.nav, k); // Set up…
+		expect(out.nav.dialog.lines).toContain("Writes .roundhouse/config.json in /r/charlie with this check and binds it to Kata project charlie, as one commit on main (roundhouse projects setup).");
+		out = key(key(out.nav, "space", " ").nav, "x"); // the check typed: "true x"
+		const op = key(out.nav, "return").op;
+		expect(op).toEqual({ kind: "setup", id: IDS.charlie, name: "charlie", dir: "/r/charlie", check: "true x", project: "charlie" });
+
+		// the command refuses: the registry now says charlie's checkout is elsewhere
+		const ran = [], refusal = `project ${IDS.charlie} is at /r/charlie-moved now, not /r/charlie. Nothing was written.`;
+		let now = notSetUp(v, "/r/charlie-moved");
+		const deps = { write: () => { throw new Error("no daemon call"); }, roundhouse: ["rh"], view: () => now,
+			run: async (argv) => { ran.push(argv); return { code: 1, out: JSON.stringify({ ok: false, wrote: [], output: "", error: refusal, field: null }), err: "" }; } };
+		const d = (await runOp(op, deps)).dialog;
+		expect(ran).toEqual([["rh", "projects", "setup", "/r/charlie", "--check", "true x", "--project", "charlie", "--expect", IDS.charlie]]);
+		expect([d.purpose, d.text, d.setup.dir, d.lines[0]]).toEqual(["setup", "true x", "/r/charlie-moved", `Not set up: ${refusal}`]);
+		// removed from the list meanwhile: the check is quoted, nothing reopened
+		now = null;
+		expect(await runOp(op, deps)).toEqual({ notice: `Set up charlie failed: ${refusal} It is no longer listed or no longer needs setup; your check was: true x` });
+		deps.run = async () => ({ code: 0, out: "{}", err: "" });
+		expect(await runOp(op, deps)).toEqual({ notice: "charlie is set up." });
 	});
 });

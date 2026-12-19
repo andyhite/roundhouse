@@ -5,13 +5,16 @@
 // - move, remove, add: projects.move/remove/add with the registry's revision (a list changed meanwhile is refused);
 //   a move whose list no longer has the order it was decided on is refused here, never moved to another place;
 // - preview: a start's dry run (`roundhouse --dry-run --json` in its checkout), then the confirm that starts it;
-// - setup: `roundhouse projects setup <dir> --check … --project …`, what Tern's Set up runs.
+// - setup: `roundhouse projects setup <dir> --check … --project … --expect <id>`, what Tern's Set up runs, bound to the project
+//   the form was opened for: a checkout that moved, was replaced or was removed since is refused before anything is written.
+//   A failed one reopens the form on the project's view now, the check typed kept, with why; one no longer listed or set up
+//   says so and quotes the check.
 // Each answers the lines to show: a notice, or a dialog (the preview, a bulk's per-project results).
 import { DaemonError, type Connection } from "../../src/daemon/client.ts";
 import type { RunCommand } from "../../src/runtime/command.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { ProjectView } from "../../src/views/model.ts";
-import { startDialog, type Dialog, type Op } from "./dashboard.ts";
+import { setupDialog, startDialog, type Dialog, type Op } from "./dashboard.ts";
 
 export interface OpsDeps {
 	write: () => Promise<Connection>; // a writer connection to the daemon
@@ -80,8 +83,14 @@ export async function runOp(op: Op, deps: OpsDeps): Promise<Done> {
 				return { dialog: startDialog(now, dry, dry === null ? (r.err || r.out || `exit ${r.code}`).split("\n")[0] ?? null : null) };
 			}
 			case "setup": {
-				const r = await deps.run([...deps.roundhouse, "projects", "setup", op.dir, "--check", op.check, "--project", op.project], { timeout: 120_000 });
-				return r.code === 0 ? { notice: `${op.name} is set up.` } : { notice: `Set up ${op.name} failed: ${(r.err || r.out).split("\n")[0]}` };
+				const r = await deps.run([...deps.roundhouse, "projects", "setup", op.dir, "--check", op.check, "--project", op.project, "--expect", op.id], { timeout: 120_000 });
+				if (r.code === 0) return { notice: `${op.name} is set up.` };
+				let answer: unknown = null;
+				try { answer = JSON.parse(r.out); } catch { /* not JSON: its first line below */ }
+				const error = isRecord(answer) && typeof answer.error === "string" ? answer.error : (r.err || r.out || `exit ${r.code}`).split("\n")[0] ?? "";
+				const now = deps.view(op.id), setup = now?.summary?.setup ?? null;
+				return now && setup && now.settings.path ? { dialog: setupDialog(now, setup, now.settings.path, op.check, error) }
+					: { notice: `Set up ${op.name} failed: ${error} It is no longer listed or no longer needs setup; your check was: ${op.check}` };
 			}
 		}
 	} catch (e) {

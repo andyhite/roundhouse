@@ -162,9 +162,12 @@ export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort): Dialog
 		] };
 }
 
-function setupDialog(v: ProjectView, setup: { check: string; project: string }, dir: string): Dialog {
-	return { kind: "input", purpose: "setup", title: `Set up ${v.settings.name}`, text: setup.check, at: 0, setup: { id: v.id, name: v.settings.name, dir, project: setup.project },
-		lines: [`Writes .roundhouse/config.json with this check and binds the folder to Kata project ${setup.project}, as one commit on main (roundhouse projects setup).`,
+// Set up's form, bound to the project's id and the checkout its view shows: the command refuses a checkout that isn't
+// that project's any more (./actions.ts). text: the check to start from; refused: why the last submit was refused.
+export function setupDialog(v: ProjectView, setup: { check: string; project: string }, dir: string, text = setup.check, refused: string | null = null): Dialog {
+	return { kind: "input", purpose: "setup", title: `Set up ${v.settings.name}`, text, at: 0, setup: { id: v.id, name: v.settings.name, dir, project: setup.project },
+		lines: [...(refused ? [`Not set up: ${refused}`, "Your check is kept: check the folder below, then press Enter to try again, or Esc."] : []),
+			`Writes .roundhouse/config.json in ${dir} with this check and binds it to Kata project ${setup.project}, as one commit on main (roundhouse projects setup).`,
 			"If it fails: roundhouse doctor in the checkout says why; roundhouse init --reconnect <uuid> or --new recovers a moved identity.", "The check command:"] };
 }
 
