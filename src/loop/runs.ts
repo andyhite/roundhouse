@@ -419,24 +419,27 @@ export function makeRuns({ config, env, root, statusDir, wtDir, host, harness, r
 		// The loop died around next --claim, whose kata claim may outlive it and still land: only a human can say it's over.
 		if (rec.state === "claiming") { block(rec, `the loop stopped while claiming ${rec.id}; the claim may exist, may be half set up, or may still land`); continue; }
 		if (rec.state === "claimed" || (rec.state === "launching" && !rec.launch?.started)) { await unreserve(rec); continue; } // nothing was spawned
-		const refused = adoption(rec, host, harness);
-		if (refused) { block(rec, `this loop can't adopt it: ${refused}. Nothing of it was released or cleaned up`); continue; }
+		const adopt = adoption(rec, host, harness);
+		if (adopt && "refused" in adopt) { block(rec, `this loop can't adopt it: ${adopt.refused}. Nothing of it was released or cleaned up`); continue; }
 		if (rec.tab && (holders.get(rec.tab) ?? 0) > 1) { block(rec, `its ${host.noun} ${rec.tab} is another saved run's too, so it can't tell whose session runs there`); continue; }
-		await follow(rec, saved);
+		await follow(rec, saved, adopt?.unproven ?? null);
 	}
 	}
 	// A recovered record's handle is waited on, renamed or closed only once the host shows it is the attempt's (presence
 	// there; gone leaves nothing to act on). One showing another launch, or none of this attempt's identity (a shell or
 	// another program in a reused handle), is blocked. While the host can't tell, a record that launched holds its slot
-	// and claim, untouched, and is asked about again; one still launching is blocked (it may be no one's yet).
-	async function follow(rec: RunRecord, saved: RunRecord[]): Promise<void> {
+	// and claim, untouched, and is asked about again; one still launching is blocked (it may be no one's yet). unproven
+	// (adoption's: the host can't tell it reaches the launch's target): a handle that reads gone may be one this host
+	// doesn't see, so it is blocked, never taken for an exit or cleaned up, unless its exit was already recorded (finalizing).
+	async function follow(rec: RunRecord, saved: RunRecord[], unproven: string | null): Promise<void> {
 		const presence = rec.tab ? await host.presence(rec.tab, { token: rec.attempt?.launchToken ?? null, marks: harness.marks(rec) }) : null;
 		if (presence === "other") { block(rec, `its ${host.noun} ${rec.tab} now runs another launch or something else (it doesn't show this run's launch token or identity: a shell, another program or another run's session may run there), so it isn't followed, renamed or closed. Look at ${host.noun} ${rec.tab} in ${host.place} before clearing this run`); return; }
+		if (presence === "gone" && unproven && rec.state !== "finalizing") { block(rec, `its ${host.noun} ${rec.tab} isn't in ${host.place}, but ${unproven}, so that isn't proof its session ended. Nothing of it was released or cleaned up`); return; }
 		running.set(rec.runId, rec);
 		if (presence === "unknown" && rec.state !== "launching" && rec.attempt?.launchToken) {
 			if (!unidentified.has(rec.runId)) say(yellow(`${clock()}  … ${rec.id}: ${host.kind} can't be asked whether ${host.noun} ${rec.tab} is still its session's; it isn't followed until ${host.kind} shows it (claim and slot kept)`));
 			unidentified.add(rec.runId);
-			after(() => void follow(rec, saved), ms(5000));
+			after(() => void follow(rec, saved, unproven), ms(5000));
 			return;
 		}
 		unidentified.delete(rec.runId);

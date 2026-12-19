@@ -6,10 +6,11 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claimAndLaunch, lifecycleWorld } from "../../support/host-lifecycle.js";
+import { reachesTarget } from "../../../src/integrations/tern-host.ts";
 import { ternHostWorld } from "../../support/tern-host-world.js";
 
 async function setup(opts) {
-	const tern = ternHostWorld("loop", opts), w = lifecycleWorld(tern), loop = w.loop();
+	const tern = ternHostWorld(opts?.name ?? "loop", opts), w = lifecycleWorld(tern), loop = w.loop();
 	await loop.start();
 	return { tern, w, loop, wt: join(w.dir, "wt", "g1") };
 }
@@ -104,9 +105,9 @@ describe("Tern host launch recovery", () => {
 });
 
 // A loop that stopped with g1's session in tab 101: the next loop's world, before it starts. state rewrites the saved
-// record (running, or launching: stopped before it saved running).
-async function stopped(state = "running") {
-	const { tern, w, loop } = await setup();
+// record (running, or launching: stopped before it saved running); opts are ternHostWorld's.
+async function stopped(state = "running", opts) {
+	const { tern, w, loop } = await setup(opts);
 	const { rec } = await claimAndLaunch(loop);
 	loop.stop();
 	if (state === "launching") writeFileSync(join(w.dir, "runs", `${rec.runId}.json`), JSON.stringify({ ...loop.records()[0], state }));
@@ -216,8 +217,9 @@ describe("Tern host targeting and the states it tells apart", () => {
 		expect(launched).toBe(true);
 		expect(tern.commands().length).toBeGreaterThan(2);
 		expect(tern.commands().filter((c) => !c.includes("--window") || c[c.indexOf("--window") + 1] !== "2")).toEqual([]);
-		expect(rec.attempt.instance).toBe("loop (window 2)");
-		expect([loop.host.reaches("renamed (window 2)"), loop.host.reaches("loop"), loop.host.reaches("loop (window 3)")]).toEqual([true, false, false]);
+		expect(rec.attempt).toMatchObject({ instance: "loop (window 2)", target: { window: "2", daemon: null } });
+		const at = (target) => loop.host.reaches({ instance: "x", target });
+		expect([at({ window: "2", daemon: null }), at({ window: "", daemon: null }), at({ window: "3", daemon: null }), at({ window: "2", daemon: "/tmp/other.sock" })]).toEqual([true, false, false, null]);
 		loop.stop();
 	});
 
@@ -286,5 +288,77 @@ describe("Tern host targeting and the states it tells apart", () => {
 		expect(await recovered(again.w, third)).toMatchObject({ state: "blocked", reason: expect.stringContaining(`tab ${again.rec.tab} in session loop is at its worktree`) });
 		expect(again.tern.closed()).toEqual([]);
 		third.stop();
+	});
+});
+
+// docs/loop.md#following-tern: a run records the window key and daemon socket it launched on (Attempt.target), apart from
+// the session's name, and only a loop on both adopts it; one that can't tell adopts it only once its tab shows its token.
+describe("Tern host recovery identity", () => {
+	// The next loop (retargeted: to) recovers g1 left running in tab 101; what it left and what tern did since. hide: its
+	// tab is out of the next loop's sight; legacy: the record is rewritten as from before targets (its instance alone).
+	async function recoverAs(from, to, { hide = false, legacy = false } = {}) {
+		const { tern, w, rec } = await stopped("running", from);
+		if (legacy) { const { target, ...attempt } = rec.attempt; writeFileSync(join(w.dir, "runs", `${rec.runId}.json`), JSON.stringify({ ...rec, attempt })); }
+		if (hide) tern.hide(rec.tab);
+		if (to) tern.retarget(to);
+		const next = w.loop();
+		await next.start();
+		const n = tern.commands().length, left = await recovered(w, next);
+		return { tern, w, rec, next, left, since: () => touchedSince(tern, n, rec.tab) };
+	}
+	// A run whose loop refused or blocked it: its tab exits, and nothing of it is waited on, closed, released or finalized.
+	async function untouched({ tern, w, rec, next, left, since }, reason) {
+		expect(left).toMatchObject({ state: "blocked", reason: expect.stringContaining(reason) });
+		w.kata.handOff();
+		if (!tern.closed().includes(rec.tab)) tern.exit(rec.tab, 0);
+		await rounds(w);
+		expect([since(), tern.closed(), w.releases(), w.logged().length, w.kata.issue.owner]).toEqual([[], [], 0, 0, "generator"]);
+		next.stop();
+	}
+	async function finalized({ tern, w, rec, next, left }) {
+		expect(left.state).toBe("running");
+		w.kata.handOff();
+		tern.exit(rec.tab, 0);
+		await w.until(() => w.logged().length === 1, "the run's finalization");
+		expect([w.releases(), tern.closed(), news(tern)]).toEqual([1, [rec.tab], 1]);
+		next.stop();
+	}
+
+	test("a session named like a window suffix on the first window is its own: its loop adopts it, renamed or not; a loop on key 2 refuses it", async () => {
+		const from = { name: "Build (window 2)" };
+		const own = await recoverAs(from);
+		expect(own.rec.attempt).toMatchObject({ instance: "Build (window 2)", target: { window: "", daemon: null } });
+		await finalized(own);
+		await finalized(await recoverAs(from, { session: "Build renamed" }));
+		await untouched(await recoverAs(from, { session: "Build", window: "2" }), "doesn't reach");
+	});
+
+	test("first and non-first keys: a run is adopted only by a loop on its own key", async () => {
+		for (const [a, b] of [["", "2"], ["2", ""], ["2", "3"]]) await untouched(await recoverAs({ window: a }, { window: b }), "doesn't reach");
+		await finalized(await recoverAs({ window: "2" }, { session: "renamed" }));
+	});
+
+	test("two daemons with the same key: a run on one is refused on the other, even where its tab reads gone; the same socket after a daemon restart adopts it", async () => {
+		const from = { window: "2", daemon: "/tmp/a.sock" };
+		const other = await recoverAs(from, { daemon: "/tmp/b.sock" }, { hide: true });
+		expect(other.rec.attempt.target).toEqual({ window: "2", daemon: "/tmp/a.sock" });
+		await untouched(other, "doesn't reach");
+		const { tern, w, rec } = await stopped("running", from);
+		tern.lose(); // the daemon restarts: the same socket, another pid
+		tern.restore();
+		const next = w.loop();
+		await next.start();
+		await finalized({ tern, w, rec, next, left: await recovered(w, next) });
+	});
+
+	test("a target it can't tell (a daemon named on one side only, or a run from before targets): adopted while its tab shows its token, blocked when the tab reads gone", async () => {
+		// unnamed, then named: the daemon may be the same; a pre-target "loop (window 2)" may be session "loop (window 2)" on the first window
+		for (const [from, to, legacy] of [[{ window: "2" }, { daemon: "/tmp/a.sock" }, false], [{ window: "2", daemon: "/tmp/a.sock" }, null, true], [{}, null, true]]) {
+			await finalized(await recoverAs(from, to, { legacy }));
+			await untouched(await recoverAs(from, to, { legacy, hide: true }), "isn't proof its session ended");
+		}
+		expect(reachesTarget("", null, { instance: "loop (window 2)" })).toBeNull();
+		expect(reachesTarget("3", null, { instance: "loop (window 2)" })).toBe(false);
+		expect(reachesTarget("2", null, { instance: "loop" })).toBe(false);
 	});
 });

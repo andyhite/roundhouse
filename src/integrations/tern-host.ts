@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { isObject } from "../config/load.ts";
 import { LAUNCH_VAR } from "../loop/host.ts";
-import type { ExecutionHost, Identity, Presence } from "../loop/host.ts";
+import type { Attempt, ExecutionHost, Identity, Presence } from "../loop/host.ts";
 import type { RunRecord } from "../loop/records.ts";
 import { tabProgram } from "../loop/sessions.ts";
 import { flagOf, messageOf } from "../loop/types.ts";
@@ -58,7 +58,26 @@ export const faultOf = (text: string): TernFault | null =>
 	/no Tern is running/.test(text) ? "daemon" : /no window has key/.test(text) ? "window" : /no block is called/.test(text) ? "pane" : null;
 const nothingMade = (e: unknown): boolean => { const f = faultOf(messageOf(e)); return f === "daemon" || f === "window"; };
 
+// Whether a host on window key window and daemon socket daemon (null: Tern's default, which roundhouse can't name)
+// reaches a launch's target: true, false, or null when it can't tell. An attempt recorded before targets has only its
+// instance, `<session>` or `<session> (window <key>)`, whose session may itself end in such a suffix: a bare name was
+// the first window's, a suffixed one either's, and neither names a daemon.
+export function reachesTarget(window: string, daemon: string | null, { instance, target }: Pick<Attempt, "instance" | "target">): boolean | null {
+	if (target === undefined) {
+		const suffix = /.*\(window (.*)\)$/.exec(instance)?.[1]; // the last suffix: a tab was on the first window or this one
+		return window === "" || window === suffix ? null : false;
+	}
+	const w = target.window, d = target.daemon;
+	if (typeof w !== "string" || (typeof d !== "string" && d !== null)) return null; // not a target this host recorded
+	if (w !== window) return false;
+	if (d === daemon) return true;
+	return d === null || daemon === null ? null : false;
+}
+
 export function makeTernHost({ session: ternSession, window, platform, tool, root, env, run, must, spawn, time, ms, after, gone, alert, broke, cleanups }: TernHostDeps): TernHost {
+	// The daemon every tern call reaches: its socket as the env names it (TERN_DAEMON_SOCKET, else a pane's
+	// TERN_PANE_SOCKET), never its pid, which a restart changes. null: Tern's default socket.
+	const daemon = env.TERN_DAEMON_SOCKET || env.TERN_PANE_SOCKET || null;
 	// Every tern call names the host's window key: TERN_PANE and TERN_WINDOW_KEY are only defaults, and a key no window
 	// has falls back to the first window's sessions unless --window names it.
 	const W = ["--window", window];
@@ -227,12 +246,12 @@ export function makeTernHost({ session: ternSession, window, platform, tool, roo
 	const daemonWait = { what: "Tern", why: "Tern's session daemon isn't running", back: "Tern is running again" };
 	const windowWait = { what: window === "" ? "a Tern window" : `Tern window ${window}`, why: window === "" ? "Tern couldn't open a tab while none is open" : `Tern can't open a tab while no window has key ${window}`, back: window === "" ? "A Tern window is open" : `Tern window ${window} is open` };
 	return {
-		kind: "tern", instance: window === "" ? ternSession : `${ternSession} (window ${window})`, transport: "terminal", noun: "tab",
+		kind: "tern", instance: window === "" ? ternSession : `${ternSession} (window ${window})`, target: { window, daemon }, transport: "terminal", noun: "tab",
 		place: window === "" ? `session ${ternSession}` : `session ${ternSession} of window ${window}`, adoptsLegacy: true,
 		start, view, launch, carrying, at, presence, exit, label, abandon,
-		// A launch on another window key's sessions is out of reach: its tab would read as gone here. The session name may
-		// change (a renamed project) without moving a tab.
-		reaches: (instance) => (/\(window (.*)\)$/.exec(instance)?.[1] ?? "") === window,
+		// A launch on another window key's sessions, or on another daemon, is out of reach: its tab would read as gone
+		// here. The session name may change (a renamed project) without moving a tab.
+		reaches: (attempt) => reachesTarget(window, daemon, attempt),
 		close: async (tab) => { const r = await run(["tern", "close", tab, ...W]); if (r.code && faultOf(r.err) !== "pane") throw new Error(r.err.trim() || r.out.trim() || `status ${r.code}`); },
 		// Waiting on the daemon: it answers again. On a window: one with the host's key is open.
 		ready: () => { const w = view().windows(window); return w === null ? null : waitingOn === "daemon" || w > 0; },

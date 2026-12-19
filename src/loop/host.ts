@@ -38,8 +38,11 @@ export interface Identity { token: string | null; marks: string[] }
 
 export interface ExecutionHost {
 	kind: string;
-	// Where this loop's sessions run (Tern: the session named by --session).
+	// Where this loop's sessions run, as messages name it (Tern: the session named by --session); a label, which may change.
 	instance: string;
+	// What tells where this host launches apart from where another does, recorded with each attempt (Attempt.target) and
+	// compared by reaches, never by instance.
+	target: Target;
 	// How it runs a harness's program (Invocation).
 	transport: Transport;
 	// How messages name a handle and where it runs ("tab", "session pane").
@@ -67,9 +70,10 @@ export interface ExecutionHost {
 	close(handle: string): Promise<void>;
 	// Closes a handle a launch abandons: a refusal is alerted with its id, never dropped.
 	abandon(handle: string, id: string): Promise<void>;
-	// Whether a launch on instance (Attempt.instance) is one this host observes: false refuses its record, as another
-	// host's is, since its handle could read as gone here while its process runs on.
-	reaches(instance: string): boolean;
+	// Whether a launch (its Attempt) is one this host observes: false refuses its record, as another host's is, since its
+	// handle could read as gone here while its process runs on; null when it can't tell (a target recorded without what
+	// tells it apart), so its record is adopted only on positive evidence that its process is here.
+	reaches(attempt: Pick<Attempt, "instance" | "target">): boolean | null;
 	// Whether the host can launch now (null: nothing known), and how the feed names what it waits for.
 	ready(): boolean | null;
 	waiting: { what: string; why: string; back: string };
@@ -98,19 +102,25 @@ export interface Harness {
 
 // The release a loop runs: its version and the digest of its files (src/runtime/tool-root.ts).
 export interface Release { version: string | null; hash: string }
-export interface Attempt { host: string; instance: string; harness: string; launchToken: string; release: Release }
+// A host's target: named fields (a null one: not known). Absent on a record from before targets were recorded.
+export type Target = Record<string, string | null>;
+export interface Attempt { host: string; instance: string; target?: Target; harness: string; launchToken: string; release: Release }
 
 export const attemptOf = (host: ExecutionHost, harness: Harness, launchToken: string, release: Release): Attempt =>
-	({ host: host.kind, instance: host.instance, harness: harness.kind, launchToken, release });
+	({ host: host.kind, instance: host.instance, target: host.target, harness: harness.kind, launchToken, release });
 
-// Whether this loop may adopt a saved record that launched (null) or why not. A record from before attempts is adopted
-// only by a host and harness that ran every one of them; one launched on another host or by another harness is
-// refused: its process isn't one this loop can observe, and nothing of it is released or cleaned up for that.
-export function adoption(rec: Pick<RunRecord, "attempt">, host: ExecutionHost, harness: Harness): string | null {
+// Whether this loop may adopt a saved record that launched (null), why not (refused), or why only on positive evidence
+// that its process is here (unproven: the host can't tell whether it reaches the launch's target, so a handle that reads
+// gone isn't proof the process exited). A record from before attempts is adopted only by a host and harness that ran
+// every one of them; one launched on another host or by another harness is refused: its process isn't one this loop can
+// observe, and nothing of it is released or cleaned up for that.
+export type Adoption = { refused: string } | { unproven: string } | null;
+export function adoption(rec: Pick<RunRecord, "attempt">, host: ExecutionHost, harness: Harness): Adoption {
 	const a = rec.attempt;
-	if (a === undefined) return host.adoptsLegacy && harness.adoptsLegacy ? null : `it was saved before runs recorded their host, and only a Tern loop running omp can adopt it, not this ${host.kind} loop running ${harness.kind}`;
-	if (a.host !== host.kind) return `it was launched on ${a.host} (${a.instance}), and this loop runs ${host.kind}`;
-	if (!host.reaches(a.instance)) return `it was launched on ${a.host} ${a.instance}, which this loop's ${host.kind} (${host.instance}) doesn't reach`;
-	if (a.harness !== harness.kind) return `it was launched with ${a.harness}, and this loop runs ${harness.kind}`;
-	return null;
+	if (a === undefined) return host.adoptsLegacy && harness.adoptsLegacy ? null : { refused: `it was saved before runs recorded their host, and only a Tern loop running omp can adopt it, not this ${host.kind} loop running ${harness.kind}` };
+	if (a.host !== host.kind) return { refused: `it was launched on ${a.host} (${a.instance}), and this loop runs ${host.kind}` };
+	const reach = host.reaches(a);
+	if (reach === false) return { refused: `it was launched on ${a.host} ${a.instance}, which this loop's ${host.kind} (${host.instance}) doesn't reach` };
+	if (a.harness !== harness.kind) return { refused: `it was launched with ${a.harness}, and this loop runs ${harness.kind}` };
+	return reach === null ? { unproven: `this loop's ${host.kind} (${host.instance}) can't tell whether it reaches ${a.instance}, where it was launched` } : null;
 }

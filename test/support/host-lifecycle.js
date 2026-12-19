@@ -60,7 +60,7 @@ export function memoryHostWorld() {
 			const change = () => { const { promise, resolve } = Promise.withResolvers(); listeners.add(resolve); return promise.finally(() => listeners.delete(resolve)); };
 			const ask = () => { if (lost) throw new Error("the memory host can't be asked"); };
 			const host = {
-				kind: "memory", instance: "test", transport: "terminal", noun: "process", place: "the memory host", adoptsLegacy: false,
+				kind: "memory", instance: "test", target: { host: "test" }, transport: "terminal", noun: "process", place: "the memory host", adoptsLegacy: false,
 				async launch({ cwd, invocation }) {
 					ask();
 					const token = invocation.vars[LAUNCH_VAR];
@@ -87,7 +87,7 @@ export function memoryHostWorld() {
 				label: async () => null,
 				async close(h) { ask(); procs.get(h).closed = true; changed(); },
 				async abandon(h) { procs.get(h).closed = true; changed(); },
-				reaches: (instance) => instance === "test",
+				reaches: ({ target }) => target?.host === "test",
 				ready: () => !lost,
 				waiting: { what: "the memory host", why: "it couldn't be asked", back: "The memory host answers" },
 			};
@@ -439,7 +439,7 @@ export function lifecycleSuite(name, makeHostWorld) {
 			const { rec } = await claimAndLaunch(first);
 			first.stop();
 			const { attempt, ...legacy } = saved(first);
-			for (const left of [{ ...saved(first), attempt: { ...attempt, host: "elsewhere" } }, { ...saved(first), attempt: { ...attempt, instance: "elsewhere (window 9)" } }, legacy]) {
+			for (const left of [{ ...saved(first), attempt: { ...attempt, host: "elsewhere" } }, { ...saved(first), attempt: { ...attempt, target: Object.fromEntries(Object.keys(attempt.target).map((k) => [k, "elsewhere"])) } }, legacy]) {
 				rewrite(w, left);
 				const next = await restart(w);
 				expect(saved(next)).toMatchObject({ state: "blocked", reason: expect.stringContaining("this loop can't adopt it") });

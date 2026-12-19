@@ -173,12 +173,12 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 	};
 
 	return {
-		kind: "headless", instance: "local", transport: "rpc-ui", noun: "worker", place: "the headless host", adoptsLegacy: false,
+		kind: "headless", instance: "local", target: { host: "local" }, transport: "rpc-ui", noun: "worker", place: "the headless host", adoptsLegacy: false,
 		start: async () => {}, launch, carrying, at, presence, exit, close,
 		label: async () => null,
 		abandon: async (handle, id) => { try { await close(handle); } catch (e) { alert(`couldn't mark worker ${handle} (${id}) closed: ${messageOf(e)}. Close it yourself.`); } },
 		// One local host per state dir: every attempt it recorded is in reach.
-		reaches: (instance) => instance === "local",
+		reaches: ({ instance, target }) => (target === undefined ? instance : target.host) === "local",
 		ready: () => platform === "darwin",
 		waiting: { what: "macOS", why: "the headless host needs macOS process attribution", back: "The headless host can launch" },
 	};
