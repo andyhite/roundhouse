@@ -84,7 +84,7 @@ describe("the commands the dialogs run", () => {
 	const world = (code = 0, out = "done", err = "") => {
 		const calls = [], launched = [];
 		const ops = issueOps({ run: async (cmd, o) => { calls.push({ cmd: cmd.slice(1), timeout: o?.timeout }); return { code, signal: null, out, err, timedOut: false }; },
-			cwd: "/repo", project: "P1", env: {}, bin: "rh", launch: async (cmd) => { launched.push(cmd.slice(1)); return { ok: true, message: "" }; } });
+			cwd: "/repo", project: "P1", env: {}, roundhouse: ["rh"], launch: async (cmd) => { launched.push(cmd.slice(1)); return { ok: true, message: "" }; } });
 		return { ops, calls, launched };
 	};
 	test("each carries the token shown; a refusal is what the command said", async () => {
@@ -114,7 +114,7 @@ describe("the commands the dialogs run", () => {
 		expect(await w.ops.boost("keep", "b2,c3", "p", "171", { project: "id-1", to: 4 })).toEqual({ ok: true, message: "done" });
 		expect(w.calls.map((c) => c.cmd)).toEqual([["--boost", "--keep", "--expect", "b2,c3", "--plan", "p", "--owner", "171", "--checkout", "P1"], ["projects", "set", "id-1", "--slots", "4"]]);
 		let n = 0;
-		const ops = issueOps({ run: async () => ({ code: n++ ? 1 : 0, signal: null, out: "Added 2.", err: n > 1 ? "no daemon" : "", timedOut: false }), cwd: "/", env: {}, bin: "rh" });
+		const ops = issueOps({ run: async () => ({ code: n++ ? 1 : 0, signal: null, out: "Added 2.", err: n > 1 ? "no daemon" : "", timedOut: false }), cwd: "/", env: {}, roundhouse: ["rh"] });
 		expect(await ops.boost("keep", "b2", "p", "171", { project: "id-1", to: 3 })).toEqual({ ok: true, message: expect.stringContaining("couldn't be changed (no daemon)") });
 	});
 

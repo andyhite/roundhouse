@@ -173,9 +173,10 @@ export function checkoutFor(feed: Pick<Feed, "state" | "down" | "ended"> | undef
 
 const FLAGS = { integration: "--integration", publish: "--publish", autoMerge: "--auto-merge", branch: "--branch" } as const;
 
-export function issueOps({ run, cwd, project, env, bin, launch = launchDetached() }: { run: RunCommand; cwd: string; project: string; env: NodeJS.ProcessEnv; bin: string; launch?: Launch }): Ops {
+// roundhouse: the argv that runs the CLI (this process's Bun and bin/roundhouse), so no command depends on PATH's Bun.
+export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDetached() }: { run: RunCommand; cwd: string; project: string; env: NodeJS.ProcessEnv; roundhouse: string[]; launch?: Launch }): Ops {
 	const cli = async (args: string[], timeout?: number): Promise<Result> => {
-		const r = await run([bin, ...args], { cwd, env, ...(timeout ? { timeout } : {}) });
+		const r = await run([...roundhouse, ...args], { cwd, env, ...(timeout ? { timeout } : {}) });
 		return r.code === 0 ? { ok: true, message: r.out.trim() } : { ok: false, error: r.err.trim() || r.out.trim() || `exit ${r.code}` };
 	};
 	const json = async <T>(args: string[], narrow: (v: unknown) => T | null): Promise<{ ok: true; value: T } | { ok: false; error: string }> => {
@@ -195,7 +196,7 @@ export function issueOps({ run, cwd, project, env, bin, launch = launchDetached(
 		label: (id, op, name) => done([id, "label", op, name]),
 		link: (op, blocker, dependent) => done([dependent, "blocked-by", op, blocker]),
 		publication: (id, rev, changes) => done([id, "publication", "--rev", rev, ...Object.entries(FLAGS).flatMap(([k, flag]) => { const v = changes[k as keyof typeof FLAGS]; return v === undefined ? [] : [flag, v]; })]),
-		runStart: (r) => launch([bin, "run", r.epic ? "--epic" : "--issue", r.issue, ...(r.epic ? ["--workers", String(r.workers)] : []),
+		runStart: (r) => launch([...roundhouse, "run", r.epic ? "--epic" : "--issue", r.issue, ...(r.epic ? ["--workers", String(r.workers)] : []),
 			...(r.generator ? ["--generator-model", r.generator] : []), ...(r.evaluator ? ["--evaluator-model", r.evaluator] : []), ...(r.owner !== null ? ["--owner", r.owner] : []), "--checkout", project], { cwd, env }),
 		runControl: (id, op, revision, owner, workers) => cli(["--run", id, ...(op === "stop" ? ["--stop", "--confirm"] : op === "workers" ? ["--workers", String(workers)] : [`--${op}`]),
 			"--revision", String(revision), "--owner", owner, "--checkout", project]),

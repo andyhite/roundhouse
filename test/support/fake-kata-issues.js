@@ -6,7 +6,7 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const SCRIPT = String.raw`#!/usr/bin/env bun
+const SCRIPT = String.raw`#!${process.execPath}
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
 const file = process.env.FAKE_KATA_STATE;
 if (process.argv[2] === "comment") while (existsSync(file + ".hold")) Bun.sleepSync(20);

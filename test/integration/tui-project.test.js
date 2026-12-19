@@ -4,8 +4,8 @@
 // `roundhouse issue …` commands the Tern block runs. What the keys decide is in test/apps/tui/state.test.js; here: what
 // only the real process shows. TUI_SHOTS=<dir> keeps a text capture of each state named below (narrow and wide).
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { startDaemon } from "../../src/daemon/server.ts";
 import { proposalsDir } from "../../src/publish/guarded.ts";
 import { issueTree } from "../../src/tower/issues.ts";
@@ -14,9 +14,11 @@ import { ballastIssues, ballastRepo, NOW } from "../support/graph-fixture.js";
 import { fakeKataIssues } from "../support/fake-kata-issues.js";
 import { identify } from "../support/identity.js";
 import { runCommand } from "../../src/runtime/command.ts";
+import { SHIPPED } from "../../src/release/build.ts";
+import { launcherText } from "../../src/release/release.ts";
 import { KEY, pty } from "../support/pty.js";
 
-const BIN = join(import.meta.dir, "../../bin/roundhouse");
+const CHECKOUT = join(import.meta.dir, "../.."), BIN = join(CHECKOUT, "bin/roundhouse");
 const ID = "22222222-2222-4222-8222-222222222222", OTHER = "33333333-3333-4333-8333-333333333333";
 const RIGHT = "\x1b[C", LEFT = "\x1b[D";
 
@@ -28,7 +30,10 @@ afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = 
 // `roundhouse waiting`: n601's question under a hold since replaced, w4's question already answered (kata no longer has
 // it waiting) and kn1's proposal whose patch changed since. The temp checkout has an identity but no loop running.
 // stopped: the status read says no loop runs either.
-async function world({ work = false, stopped = false } = {}) {
+// installed: run the view as an installed release (src/release/install.ts's layout) under a root whose path has spaces,
+// through the stable launcher, with PATH=<fake kata>:/usr/bin:/bin ("none": no Bun on it) or a decoy `bun` first
+// ("decoy": it records that it ran and fails). The release is this checkout's shipped files, on its own runtime/bun.
+async function world({ work = false, stopped = false, installed = null } = {}) {
 	const home = mkdtempSync("/tmp/rh-tuip-"), repo = join(home, "ballast"), bin = join(home, "bin");
 	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
 	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
@@ -36,6 +41,33 @@ async function world({ work = false, stopped = false } = {}) {
 	writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
 	const kata = fakeKataIssues(bin, ballastIssues());
 	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${process.env.PATH}`, ...kata.env };
+	let argv = [process.execPath, BIN], release = null;
+	if (installed) {
+		const root = join(home, "share dir/roundhouse"), at = (v) => join(root, "releases", v), launcher = join(home, "my bin/roundhouse");
+		// the workspaces' node_modules are links into the root's store, copied as links to this checkout's
+		for (const p of SHIPPED) cpSync(join(CHECKOUT, p), join(at("1.0.0"), p), { recursive: true });
+		symlinkSync(join(CHECKOUT, "node_modules"), join(at("1.0.0"), "node_modules"));
+		mkdirSync(join(at("1.0.0"), "runtime"));
+		symlinkSync(process.execPath, join(at("1.0.0"), "runtime/bun"));
+		symlinkSync("releases/1.0.0", join(root, "current"));
+		mkdirSync(dirname(launcher));
+		writeFileSync(launcher, launcherText(root, process.platform), { mode: 0o755 });
+		const decoy = join(home, "decoy bin");
+		mkdirSync(decoy);
+		writeFileSync(join(decoy, "bun"), `#!/bin/sh\necho "$@" >> '${decoy}/ran'\necho "decoy bun" >&2\nexit 1\n`, { mode: 0o755 });
+		env.PATH = installed === "decoy" ? `${bin}:${decoy}:/usr/bin:/bin` : `${bin}:/usr/bin:/bin`;
+		argv = [launcher];
+		// current names another release, whose every run records itself and fails: a launch from now on runs it
+		const switchCurrent = () => {
+			for (const f of ["bin/roundhouse", "runtime/bun"]) {
+				mkdirSync(dirname(join(at("2.0.0"), f)), { recursive: true });
+				writeFileSync(join(at("2.0.0"), f), `#!/bin/sh\necho "$@" >> '${at("2.0.0")}/ran'\nexit 1\n`, { mode: 0o755 });
+			}
+			rmSync(join(root, "current"));
+			symlinkSync("releases/2.0.0", join(root, "current"));
+		};
+		release = { launcher, switchCurrent, decoyRan: join(decoy, "ran"), otherRan: join(at("2.0.0"), "ran") };
+	}
 	// the checkout holds ID, as roundhouse init leaves it: the inspector's commands are bound to it (--project)
 	const repoOf = async (dir, id) => {
 		const state = identify(dir, env, id);
@@ -71,13 +103,13 @@ async function world({ work = false, stopped = false } = {}) {
 	await views.start();
 	cleanup.push(async () => { views.close(); await d.stop(); });
 	const open = async (cols, rows) => {
-		const t = await pty([process.execPath, BIN, "project", "ballast"], { cols, rows, env });
+		const t = await pty([...argv, "project", "ballast"], { cols, rows, env });
 		cleanup.push(() => t.close());
 		return t;
 	};
 	// drop: the issues the next read leaves out (a selection disappearing under the view); member: change the registry's
 	// entry for ballast, then refresh (a path another project took, a missing checkout, a relocation)
-	return { home, repo, state, kata, open, repoOf, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); },
+	return { home, repo, state, kata, open, repoOf, env, release, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); },
 		member: async (o) => { projects[0] = { ...projects[0], ...o }; await views.refresh(ID); } };
 }
 
@@ -564,5 +596,38 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 		expect(w.kata.read().writes).toEqual([]);
+	}, 60_000);
+
+	for (const installed of ["none", "decoy"]) test(`installed, with ${installed === "none" ? "no" : "a decoy"} Bun on PATH: a read, an edit and a scoped Run run on the release's own Bun, and stay on that release after current switches`, async () => {
+		const w = await world({ installed }), t = await w.open(140, 42), { release } = w;
+		expect(Bun.which("bun", { PATH: w.env.PATH })).toBe(installed === "none" ? null : join(dirname(release.decoyRan), "bun"));
+		await t.waitFor("Window restoration");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		await t.send(KEY.tab);
+		await t.waitFor("Which window wins?"); // the read: `roundhouse issue n601 --json`
+		release.switchCurrent();
+		expect((await runCommand([release.launcher, "--version"], { env: w.env })).code).toBe(1); // a new launch runs 2.0.0 now
+		rmSync(release.otherRan);
+		await t.send(RIGHT);
+		await t.waitFor("No comments yet");
+		await t.send("c");
+		await t.send("Pinned");
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("Posted your comment on n601."); // the edit
+		expect(w.kata.read().writes).toContainEqual(["comment", "n601", "Pinned", null]);
+		await t.send(KEY.tab); // back to the list
+		await t.send(KEY.up);
+		await t.waitFor(() => chosen(t).includes("Window restoration"));
+		await t.send("R");
+		await t.waitFor("Start an epic Run of win");
+		await t.send(KEY.enter);
+		await t.waitFor("No Run started:"); // the scoped Run reached the loop's own check of win (the fake kata answers no ready list)
+		expect([existsSync(release.decoyRan), existsSync(release.otherRan)]).toEqual([false, false]);
+		await t.send(KEY.esc);
+		await t.waitFor((s) => !s.includes("No Run started:")); // the dialog gone before the next key: an Esc and a key read together are one Alt-key
+		await t.send("q");
+		expect(await t.exited).toBe(0);
 	}, 60_000);
 });

@@ -27,7 +27,7 @@ const view = (o = {}) => ({ row: null, detail: detailOf(detail()), detailError: 
 const texts = (bs) => bs.map((b) => b.text).join("\n");
 
 describe("issue ops", () => {
-	const fake = (r) => { const calls = []; return { calls, ops: issueOps({ run: async (cmd, o) => { calls.push([cmd, o.cwd]); return { code: 0, signal: null, out: "", err: "", timedOut: false, ...r(cmd) }; }, cwd: "/p", project: P, env: {}, bin: "rh" }) }; };
+	const fake = (r) => { const calls = []; return { calls, ops: issueOps({ run: async (cmd, o) => { calls.push([cmd, o.cwd]); return { code: 0, signal: null, out: "", err: "", timedOut: false, ...r(cmd) }; }, cwd: "/p", project: P, env: {}, roundhouse: ["rh"] }) }; };
 
 	test("runs the CLI in the checkout, bound to the project's id, and narrows the detail and findings", async () => {
 		const { calls, ops } = fake((c) => ({ out: JSON.stringify(c.includes("findings") ? findings() : detail()) }));

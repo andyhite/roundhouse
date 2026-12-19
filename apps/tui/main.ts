@@ -50,9 +50,11 @@ try {
 const { runApp } = await import("./app.ts");
 // The issue edits are the Tern block's own commands, this checkout's roundhouse run in the project's checkout, each
 // refused there unless that checkout is still the project (--project). Loop actions go on a writer connection of their
-// own, one per action; the dry run and Set up run this roundhouse.
-const actions = { write: () => daemonConnect({ env, platform, role: "writer", client: "tui", start: false, timeout: 10_000 }), run: runCommand, roundhouse: [process.execPath, join(TOOL, BIN, "roundhouse")] };
-const ui = runApp(renderer, start(page), feeds, connect, ({ path, project }) => issueOps({ run: runCommand, cwd: path, project, env, bin: join(TOOL, BIN, "roundhouse") }), actions);
+// own, one per action; the dry run and Set up run this roundhouse. Every child runs on this process's Bun (an installed
+// release's pinned runtime/bun) and this release's real path: bin/roundhouse's `env bun` shebang would take PATH's.
+const roundhouse = [process.execPath, join(TOOL, BIN, "roundhouse")];
+const actions = { write: () => daemonConnect({ env, platform, role: "writer", client: "tui", start: false, timeout: 10_000 }), run: runCommand, roundhouse };
+const ui = runApp(renderer, start(page), feeds, connect, ({ path, project }) => issueOps({ run: runCommand, cwd: path, project, env, roundhouse }), actions);
 app = ui;
 for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => ui.quit(128 + n));
 process.exit(await ui.done);
