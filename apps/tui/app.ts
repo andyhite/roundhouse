@@ -40,7 +40,7 @@ import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
 import {
-	beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, widthOf,
+	beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, widthOf,
 	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
@@ -99,6 +99,7 @@ interface Shown { iv: ShellIssues | null; nv: ShellNeeds | null; asking: LiveAsk
 export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops, actions: Omit<OpsDeps, "view">): App {
 	let nav = nav0, finished = false, handed = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean } | null = null, notice: string | null = null;
 	let moved = 0; // bumped by each key that opens or closes a dialog, page or help, and by each op sent (send)
+	let resized = 0; // bumped by each resize: a steer's draft shows its end (the caret) again after one
 	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
 	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
 	let keep: { key: string; top: number; sel: string | null } | null = null;
@@ -872,7 +873,9 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	}
 
 	// The session overlay (state.ts Overlay), nearly the whole screen: details or the transcript scroll (the viewport the
-	// scroll keys move; the transcript keeps to its end while follows), a steer's field or a permission's choices.
+	// scroll keys move; the transcript keeps to its end while follows), a steer's field or a permission's choices. A steer's
+	// draft and a permission's request scroll in a box of their own above their controls, which never leave the screen:
+	// however long the text, what Enter would send and how to cancel stay in view.
 	function sessionBox(o: Overlay): { box: BoxRenderable; after: () => void } {
 		readAgent(o);
 		if (o.mode === "transcript") transcriptOf(o).open();
@@ -882,6 +885,24 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${fit(`${head} · ${o.issue} · ${o.attempt}`, w - 6)} ` });
 		const add = (s: string, x: Record<string, unknown> = {}) => sheet.add(wrapped(freeText(s), x));
 		let after = () => {};
+		// sc becomes the viewport, its offset kept across redraws under key; end(): put it at its end once laid out
+		const hold = (sc: ScrollBoxRenderable, key: string, end: () => boolean) => {
+			const prior = keep?.key === key ? keep : null, me = { box: sc, key, laid: false };
+			viewport = me;
+			if (!prior) pend = [];
+			after = () => {
+				if (prior) sc.scrollTo(prior.top);
+				keep = { key, top: prior?.top ?? (end() ? Infinity : 0), sel: null }; // a redraw before layout keeps it at the end too
+				sc.afterLayout(() => {
+					if (viewport !== me) return;
+					me.laid = true;
+					for (const s of pend) scrollBox(sc, s);
+					pend = [];
+					if (end()) sc.scrollTo(Infinity);
+					if (keep?.key === key) keep.top = sc.scrollTop;
+				});
+			};
+		};
 		if (o.mode === "details" || o.mode === "transcript") {
 			const sc = scroller();
 			const put = (s: string, x: Record<string, unknown> = {}) => sc.add(wrapped(freeText(s), x));
@@ -902,41 +923,35 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				const t = transcripts.get(sessionKey(o))?.state;
 				add(a?.run === "done" ? (t?.done ? "Ended: read to its end." : "Ended: reading to its end…") : follows ? "Following: new lines appear at the end." : "Scrolled up: End follows the end again.", { fg: C.muted });
 			}
-			const key = `session\t${sessionKey(o)}\t${o.mode}`, prior = keep?.key === key ? keep : null, me = { box: sc, key, laid: false };
-			viewport = me;
-			if (!prior) pend = [];
-			after = () => {
-				if (prior) sc.scrollTo(prior.top);
-				keep = { key, top: prior?.top ?? 0, sel: null };
-				sc.afterLayout(() => {
-					if (viewport !== me) return;
-					me.laid = true;
-					for (const s of pend) scrollBox(sc, s);
-					pend = [];
-					if (o.mode === "transcript" && follows) sc.scrollTo(Infinity);
-					if (keep?.key === key) keep.top = sc.scrollTop;
-				});
-			};
+			hold(sc, `session\t${sessionKey(o)}\t${o.mode}`, () => o.mode === "transcript" && follows);
 		} else if (o.mode === "steer") {
 			const dr = draftOf(nav, o.project, steerDraft(o.attempt));
 			add(`A message to ${o.issue}'s agent, for the run of its omp shown (generation ${o.generation}): a relaunched omp refuses it and nothing is sent. It isn't an answer: a question is answered from Needs you.`, { fg: C.muted });
 			if (a && !a.actions.steer.command) add(`Steer is unavailable now: ${a.actions.steer.why ?? ""}`, { fg: C.warn });
-			const field = box({ border: true, borderColor: o.focus === "text" ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1, marginTop: 1 });
-			field.add(wrapped(`${freeText(dr.text)}${o.focus === "text" ? "█" : ""}`));
+			const field = box({ border: true, borderColor: o.focus === "text" ? C.accent : C.border, flexGrow: 1, flexShrink: 1, minHeight: 4, paddingX: 1, marginTop: 1 });
+			const sc = scroller();
+			sc.add(wrapped(`${freeText(dr.text)}${o.focus === "text" ? "█" : ""}`));
+			field.add(sc);
 			sheet.add(field);
+			// a fresh edit or size shows the end, where the caret is; PgUp PgDn Home End move it until the next edit
+			const key = `session\t${sessionKey(o)}\tsteer\t${dr.rev}\t${resized}`, fresh = keep?.key !== key;
+			hold(sc, key, () => fresh);
 			sheet.add(text(`${o.focus === "send" ? "▌[ Send ]" : " [ Send ]"}  ${o.focus === "cancel" ? "▌[ Cancel ]" : " [ Cancel ]"}`, { marginTop: 1 }));
 		} else {
-			add(`Request ${o.request}${o.title ? `: ${o.title}` : ""}`, { attributes: 1 });
-			add(`Decided for generation ${o.generation} of its omp: a relaunch, or this request decided or gone since, is refused and nothing is sent.`, { fg: C.muted });
+			const sc = scroller({ flexShrink: 1, minHeight: 2 });
+			sc.add(wrapped(freeText(`Request ${o.request}${o.title ? `: ${o.title}` : ""}`), { attributes: 1 }));
+			sc.add(wrapped(`Decided for generation ${o.generation} of its omp: a relaunch, or this request decided or gone since, is refused and nothing is sent.`, { fg: C.muted }));
+			sheet.add(sc);
+			hold(sc, `session\t${sessionKey(o)}\tpermit\t${o.request}`, () => false);
 			if (a?.requests && !a.requests.some((x) => x.id === o.request)) add("This request isn't pending now: Esc, then p again.", { fg: C.warn });
-			o.choices.forEach((c, i) => sheet.add(text(`${i === o.pick ? "▌" : " "}[ ${CHOICE_LABEL[c]} ]`, { marginTop: i ? 0 : 1, ...(i === o.pick ? { bg: C.sel } : {}) })));
+			[...o.choices.map((c) => CHOICE_LABEL[c]), "Cancel"].forEach((label, i) => sheet.add(text(`${i === o.pick ? "▌" : " "}[ ${label} ]`, { marginTop: i ? 0 : 1, ...(i === o.pick ? { bg: C.sel } : {}) })));
 		}
 		if (o.busy !== null) add("Working…", { fg: C.accent, marginTop: 1 });
 		if (o.note) add(o.note, { fg: C.ok });
 		if (o.error) add(o.error, { fg: C.warn });
 		const hint = o.mode === "details" ? "t transcript · s steer · p permit or deny · o reveal · w next waiting · ↑↓ scroll · Esc closes"
 			: o.mode === "transcript" ? "↑↓ PgUp PgDn Home scroll · End follows · Esc details"
-			: o.mode === "steer" ? "Enter new line · Tab buttons · Esc keeps the draft" : "↑↓ choose · Enter sends · Esc details";
+			: o.mode === "steer" ? "Enter new line · Tab buttons · PgUp PgDn scroll · Esc keeps the draft" : "↑↓ choose · Enter sends the chosen · PgUp PgDn scroll · Esc details";
 		sheet.add(text(fit(hint, iw), { fg: C.muted }));
 		return { box: sheet, after };
 	}
@@ -994,12 +1009,11 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	}
 
 	// Below the floor only the notice is drawn, so no key or paste may reach `press`: an invisible Enter would run an
-	// edit. Quit stays (Ctrl+C; q too unless it would be typed into a hidden dialog or search) and resize redraws; the
+	// edit. Quit stays (Ctrl+C; q too unless it would be typed into a hidden field: state.ts mayQuit) and resize redraws; the
 	// nav, so a draft and its focus, is untouched and shows again at the floor.
 	const hidden = () => !fits(r.width, r.height);
-	const mayQuit = (k: KeyEvent) => { const p = top(nav); return (k.ctrl && k.name === "c") || (k.name === "q" && !k.ctrl && !k.meta && !nav.dialog && !(p.kind === "project" && (p.dialog || p.find))); };
 	r.keyInput.on("keypress", (k: KeyEvent) => guard(() => {
-		if (hidden()) { if (mayQuit(k)) quit(0); return; }
+		if (hidden()) { if (mayQuit(nav, k)) quit(0); return; }
 		for (const f of feeds.values()) f.generation = false; // the restart note is seen once something is pressed
 		const out = press(nav, k, ctx(widthOf(r.width)));
 		if (out.quit) { quit(0); return; }
@@ -1025,7 +1039,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		nav = out.nav;
 		draw();
 	})());
-	r.on("resize", redraw);
+	r.on("resize", () => { resized++; redraw(); });
 	for (const ev of ["uncaughtException", "unhandledRejection"] as const) process.on(ev, (e: unknown) => quit(1, `roundhouse: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
 	sync();
 	redraw();

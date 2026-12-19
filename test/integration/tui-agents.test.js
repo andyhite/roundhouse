@@ -73,7 +73,24 @@ async function world() {
 		cleanup.push(() => t.close());
 		return t;
 	};
-	return { open, state, runs, r1, r2, transcript, sessions, report: (r, o) => writeFileSync(r.stateFile, JSON.stringify(o)) };
+	// A fake headless owner for r2 (src/integrations/headless/client.ts's newline JSON): its status lists pending, each
+	// send is kept in sent and accepted. No omp runs: the approval goes nowhere but here.
+	const owner = (pending) => {
+		const socket = join(home, "o.sock"), sent = [];
+		mkdirSync(join(state, "workers", r2.tab), { recursive: true });
+		writeFileSync(join(state, "workers", r2.tab, "owner.json"), JSON.stringify({ attempt: r2.tab, owner: { pid: 1, start: "x" }, socket, launches: [], status: "running", outcome: null, cleanup: null }));
+		const answer = (s, m) => s.write(`${JSON.stringify({ reply: true, ok: true, ...m })}\n`);
+		const server = Bun.listen({ unix: socket, socket: { data(s, d) {
+			for (const line of new TextDecoder().decode(d).split("\n").filter(Boolean)) {
+				const m = JSON.parse(line);
+				if (m.op === "send") sent.push(m.frame);
+				answer(s, m.op === "status" ? { op: "status", launch: 0, pendingUi: pending } : { op: m.op });
+			}
+		} } });
+		cleanup.push(() => server.stop(true));
+		return sent;
+	};
+	return { open, owner, state, runs, r1, r2, transcript, sessions, report: (r, o) => writeFileSync(r.stateFile, JSON.stringify(o)) };
 }
 
 const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
@@ -212,6 +229,82 @@ describe("the session overlay in the terminal views", () => {
 		await t.waitFor("Session · tab · r2");
 		await t.waitFor("It asks you a question (c1)");
 		shot(t, "agents-next-waiting");
+	}, 60_000);
+
+	// S23c: at the 80×24 floor a request far longer than the sheet scrolls in a box of its own; the scopes and Cancel
+	// stay on screen through scrolling and resizes, and nothing reaches the owner until a scope is chosen on purpose.
+	test("a long permission request at 80×24: choices and Cancel stay visible, Enter sends only a deliberate choice", async () => {
+		const w = await world();
+		const title = ["Allow tool: bash", ...Array.from({ length: 40 }, (_, i) => `cmd-line-${String(i + 1).padStart(2, "0")} rm -rf build && make all`)].join("\n");
+		const sent = w.owner([["p1", { approval: true, method: "select", title, options: ["Approve", "Approve bash for this session", "Deny"] }]]);
+		w.report(w.r2, { state: "waiting_approval", generation: "g1" });
+		const t = await w.open();
+		await details(t, "tab", TAB);
+		await t.waitFor("tool approval: p1");
+		await t.resize(80, 24);
+		await t.waitFor("Session · tab");
+		const controls = (s) => ["[ Allow once ]", "[ Allow for this session ]", "[ Deny ]", "[ Cancel ]"].every((x) => s.includes(x));
+		await t.send("p");
+		await t.waitFor((s) => controls(s) && s.includes("cmd-line-01"));
+		expect(t.screen()).not.toContain("cmd-line-40");
+		expect(t.screen()).not.toContain("▌[ "); // nothing preselected
+		shot(t, "agents-permit-long-80x24");
+		await t.send(KEY.enter);
+		await t.waitFor("Choose with ↑↓ first: nothing was sent.");
+		await t.send("\x1b[F"); // End: the request's last line, the controls still there
+		await t.waitFor((s) => controls(s) && s.includes("cmd-line-40"));
+		shot(t, "agents-permit-long-end");
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24 (now 70×20)");
+		await t.send(KEY.enter, 300); // below the floor: heard by nothing
+		await t.resize(80, 24);
+		await t.waitFor((s) => controls(s) && s.includes("Permit or deny · tab"));
+		await t.send(KEY.up); // from none, ↑ is Cancel
+		await t.waitFor("▌[ Cancel ]");
+		await t.send(KEY.enter);
+		await t.waitFor((s) => s.includes("Session · tab") && !s.includes("[ Cancel ]"));
+		expect(sent).toEqual([]);
+		await t.send("p");
+		await t.waitFor("[ Cancel ]");
+		for (let i = 0; i < 3; i++) await t.send(KEY.down);
+		await t.waitFor("▌[ Deny ]");
+		shot(t, "agents-permit-deny-chosen");
+		await t.send(KEY.enter);
+		await t.waitFor(() => sent.length > 0, 15_000);
+		expect(sent).toEqual([{ type: "extension_ui_response", id: "p1", value: "Deny" }]);
+	}, 60_000);
+
+	test("a long pasted steer at 80×24 keeps Send, Cancel and the caret in view; q below the floor keeps the draft", async () => {
+		const w = await world(), t = await w.open();
+		await details(t, "tab", TAB);
+		await t.waitFor("generation g1");
+		await t.resize(80, 24);
+		await t.send("s");
+		await t.waitFor("[ Send ]");
+		const draft = Array.from({ length: 30 }, (_, i) => `draft-line-${String(i + 1).padStart(2, "0")}`).join("\n");
+		await t.send(`\x1b[200~${draft}\x1b[201~`, 150);
+		const controls = (s) => s.includes("[ Send ]") && s.includes("[ Cancel ]");
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30█"));
+		expect(t.screen()).not.toContain("draft-line-01");
+		shot(t, "agents-steer-long-80x24");
+		await t.send("\x1b[H"); // Home: the draft's first line, the buttons still there
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-01"));
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24 (now 70×20)");
+		await t.send("q");
+		await t.send("zz", 300);
+		expect(t.exit).toBeNull();
+		await t.resize(80, 24);
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30█")); // a new size shows the caret again
+		expect(t.screen()).not.toContain("zz");
+		await t.send(KEY.tab);
+		await t.send(KEY.tab);
+		await t.waitFor("▌[ Cancel ]");
+		await t.send(KEY.enter);
+		await t.waitFor((s) => s.includes("Session · tab") && !s.includes("[ Send ]"));
+		await t.send("s");
+		await t.waitFor("draft-line-30"); // cancelled, not lost
+		expect(readFileSync(w.r2.inboxFile, "utf8")).toBe("");
 	}, 60_000);
 
 	test("a finished attempt from the History tab: details and its whole transcript", async () => {

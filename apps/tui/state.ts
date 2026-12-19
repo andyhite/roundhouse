@@ -69,11 +69,13 @@ export interface Draft { text: string; reply: string | null; rev: number }
 export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draft>; dialog: DashDialog | null; seq: number; session: Overlay | null }
 // The session overlay. busy: its running edit's number; error: why the last was refused (the draft kept); note: what
 // the last one did. A steer keeps the generation it was opened on, a permission the request and generation shown.
+// pick: the permission's row chosen (an index into choices, choices.length its Cancel), null until one is: Enter sends
+// nothing before a deliberate choice, so a request too long to read at once never sends a scope by default.
 export type Overlay = SessionRef & { busy: number | null; error: string | null; note: string | null } & (
 	| { mode: "details" }
 	| { mode: "transcript" }
 	| { mode: "steer"; generation: string; focus: "text" | "send" | "cancel" }
-	| { mode: "permit"; request: string; title: string | null; generation: string; choices: ApprovalScope[]; pick: number });
+	| { mode: "permit"; request: string; title: string | null; generation: string; choices: ApprovalScope[]; pick: number | null });
 export const overlay = (s: SessionRef): Overlay => ({ ...s, mode: "details", busy: null, error: null, note: null });
 
 // S04's width classes, recomputed on every resize, and the floor below which no layout is drawn.
@@ -81,6 +83,12 @@ export type Width = "wide" | "mid" | "narrow";
 export const widthOf = (cols: number): Width => (cols >= 120 ? "wide" : cols >= 100 ? "mid" : "narrow");
 export const FLOOR = { cols: 80, rows: 24 };
 export const fits = (cols: number, rows: number) => cols >= FLOOR.cols && rows >= FLOOR.rows;
+// Below the floor only quit and resize are heard: Ctrl+C quits; q too, unless it would be typed into a hidden field
+// (a dialog, a search, a steer's draft), where quitting would drop what is being written.
+export const mayQuit = (nav: Nav, k: { name?: string; ctrl?: boolean; meta?: boolean }) => {
+	const p = top(nav);
+	return (k.ctrl === true && k.name === "c") || (k.name === "q" && !k.ctrl && !k.meta && !nav.dialog && nav.session?.mode !== "steer" && !(p.kind === "project" && (p.dialog || p.find)));
+};
 
 export const dashboard = (): Page => ({ kind: "dashboard", region: "projects", sel: {}, sort: { col: "order", desc: false }, folded: [] });
 export const project = (id: string, issue: string | null = null): ProjectPage => ({
@@ -249,7 +257,7 @@ function inDialog(nav: Nav, d: DashDialog, key: Key, ctx: Ctx): Outcome {
 // The session overlay's keys (all but Ctrl-C). Details: t transcript, s steer, p permit or deny, o reveal, w the next
 // waiting session, Esc closes; each action only where `agent show` gives it a command (else why, nothing sent). The
 // transcript scrolls (End follows its end again); Esc returns to the details. Steer and permit are dialogs of their own:
-// Esc returns to the details, the draft kept.
+// Esc returns to the details, the draft kept; PgUp PgDn Home End scroll the draft or the request, whose controls stay below.
 function inSession(nav: Nav, o: Overlay, key: Key, ctx: Ctx): Outcome {
 	const set = (x: Overlay | null): Nav => ({ ...nav, session: x });
 	const base = { project: o.project, attempt: o.attempt, issue: o.issue, busy: null, error: null, note: null };
@@ -274,7 +282,7 @@ function inSession(nav: Nav, o: Overlay, key: Key, ctx: Ctx): Outcome {
 				if (!r) return details({ error: "Permit or deny: its request isn't named yet: try again once its details are read again." });
 				const choices = permitChoices(r);
 				if (!choices.length) return details({ error: `Permit or deny: request ${r.id}'s options aren't a form whose scope is known, so none is chosen for it.` });
-				return { nav: set({ ...base, mode: "permit", request: r.id, title: r.title, generation: a.generation, choices, pick: 0 }) };
+				return { nav: set({ ...base, mode: "permit", request: r.id, title: r.title, generation: a.generation, choices, pick: null }) };
 			}
 			if (s === "o") {
 				const x = a?.actions.reveal;
@@ -287,6 +295,7 @@ function inSession(nav: Nav, o: Overlay, key: Key, ctx: Ctx): Outcome {
 			return step !== undefined ? { nav, scroll: scrollOf(step) } : { nav };
 		case "steer": {
 			if (key.name === "escape") return details();
+			if (step !== undefined && Math.abs(step) > 1) return { nav, scroll: scrollOf(step) }; // PgUp PgDn Home End: the draft's field
 			const dk = draftKey(o.project, steerDraft(o.attempt)), draft = draftOf(nav, o.project, steerDraft(o.attempt));
 			if (key.name === "tab") return { nav: set({ ...o, focus: cycle(["text", "send", "cancel"] as const, o.focus, key.shift ? -1 : 1) }) };
 			if (o.focus === "text") {
@@ -306,12 +315,16 @@ function inSession(nav: Nav, o: Overlay, key: Key, ctx: Ctx): Outcome {
 		}
 		case "permit": {
 			if (key.name === "escape") return details();
+			if (step !== undefined && Math.abs(step) > 1) return { nav, scroll: scrollOf(step) }; // PgUp PgDn Home End: the request's text
+			const rows = o.choices.length + 1; // the scopes, then Cancel
 			if (key.name === "tab" || key.name === "down" || key.name === "up" || key.name === "left" || key.name === "right") {
 				const by = key.name === "up" || key.name === "left" || key.shift ? -1 : 1;
-				return { nav: set({ ...o, pick: (o.pick + by + o.choices.length) % o.choices.length }) };
+				return { nav: set({ ...o, error: null, pick: o.pick === null ? (by > 0 ? 0 : rows - 1) : (o.pick + by + rows) % rows }) };
 			}
+			if (key.name !== "return") return { nav };
+			if (o.pick === null) return { nav: set({ ...o, error: "Choose with ↑↓ first: nothing was sent." }) };
 			const choice = o.choices[o.pick];
-			if (key.name !== "return" || !choice) return { nav };
+			if (!choice) return details(); // Cancel
 			return busy({ kind: "permit", sent, project: o.project, attempt: o.attempt, issue: o.issue, request: o.request, choice, generation: o.generation });
 		}
 	}

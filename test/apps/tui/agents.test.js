@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { agentOf, nextWaiting, permitChoices, transcriptFollow, UNBOUND } from "../../../apps/tui/agents.ts";
 import { issueOps } from "../../../apps/tui/ops.ts";
-import { dashboard, draftOf, press, settledAgent, start, steerDraft } from "../../../apps/tui/state.ts";
+import { dashboard, draftOf, mayQuit, press, settledAgent, start, steerDraft } from "../../../apps/tui/state.ts";
 
 const P = "11111111-1111-4111-8111-111111111111";
 const OPTIONS = ["Approve", "Approve bash for this session", "Deny"];
@@ -63,9 +63,21 @@ describe("the session overlay's actions", () => {
 			actions: { ...shown().actions, steer: no("a permission is pending: decide it first"), permission: act("roundhouse agent permission r1 --request p1 --generation g1 --allow-once|--allow-session|--deny") } });
 		const c = ctx(waiting);
 		let nav = keys(start(dashboard()), ["i", "p"], c);
-		expect(nav.session).toMatchObject({ mode: "permit", request: "p1", generation: "g1", choices: ["allow-once", "allow-session", "deny"] });
-		nav = keys(nav, ["down", "down"], c);
+		expect(nav.session).toMatchObject({ mode: "permit", request: "p1", generation: "g1", choices: ["allow-once", "allow-session", "deny"], pick: null });
+		// nothing is preselected: Enter before a choice sends nothing, whatever the first scope is
+		const early = press(nav, { name: "return" }, c);
+		expect([early.effect, early.nav.session.mode, early.nav.session.error]).toEqual([undefined, "permit", "Choose with ↑↓ first: nothing was sent."]);
+		// PgDn Home End scroll the request's text, choosing nothing
+		for (const k of ["pagedown", "home", "end"]) expect(press(nav, { name: k }, c)).toMatchObject({ scroll: k === "pagedown" ? { pages: 1 } : k === "home" ? "start" : "end", nav: { session: { pick: null } } });
+		nav = keys(nav, ["down", "down", "down"], c);
 		expect(press(nav, { name: "return" }, c).effect).toMatchObject({ kind: "permit", request: "p1", choice: "deny", generation: "g1" });
+		// Cancel, the row after the scopes (↑ from none reaches it): Enter there returns to the details, nothing sent
+		const cancel = keys(early.nav, ["up"], c);
+		expect(cancel.session).toMatchObject({ pick: 3, error: null });
+		const out = press(cancel, { name: "return" }, c);
+		expect([out.effect, out.nav.session.mode]).toEqual([undefined, "details"]);
+		expect(keys(nav, ["down"], c).session.pick).toBe(3); // deny → Cancel, then round to the first scope
+		expect(keys(nav, ["down", "down"], c).session.pick).toBe(0);
 		// a Tern session's approvals are decided in its tab: unsupported, nothing sent
 		const tern = ctx(shown({ host: "tern", actions: { ...shown().actions, permission: no("its tool approvals are decided in its Tern tab (roundhouse agent open)", true) } }));
 		expect(press(keys(start(dashboard()), ["i"], tern), { name: "p", sequence: "p" }, tern).nav.session.error).toBe("Permit or deny: its tool approvals are decided in its Tern tab (roundhouse agent open)");
@@ -102,8 +114,22 @@ describe("the session overlay's actions", () => {
 
 		// a request id reused by a relaunched omp: the decision stays bound to the generation it was opened on
 		const g1 = ctx(waiting({}));
-		nav = keys(start(dashboard()), ["i", "p"], g1);
+		nav = keys(start(dashboard()), ["i", "p", "down"], g1); // a scope chosen on purpose: none is preselected
 		expect(press(nav, { name: "return" }, ctx(waiting({ generation: "g2" }))).effect).toMatchObject({ kind: "permit", request: "p1", generation: "g1" });
+	});
+
+	test("below the floor q never quits from under a steer's draft; Ctrl+C always does", () => {
+		const c = ctx(shown());
+		const q = { name: "q", sequence: "q" }, ctrlC = { name: "c", ctrl: true };
+		const steer = keys(start(dashboard()), ["i", "s", { name: "paste", sequence: "line one\nline two" }], c);
+		expect([mayQuit(steer, q), mayQuit(steer, ctrlC)]).toEqual([false, true]);
+		expect(draftOf(steer, P, steerDraft("r1")).text).toBe("line one\nline two");
+		expect(mayQuit(keys(steer, ["escape"], c), q)).toBe(true); // the details: no field to type into
+		// PgUp PgDn Home End scroll the draft from any focus, never typing or sending
+		for (const n of [steer, keys(steer, ["tab"], c)]) {
+			const out = press(n, { name: "pageup" }, c);
+			expect([out.scroll, out.effect, draftOf(out.nav, P, steerDraft("r1")).text]).toEqual([{ pages: -1 }, undefined, "line one\nline two"]);
+		}
 	});
 
 	test("the next waiting agent is the one after the session shown, wrapping; none says so", () => {
