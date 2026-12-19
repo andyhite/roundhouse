@@ -1,7 +1,8 @@
 // The shared views over the daemon's real socket, in this process (the socket's framing and ordering are the point):
 // two clients subscribed through src/daemon/client.ts see the same pushed changes; `roundhouse projects status`
-// prints them; a client watching across a daemon replaced by another instance reports a new generation. The registry,
-// loops and repo reads are fakes: what each decides is in test/src/views/service.test.js.
+// prints them; a client watching across a daemon replaced by another instance reports a new generation; a Project
+// snapshot over the frame limit, at subscribe or at a fresh snapshot, frees its slot on a Dashboard's connection. The
+// registry, loops and repo reads are fakes: what each decides is in test/src/views/service.test.js.
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -9,9 +10,18 @@ import { connect } from "../../../src/daemon/client.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
 import { main as projects } from "../../../src/projects/projects.ts";
 import { subscribe, watchViews } from "../../../src/views/client.ts";
+import { issueTree } from "../../../src/tower/issues.ts";
+import { ballastRepo, NOW, trimmedIssues } from "../../support/graph-fixture.js";
 import { makeViews } from "../../../src/views/service.ts";
 
-const A = "11111111-1111-4111-8111-111111111111";
+const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222";
+// B's repo: the Graph study's project, whose Project view is over the frame limit when big (an issue an epic offers as
+// external carries its whole title) and small otherwise; its Dashboard view (no details) stays small either way.
+function beta(big) {
+	const t = trimmedIssues();
+	t.open.find((i) => i.short_id === "q1").title = big ? "y".repeat(2_000_000) : "small";
+	return { ...ballastRepo(issueTree), dir: "/x/beta", issues: issueTree(t.open, t.closed, t.queue, NOW, 3) };
+}
 let cleanup = [];
 afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = []; });
 
@@ -78,5 +88,54 @@ describe("shared views over the socket", () => {
 		ac.abort();
 		await done;
 		expect(seen).toEqual([["snapshot", "aaaaaaaa-0000-4000-8000-000000000001"], ["generation", "bbbbbbbb-0000-4000-8000-000000000002"]]);
+	});
+
+	test("Project snapshots over the frame limit, at subscribe or at a fresh snapshot, free their slots on a Dashboard's connection", async () => {
+		const env = home();
+		let big = true;
+		const member = (id, i) => ({ id, name: null, slots: 2, host: "tern", added: "x", shown: i ? "beta" : "alpha", path: i ? "/x/beta" : "/x/alpha", status: "ok", why: null, intent: null });
+		const views = makeViews({
+			instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000,
+			list: async () => ({ revision: 1, projects: [member(A, 0), member(B, 1)] }),
+			loops: async () => ({ loops: [{ id: A, ...structuredClone(loop) }, { id: B, ...structuredClone(loop) }] }),
+			read: async (path) => (path === "/x/beta" ? beta(big) : { dir: "/x/alpha", name: "alpha", listed: true, status: null, error: null, waiting: [] }),
+			act: async () => ({}),
+		});
+		const d = await startDaemon({ env, release: "1.0.0", instance: "aaaaaaaa-0000-4000-8000-000000000001", methods: views.methods });
+		expect(d.code).toBe(0);
+		cleanup.push(async () => { views.close(); await d.stop(); });
+		await views.start();
+		await views.refreshAll();
+		const c = await client(env);
+		cleanup.push(() => c.close());
+		let listeners = 0;
+		const onNotify = c.onNotify;
+		c.onNotify = (fn) => { listeners++; const off = onNotify(fn); return () => { listeners--; off(); }; };
+		const dashboard = await subscribe(c, { scope: "dashboard" }, () => {});
+		expect(dashboard.state().projects.map((p) => p.id)).toEqual([A, B]);
+		// at subscribe: the too-large error each time, more times than a connection has slots
+		for (let i = 0; i < 20; i++) {
+			const e = await subscribe(c, { scope: "project", id: B }, () => {}).then(() => null, (x) => x);
+			expect([e?.kind, e?.message, e?.next]).toEqual(["too-large", "the answer is over the frame limit", "Ask for a narrower scope."]);
+		}
+		expect([views.subscriptions(), listeners]).toEqual([1, 1]);
+		// at a fresh snapshot: B grows while subscribed, its change is too large to push, so it reads afresh and is refused
+		const failed = [];
+		for (let i = 0; i < 20; i++) {
+			big = false; await views.refresh(B);
+			const q = await subscribe(c, { scope: "project", id: B }, () => {}, (e) => failed.push(e.kind)); // keeps the connection
+			expect(q.state().projects.map((p) => p.id)).toEqual([B]);
+			big = true; await views.refresh(B);
+			await until(() => failed.length === i + 1);
+		}
+		expect(failed).toEqual(Array(20).fill("too-large"));
+		await until(() => views.subscriptions() === 1);
+		expect(listeners).toBe(1);
+		// a valid Project still subscribes, and the Dashboard still follows
+		const p = await subscribe(c, { scope: "project", id: A }, () => {});
+		expect([p.state().projects.map((x) => x.id), views.subscriptions(), listeners]).toEqual([[A], 2, 2]);
+		loop.observed.act = "running"; await views.refresh(A);
+		await until(() => dashboard.state().projects.find((x) => x.id === A).loop.observed.act === "running");
+		loop.observed.act = null;
 	});
 });

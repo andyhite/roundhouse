@@ -6,7 +6,8 @@
 //   what arrives meanwhile is held and applied after it only if it is newer than it (a snapshot's answer and the changes
 //   after it can arrive in either order); a gap or reset among them, or more than HELD_MAX of them, reads afresh again;
 // - a fresh snapshot that fails while the connection stays open (a timeout, an invalid or too-large answer) ends the
-//   subscription and is reported (onFail), never left as a view that silently stops following;
+//   subscription, on the daemon too (views.unsubscribe, so its slot on a shared connection is free again), and is
+//   reported (onFail), never left as a view that silently stops following;
 // - a closed connection (the daemon stopped, restarted or was replaced) is reconnected and subscribed again: the new
 //   snapshot replaces everything, and an instance other than the last one's is reported as a new generation, so
 //   nothing decided on the old daemon's views (a basis) carries over. A too-large answer ends the watch: the scope
@@ -86,6 +87,7 @@ export async function subscribe(conn: Connection, scope: ScopeParams, onState: (
 			} catch (e) {
 				if (ended) return;
 				dispose();
+				void conn.call("views.unsubscribe", { sub }).catch(() => {}); // refused when the daemon already ended it (too-large)
 				onFail(e instanceof DaemonError ? e : new DaemonError("invalid", e instanceof Error ? e.message : String(e)));
 			} finally { resyncing = false; }
 		})();

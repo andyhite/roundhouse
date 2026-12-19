@@ -25,7 +25,9 @@ export type Access = "read" | "write" | "lifecycle";
 // the frame limit), onClose and onDrain register what to do when it closes or its backlog has gone out.
 export interface Conn { id: number; notify: (method: string, params: Record<string, unknown>) => boolean; onClose: (fn: () => void) => () => void; onDrain: (fn: () => void) => void }
 export interface Session { hello: Hello; protocol: number; conn: Conn }
-export interface Method { access: Access; run: (params: Record<string, unknown>, session: Session) => unknown }
+// unsent: the answer run returned was over the frame limit, so the client got a too-large error instead: whatever run
+// registered for that answer (a subscription the client never learns the id of) is released here.
+export interface Method { access: Access; run: (params: Record<string, unknown>, session: Session) => unknown; unsent?: (result: unknown, session: Session) => void }
 
 export interface DaemonDeps {
 	env?: NodeJS.ProcessEnv;
@@ -100,22 +102,24 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 		let session: Session | null = null;
 		let ended = false; // after a closing error nothing more is read or written
 		const timer = setTimeout(() => { if (!session) socket.destroy(); }, helloTimeout);
-		const send = (frame: Response | Notification, close = false) => {
+		// "replaced": an answer over the frame limit went out as a too-large error instead
+		const send = (frame: Response | Notification, close = false): false | "sent" | "replaced" => {
 			if (ended || socket.destroyed) return false;
-			let text: string;
+			let text: string, sent: "sent" | "replaced" = "sent";
 			try { text = encode(frame); } catch (e) {
 				log(`didn't send a frame: ${e instanceof Error ? e.message : String(e)}`);
 				if (!("id" in frame)) return false;
 				text = encode(errorResponse(frame.id, rpcError("too-large", "the answer is over the frame limit", "Ask for a narrower scope.")));
+				sent = "replaced";
 			}
 			if (close) { ended = true; clearTimeout(timer); socket.end(text); } else socket.write(text);
-			return true;
+			return sent;
 		};
 		const write = (frame: Response, close = false) => { send(frame, close); };
 		const fail = (id: Id | null, e: RpcError, close = false) => write(errorResponse(id, e), close);
 		const conn: Conn = {
 			id: ++conns,
-			notify: (method, params) => !ended && !socket.destroyed && socket.writableLength <= maxBuffer && send({ jsonrpc: "2.0", method, params }),
+			notify: (method, params) => !ended && !socket.destroyed && socket.writableLength <= maxBuffer && send({ jsonrpc: "2.0", method, params }) === "sent",
 			onClose: (fn) => { if (socket.destroyed) { fn(); return () => {}; } closers.add(fn); return () => { closers.delete(fn); }; },
 			onDrain: (fn) => { if (socket.writableLength === 0) setImmediate(fn); else socket.once("drain", fn); },
 		};
@@ -143,11 +147,14 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 			const m = table[method];
 			if (!m) { fail(id, rpcError("method", `no method ${method}`)); return; }
 			if (m.access === "write" && session.hello.role !== "writer") { fail(id, rpcError("refused", `${method} changes state: connect as a writer`)); return; }
-			try { write({ jsonrpc: "2.0", id, result: await m.run(params, session) }); } catch (e) {
+			let result: unknown;
+			try { result = await m.run(params, session); } catch (e) {
 				if (e instanceof MethodError) { log(`${method} refused: ${e.error.data.kind}`); fail(id, e.error); return; }
 				log(`${method} failed: ${e instanceof Error ? e.message : String(e)}`);
 				fail(id, rpcError("internal", `${method} failed`, "See roundhouse daemon logs."));
+				return;
 			}
+			if (send({ jsonrpc: "2.0", id, result }) === "replaced") m.unsent?.(result, session);
 		});
 		socket.on("data", (chunk: Buffer) => {
 			if (!ended && reader.push(chunk) === "overflow") { log("closed a connection: a frame over the size limit"); fail(null, rpcError("too-large", `a frame is over ${MAX_FRAME} bytes`), true); }

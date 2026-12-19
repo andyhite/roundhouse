@@ -12,7 +12,9 @@
 //   a notify the connection refuses (more than its buffer bound waiting: a slow client) marks the subscription behind,
 //   sends it nothing more, and once its backlog has gone out sends views.reset { sub, instance, reason }; the client
 //   then asks views.snapshot. A client that sees a seq gap does the same; a reconnect subscribes again; a snapshot's
-//   instance tells it the daemon was replaced. A subscription ends with its connection.
+//   instance tells it the daemon was replaced. A subscription ends with its connection, on views.unsubscribe, or when
+//   its snapshot (views.subscribe's or views.snapshot's) is over the frame limit: the client gets the too-large error
+//   and the subscription's slot is free again, its connection's other subscriptions untouched.
 // - A Project subscription gets that project's details (issues, decisions); a Dashboard one gets every project without
 //   them. Transcripts are in no view: views.detail reads one session's for one project, on demand.
 // - views.act { id, action, basis, op? } takes a loop action only from a current view: basis must be the one the
@@ -204,8 +206,13 @@ export function makeViews(deps: ViewsDeps) {
 		if (!entries.has(p.id)) throw new MethodError(rpcError("refused", `${p.id} isn't a registered project`, "List the projects to see their ids."));
 		return p.id;
 	};
+	// A subscription and its close callback go together: on unsubscribe, and when its snapshot was over the frame limit
+	// (the client got too-large and holds no subscription; asking again gets the same answer), so a connection shared with
+	// a Dashboard keeps its slots for the subscriptions that live.
+	const end = (sub: Sub) => { subs.delete(sub.id); sub.release(); };
+	const unsent = (r: unknown, s: Session) => { const sub = isRecord(r) && typeof r.sub === "string" ? subs.get(r.sub) : undefined; if (sub && sub.sink.id === s.conn.id) end(sub); };
 	const methods: Record<string, Method> = {
-		"views.subscribe": { access: "read", run: async (p, s) => {
+		"views.subscribe": { access: "read", unsent, run: async (p, s) => {
 			const scope: Scope = p.scope === "dashboard" ? { kind: "dashboard" } : p.scope === "project" && isUuid(p.id) ? { kind: "project", id: p.id } : (() => { throw bad("scope must be dashboard, or project with a project's id"); })();
 			await start();
 			if (scope.kind === "project") await projectId(p);
@@ -215,8 +222,8 @@ export function makeViews(deps: ViewsDeps) {
 			sub.release = s.conn.onClose(() => subs.delete(sub.id));
 			return snapshotOf(sub);
 		} },
-		"views.snapshot": { access: "read", run: (p, s) => { const sub = own(p, s); sub.behind = false; return snapshotOf(sub); } },
-		"views.unsubscribe": { access: "read", run: (p, s) => { const sub = own(p, s); subs.delete(sub.id); sub.release(); return { sub: sub.id }; } },
+		"views.snapshot": { access: "read", unsent, run: (p, s) => { const sub = own(p, s); sub.behind = false; return snapshotOf(sub); } },
+		"views.unsubscribe": { access: "read", run: (p, s) => { const sub = own(p, s); end(sub); return { sub: sub.id }; } },
 		"views.detail": { access: "read", run: async (p) => {
 			await start();
 			const id = await projectId(p);

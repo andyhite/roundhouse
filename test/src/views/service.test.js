@@ -496,6 +496,31 @@ describe("shared views", () => {
 		expect(d.state().projects.find((p) => p.id === B).loop.observed.act).toBe("b19");
 	});
 
+	test("Project subscriptions whose fresh snapshot fails on a Dashboard's connection, past the per-connection limit, leave only the Dashboard registered and still fed", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), dash = [];
+		const d = await subscribe(c.conn, { scope: "dashboard" }, (s) => dash.push(s.seq));
+		const base = c.held(), call = c.conn.call, failed = [];
+		for (let i = 0; i < 20; i++) {
+			const q = await subscribe(c.conn, { scope: "project", id: B }, () => {}, (e) => failed.push(e.kind)); // onFail keeps the connection
+			c.conn.call = async (method, params) => { if (method === "views.snapshot" && params.sub === q.sub) throw new DaemonError("unavailable", "views.snapshot got no answer in 2000 ms"); return call(method, params); };
+			c.lose(2); // the Dashboard's and q's
+			w.loops[B].observed.act = `a${i}`; await v.refresh(B); // lost
+			w.loops[B].observed.act = `b${i}`; await v.refresh(B); // a gap: both ask for a snapshot, q's fails
+			await flush();
+			c.conn.call = call;
+		}
+		expect(failed).toEqual(Array(20).fill("unavailable"));
+		expect([c.held(), v.subscriptions()]).toEqual([base, 1]);
+		const p = await subscribe(c.conn, { scope: "project", id: A }, () => {});
+		expect(p.state().projects.map((x) => x.id)).toEqual([A]);
+		const before = dash.length;
+		w.loops[A].observed.act = "running"; await v.refresh(A); await flush();
+		expect(dash.length).toBe(before + 1);
+		expect(d.state().projects.map((x) => x.loop.observed.act)).toEqual(["running", "b19"]);
+	});
+
 	test("a watch over many reconnects keeps only the current connection's close and abort listeners", async () => {
 		const w = world(), v = w.make();
 		await v.start(); await flush();
