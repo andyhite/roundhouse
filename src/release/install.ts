@@ -6,7 +6,9 @@
 //                  lists; unpack it into releases/.staging.<pid>, smoke-test the release's own Bun and --version with no
 //                  PATH of yours, promote it to releases/<version> (immutable: the same version with other contents is
 //                  refused), write the launcher (executable once in place), then point previous at the old current and
-//                  current at it. Any refusal or failure leaves current as it was. The launcher is checked first (launcherPlan): install refuses, changing
+//                  current at it, under an activation record (ACTIVATION) that a failure or kill between the two leaves
+//                  undone (recover): previous never names the old current while current still does. Any refusal or
+//                  failure leaves current and previous as they were. The launcher is checked first (launcherPlan): install refuses, changing
 //                  nothing, rather than replace a link, a folder or a file it didn't write; so it does when current is
 //                  there but isn't a pointer to releases/<version> (pointer). Exit 75 while another install or gc holds
 //                  the installation's lock.
@@ -16,6 +18,7 @@
 //                  process, and only its own pinned session prompt link. Refuses, removing nothing, while current or
 //                  previous is there but isn't a pointer. Keeps anything else under releases/ and prompts/roundhouse/.
 //                  Not on Windows.
+// install and gc first undo an activation a kill interrupted (recover), under the lock, before anything else.
 // main(deps) returns the exit code, printing through stdout/stderr.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, type Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -46,6 +49,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		stdout(i.releases.length ? `installed at ${root}: current ${i.current ?? "none"}, previous ${i.previous ?? "none"}, releases ${i.releases.join(", ")}` : `installed: nothing at ${root}`);
 		for (const p of i.problems) stdout(`problem: ${p}; ${FIX_POINTER}`);
 		stdout(`launcher: ${i.launcher}${i.launcherWritten ? "" : " (not written)"}`);
+		if (i.activating) stdout(`activation: interrupted (${ACTIVATION} is left); the next install or gc puts previous back`);
 		if (s.inUse) for (const [v, pids] of Object.entries(s.inUse)) stdout(`in use: ${v} by pid ${pids.join(", ")}`);
 		return 0;
 	}
@@ -57,6 +61,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	const lock = await fileLock(join(root, "install.lock"), Bun.which, platform);
 	if (!("release" in lock)) { stderr(lock.code === 75 ? "roundhouse install: another install or gc is running on this installation; nothing changed" : `roundhouse install: couldn't lock ${root}: ${"error" in lock ? lock.error : lock.code}`); return lock.code === 75 ? 75 : 1; }
 	try {
+		recover(root, platform);
 		if (sub === "gc") return await gc(root, env, run, platform, pid, stdout, stderr);
 		const keyFiles: string[] = [], rest: string[] = [];
 		for (let i = 1; i < argv.length; i++) { if (argv[i] === "--trust-key" && argv[i + 1]) keyFiles.push(argv[++i] ?? ""); else rest.push(argv[i] ?? ""); }
@@ -115,8 +120,19 @@ async function install(dir: string, { root, text, keys, env, run, platform, arch
 	const bin = dirname(launcher), tmp = new RegExp(`^${basename(launcher).replaceAll(".", "\\.")}\\.(\\d+)\\.[0-9a-f]{6}\\.tmp$`);
 	for (const n of existsSync(bin) ? readdirSync(bin) : []) { const p = tmp.exec(n)?.[1]; if (p && !pidAlive(Number(p))) rmSync(join(bin, n), { force: true }); }
 	if (cur !== index.version) {
-		if (cur) point(root, "previous", cur, platform);
-		point(root, "current", index.version, platform);
+		if (cur) {
+			// A broken previous ({error}) goes in as written: recover can't restore it, so a failure leaves the record and gc refuses until someone looks.
+			atomicWrite(join(root, ACTIVATION), `${JSON.stringify({ to: index.version, previous: pointer(root, "previous", platform) })}\n`);
+			try {
+				point(root, "previous", cur, platform);
+				point(root, "current", index.version, platform);
+			} catch (e) {
+				// An undo that fails too leaves the record, which the next install or gc finishes.
+				try { recover(root, platform); } catch {}
+				throw e;
+			}
+			rmSync(join(root, ACTIVATION));
+		} else point(root, "current", index.version, platform);
 	}
 	const prev = pointer(root, "previous", platform);
 	const was = broken(prev) ? "unknown (see roundhouse install status)" : prev ?? "none";
@@ -174,6 +190,29 @@ export function point(root: string, name: "current" | "previous", version: strin
 	renameSync(fresh, join(root, name));
 }
 
+// The activation in progress: the release becoming current and what previous named before. Written before previous
+// switches and removed once current has, so a failure or kill between the two can't leave both naming the old current,
+// which would let gc remove the one rollback release for a release never activated.
+const ACTIVATION = "activation.json";
+
+// Undoes an activation that didn't finish: previous goes back to what it was (or away, when there was none) unless
+// current reached the new release, then the record goes. Idempotent, so a kill during it is undone the next time.
+// A record that isn't one fails closed: nothing is decided on it.
+function recover(root: string, platform: NodeJS.Platform): void {
+	const file = join(root, ACTIVATION);
+	let text: string;
+	try { text = readFileSync(file, "utf8"); } catch (e) { if (errCode(e) === "ENOENT") return; throw e; }
+	let rec: unknown;
+	try { rec = JSON.parse(text); } catch {}
+	const to = typeof rec === "object" && rec !== null && "to" in rec ? rec.to : undefined, prev = typeof rec === "object" && rec !== null && "previous" in rec ? rec.previous : undefined;
+	if (typeof to !== "string" || !VERSION.test(to) || (prev !== null && (typeof prev !== "string" || !VERSION.test(prev)))) throw new Error(`${file} isn't an activation record install wrote, so which release previous should name is unknown; move it aside and run again`);
+	if (pointer(root, "current", platform) !== to) {
+		if (prev) point(root, "previous", prev, platform);
+		else rmSync(join(root, platform === "win32" ? "previous.txt" : "previous"), { force: true });
+	}
+	rmSync(file);
+}
+
 function installed(root: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
 	let releases: string[] = [];
 	try { releases = readdirSync(join(root, "releases")).filter((n) => VERSION.test(n)).sort(); } catch {}
@@ -181,7 +220,7 @@ function installed(root: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platfo
 	const current = pointer(root, "current", platform), previous = pointer(root, "previous", platform);
 	// A pointer to a release that isn't there is as unknown as a broken one: what was meant to be kept can't be told.
 	const problems = ([["current", current], ["previous", previous]] as const).flatMap(([n, p]) => (broken(p) ? [p.error] : p && !existsSync(join(root, "releases", p)) ? [`${join(root, platform === "win32" ? `${n}.txt` : n)} names releases/${p}, which isn't installed`] : []));
-	return { root, current: broken(current) ? null : current, previous: broken(previous) ? null : previous, problems, releases, launcher, launcherWritten: existsSync(launcher) };
+	return { root, current: broken(current) ? null : current, previous: broken(previous) ? null : previous, problems, releases, launcher, launcherWritten: existsSync(launcher), activating: existsSync(join(root, ACTIVATION)) };
 }
 
 // Why releases/<v> isn't provably a release install wrote, or null when it is: a real folder (not a link) whose

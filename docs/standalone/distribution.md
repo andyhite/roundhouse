@@ -169,6 +169,10 @@ exists; until then an install names its key with `--trust-key`. Differences from
 - Activation: the launcher is written (its mode set before its rename) before `previous` and `current` switch, so a
   failed write or switch leaves the old release current and runnable, and a retry rewrites an identical launcher that
   isn't executable. A root a `.cmd` launcher can't quote is refused before anything is made.
+- The two renames run under `activation.json` (the release being activated and what `previous` named), written before
+  `previous` switches and removed once `current` has. A failure between them puts `previous` back; a kill there is undone
+  by the next `install` or `install gc` under the lock, before gc decides anything. Unlike the rehearsal's kill (above),
+  `previous` never ends up equal to `current` with the older known-good left for gc to remove.
 - Session prompts: an installed release's sessions run `/roundhouse-next@<version>`, linked by the omp harness under
   `~/.omp/agent/prompts/roundhouse/`, so two loops on two releases each run their own prompt. A checkout keeps
   `/roundhouse-next`. Sessions' PATH also carries the loop's Bun folder, so `bin/roundhouse` runs on the pinned Bun.

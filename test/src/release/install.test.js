@@ -5,7 +5,7 @@
 // test/integration/release.test.js installs real built releases.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runCommand } from "../../../src/runtime/command.ts";
@@ -121,7 +121,7 @@ describe("roundhouse install's activation: the launcher is in place before curre
 	const steps = [
 		...(process.getuid?.() === 0 ? [] : [["the launcher's write (its folder unwritable)", () => { writeFileSync(launcher, older, { mode: 0o755 }); chmodSync(dirname(launcher), 0o555); }, () => chmodSync(dirname(launcher), 0o755), "permission denied", [["releases/1.0.0", null], older]]]),
 		["the previous switch", () => mkdirSync(join(root, ".previous.new")), () => rmSync(join(root, ".previous.new"), { recursive: true }), ".previous.new", [["releases/1.0.0", null], "new"]],
-		["the current switch", () => mkdirSync(join(root, ".current.new")), () => rmSync(join(root, ".current.new"), { recursive: true }), ".current.new", [["releases/1.0.0", "releases/1.0.0"], "new"]],
+		["the current switch", () => mkdirSync(join(root, ".current.new")), () => rmSync(join(root, ".current.new"), { recursive: true }), ".current.new", [["releases/1.0.0", null], "new"]],
 	];
 	for (const [name, inject, clear, says, [left, text]] of steps) test(`a failure at ${name} leaves current on the old release, which the launcher still runs; a retry finishes`, async () => {
 		const [a, b] = [await release("1.0.0"), await release("1.0.1")];
@@ -277,5 +277,82 @@ describe("roundhouse install gc", () => {
 			chmodSync(file, 0);
 			try { expect(pointer(root, "current", "win32")).toEqual({ error: expect.stringContaining("can't be read") }); } finally { chmodSync(file, 0o644); }
 		}
+	});
+});
+
+// gc and status as the CLI runs them, with no live process running any release.
+async function cli(...argv) {
+	const out = [], err = [];
+	const code = await main({ argv: ["install", ...argv], cwd: T, env, run: () => Promise.resolve({ code: 0, out: "", err: "" }), trusted, stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
+	return { code, out: out.join("\n"), err: err.join("\n") };
+}
+const record = () => join(root, "activation.json");
+
+describe("roundhouse install keeps the rollback release when an activation fails or is interrupted", () => {
+	test("A, B, then C failing at the current switch: previous stays A, gc before the retry keeps it, the retry makes B previous", async () => {
+		const [a, b, c] = [await release("1.0.0"), await release("1.0.1"), await release("1.0.2")];
+		expect((await install(a)).code).toBe(0);
+		expect((await install(b)).code).toBe(0);
+		mkdirSync(join(root, ".current.new"));
+		expect(await install(c)).toMatchObject({ code: 1, err: expect.stringContaining(".current.new") });
+		expect([...pointers(), existsSync(record())]).toEqual(["releases/1.0.1", "releases/1.0.0", false]);
+		expect(await cli("gc")).toMatchObject({ code: 0, out: "kept 1.0.0 (previous)\nkept 1.0.1 (current)\nremoved 1.0.2" });
+		rmSync(join(root, ".current.new"), { recursive: true });
+		expect((await install(c)).code).toBe(0);
+		expect([...pointers(), existsSync(record())]).toEqual(["releases/1.0.2", "releases/1.0.1", false]);
+		expect(launches()).toBe("1.0.2");
+		expect((await cli("gc")).out).toBe("removed 1.0.0\nkept 1.0.1 (previous)\nkept 1.0.2 (current)");
+	});
+
+	// What a kill between the previous and current switches leaves: C promoted, its record, previous already on B.
+	async function interrupted() {
+		const [a, b, c] = [await release("1.0.0"), await release("1.0.1"), await release("1.0.2")];
+		for (const d of [a, b, c]) expect((await install(d)).code).toBe(0);
+		symlinkSync("releases/1.0.1", join(root, ".x")); renameSync(join(root, ".x"), join(root, "current"));
+		symlinkSync("releases/1.0.1", join(root, ".x")); renameSync(join(root, ".x"), join(root, "previous"));
+		writeFileSync(record(), JSON.stringify({ to: "1.0.2", previous: "1.0.0" }));
+		return c;
+	}
+
+	test("an interrupted activation is reported by status and undone by gc before it decides, keeping A", async () => {
+		await interrupted();
+		expect((await cli("status")).out).toContain("activation: interrupted");
+		expect(await cli("gc")).toMatchObject({ code: 0, out: "kept 1.0.0 (previous)\nkept 1.0.1 (current)\nremoved 1.0.2" });
+		expect([...pointers(), existsSync(record())]).toEqual(["releases/1.0.1", "releases/1.0.0", false]);
+	});
+
+	test("an interrupted activation is undone by the retry, which then activates C over B", async () => {
+		const c = await interrupted();
+		expect((await install(c)).code).toBe(0);
+		expect([...pointers(), existsSync(record())]).toEqual(["releases/1.0.2", "releases/1.0.1", false]);
+	});
+
+	test("a record left after current switched only goes: the activation finished", async () => {
+		const [a, b] = [await release("1.0.0"), await release("1.0.1")];
+		expect((await install(a)).code).toBe(0);
+		expect((await install(b)).code).toBe(0);
+		writeFileSync(record(), JSON.stringify({ to: "1.0.1", previous: null }));
+		expect((await cli("gc")).code).toBe(0);
+		expect([...pointers(), existsSync(record())]).toEqual(["releases/1.0.1", "releases/1.0.0", false]);
+	});
+
+	test("a record from a first upgrade (no previous before) takes previous away again", async () => {
+		const [a, b] = [await release("1.0.0"), await release("1.0.1")];
+		expect((await install(a)).code).toBe(0);
+		expect((await install(b)).code).toBe(0);
+		symlinkSync("releases/1.0.0", join(root, ".x")); renameSync(join(root, ".x"), join(root, "current"));
+		writeFileSync(record(), JSON.stringify({ to: "1.0.1", previous: null }));
+		expect((await cli("gc")).out).toBe("kept 1.0.0 (current)\nremoved 1.0.1");
+		expect(pointers()).toEqual(["releases/1.0.0", null]);
+	});
+
+	test("a record that isn't one stops gc and install, removing and switching nothing", async () => {
+		const [a, b] = [await release("1.0.0"), await release("1.0.1")];
+		expect((await install(a)).code).toBe(0);
+		writeFileSync(record(), "{\"to\":\"x\"}");
+		const g = await cli("gc");
+		expect([g.code, g.err]).toEqual([1, expect.stringContaining("isn't an activation record")]);
+		expect((await install(b)).code).toBe(1);
+		expect([...pointers(), readdirSync(join(root, "releases")), existsSync(record())]).toEqual(["releases/1.0.0", null, ["1.0.0"], true]);
 	});
 });
