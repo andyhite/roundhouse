@@ -11,12 +11,18 @@
 //   the form was opened for: a checkout that moved, was replaced or was removed since is refused before anything is written.
 //   A failed one reopens the form on the project's view now, the check typed kept, with why; one no longer listed or set up
 //   says so and quotes the check.
-// Each answers the lines to show: a notice, or a dialog (the preview, a bulk's per-project results).
+// - settings: Project settings…, the project as projects.list answers it now, with that registry revision;
+// - set: its save, `roundhouse projects set <id> --revision N …` (the edited settings alone): a registry changed since the
+//   form opened is refused stale, nothing changed, as is a path whose checkout doesn't hold the project's identity; a
+//   refusal reopens the form on the registry now, the edits kept, with why. A saved slot count reaches a running loop as
+//   the CLI's own does;
+// - sync: Sync now, `roundhouse sync --checkout <id>` in the project's checkout (refused there if it isn't that project now).
+// Each answers the lines to show: a notice, or a dialog (the preview, a bulk's per-project results, the settings form).
 import { DaemonError, type Connection } from "../../src/daemon/client.ts";
 import type { RunCommand } from "../../src/runtime/command.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { ProjectView } from "../../src/views/model.ts";
-import { resultsDialog, setupDialog, startDialog, type Dialog, type Op } from "./dashboard.ts";
+import { resultsDialog, settingsDialog, setupDialog, startDialog, type Dialog, type Member, type Op } from "./dashboard.ts";
 
 export interface OpsDeps {
 	write: () => Promise<Connection>; // a writer connection to the daemon
@@ -38,6 +44,16 @@ const revision = async (c: Connection): Promise<{ revision: number; order: strin
 	if (!isRecord(l) || typeof l.revision !== "number" || !Array.isArray(l.projects)) throw new Error("the daemon's projects.list answer isn't one");
 	return { revision: l.revision, order: l.projects.map((p) => (isRecord(p) && typeof p.id === "string" ? p.id : "")) };
 };
+// A project as projects.list answers it, with the registry's revision; null when it isn't listed.
+const listed = async (c: Connection, id: string): Promise<{ revision: number; m: Member } | null> => {
+	const l = await c.call("projects.list");
+	if (!isRecord(l) || typeof l.revision !== "number" || !Array.isArray(l.projects)) throw new Error("the daemon's projects.list answer isn't one");
+	const p: unknown = l.projects.find((x) => isRecord(x) && x.id === id);
+	if (!isRecord(p)) return null;
+	const str = (v: unknown) => (typeof v === "string" ? v : null);
+	return { revision: l.revision, m: { shown: str(p.shown) ?? id, name: str(p.name), path: str(p.path), slots: typeof p.slots === "number" ? p.slots : null, host: str(p.host) } };
+};
+const firstLine = (r: { code: number; out: string; err: string }) => (r.err.trim() || r.out.trim() || `exit ${r.code}`).split("\n")[0] ?? "";
 
 export async function runOp(op: Op, deps: OpsDeps): Promise<Done> {
 	try {
@@ -97,6 +113,21 @@ export async function runOp(op: Op, deps: OpsDeps): Promise<Done> {
 				const now = deps.view(op.id), setup = now?.summary?.setup ?? null;
 				return now && setup && now.settings.path ? { dialog: setupDialog(now, setup, now.settings.path, op.check, error) }
 					: { notice: `Set up ${op.name} failed: ${error} It is no longer listed or no longer needs setup; your check was: ${op.check}` };
+			}
+			case "settings": {
+				const at = await on(deps, (c) => listed(c, op.id));
+				return at ? { dialog: settingsDialog(op.id, at.m, at.revision) } : { notice: `${op.name} is no longer listed.` };
+			}
+			case "set": {
+				const r = await deps.run([...deps.roundhouse, "projects", "set", op.id, "--revision", String(op.revision), ...op.flags], { timeout: 60_000 });
+				if (r.code === 0) return { notice: r.out.trim().split("\n").join(" ") || `${op.name}: saved.` };
+				const error = firstLine(r).replace(/^roundhouse projects( set)?: /, "");
+				const at = await on(deps, (c) => listed(c, op.id));
+				return at ? { dialog: settingsDialog(op.id, at.m, at.revision, op.edits, error) } : { notice: `${op.name}'s settings weren't saved: ${error} It is no longer listed.` };
+			}
+			case "sync": {
+				const r = await deps.run([...deps.roundhouse, "sync", "--checkout", op.id], { cwd: op.dir, timeout: 600_000 });
+				return { notice: r.code === 0 ? `${op.name} synced: ${r.out.trim().split("\n").at(-1) ?? ""}.` : `${op.name}: Sync failed: ${firstLine(r).replace(/^roundhouse sync( stopped)?: /, "")}` };
 			}
 		}
 	} catch (e) {

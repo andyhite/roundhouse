@@ -24,8 +24,9 @@
 //   changed meanwhile is stale, never acted on. remove keeps its history and is refused while it has a loop or live
 //   work. move --before OTHER | --last. set --display-name NAME | --clear-name, --slots N (saved; a running loop runs
 //   that many from now on), --host tern|headless|none (the preference for future starts; a running loop keeps its
-//   host), --path DIR (the project's checkout moved there: only a checkout holding its identity). These start the
-//   daemon when none runs.
+//   host), --path DIR (the project's checkout moved there: only a checkout holding its identity), --revision N (the
+//   registry revision the change was decided on, as the Dashboard's Project settings sends it: another is stale, nothing
+//   changed; without it, the revision listed now). These start the daemon when none runs.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DaemonError, connect as daemonConnect, type ConnectOptions, type Connection } from "../daemon/client.ts";
@@ -40,7 +41,7 @@ import { subscribe, watchViews, type ScopeParams, type State } from "../views/cl
 import { ACTIONS } from "../views/model.ts";
 import { RegistryError, listProjects, parseTernKv, previewImport, readRegistry, type ImportPreview, type Listed } from "./registry.ts";
 
-export const USAGE = "usage: roundhouse projects list [--json] | status [ID|NAME] [--json] [--watch] | import [--kv FILE] [--apply DIGEST] [--json] | add <dir> [--name NAME] [--slots N] [--host tern|headless] [--json] | remove <project> [--json] | move <project> (--before <project> | --last) [--json] | set <project> [--display-name NAME | --clear-name] [--slots N] [--host tern|headless|none] [--path DIR] [--json]";
+export const USAGE = "usage: roundhouse projects list [--json] | status [ID|NAME] [--json] [--watch] | import [--kv FILE] [--apply DIGEST] [--json] | add <dir> [--name NAME] [--slots N] [--host tern|headless] [--json] | remove <project> [--json] | move <project> (--before <project> | --last) [--json] | set <project> [--display-name NAME | --clear-name] [--slots N] [--host tern|headless|none] [--path DIR] [--revision N] [--json]";
 // The Tern block's setup helpers (./project.ts), JSON for its pickers and dialogs.
 const HELPERS = ["candidates", "prepare", "check-move", "setup"];
 
@@ -206,7 +207,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 	}
 	if (sub === "add" || sub === "remove" || sub === "move" || sub === "set") {
 		const usage = (why: string) => { stderr(`roundhouse projects ${sub}: ${why}\n${USAGE}`); return 2; };
-		let target: string | undefined, json = false, name: string | null | undefined, slots: number | undefined, host: string | null | undefined, path: string | undefined, before: string | undefined, last = false;
+		let target: string | undefined, json = false, name: string | null | undefined, slots: number | undefined, host: string | null | undefined, path: string | undefined, before: string | undefined, last = false, expected: number | undefined;
 		for (let i = 0; i < rest.length; i++) {
 			const a = rest[i] ?? "", v = rest[i + 1];
 			if (a === "--json") json = true;
@@ -215,6 +216,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 			else if (a === "--slots" && (sub === "add" || sub === "set")) { if (!/^\d+$/.test(v ?? "")) return usage("--slots takes a whole number from 1 to 1000"); slots = Number(v); i++; }
 			else if (a === "--host" && (sub === "add" || sub === "set")) { if (!validHost(v) && !(v === "none" && sub === "set")) return usage(`--host takes tern or headless${sub === "set" ? " (none clears it)" : ""}`); host = v === "none" ? null : v; i++; }
 			else if (a === "--path" && sub === "set") { if (!v) return usage("--path takes the checkout's new folder"); path = v; i++; }
+			else if (a === "--revision" && sub === "set") { if (!/^\d+$/.test(v ?? "")) return usage("--revision takes the registry's revision, a whole number"); expected = Number(v); i++; }
 			else if (a === "--before" && sub === "move") { if (!v) return usage("--before takes the project to go before"); before = v; i++; }
 			else if (a === "--last" && sub === "move") last = true;
 			else if (!a.startsWith("-") && target === undefined) target = a;
@@ -235,7 +237,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 				}
 				const l = await c.call("projects.list");
 				if (!isRecord(l) || typeof l.revision !== "number" || !Array.isArray(l.projects)) throw new DaemonError("invalid", "the daemon's projects.list answer isn't one");
-				const listed = l.projects as Listed[], revision = l.revision; // the daemon's own listProjects
+				const listed = l.projects as Listed[], revision = expected ?? l.revision; // the daemon's own listProjects
 				const p = await resolveTarget({ ...deps, cwd }, listed, target), label = `${p.shown} (${short(p.id)})`;
 				if (sub === "remove") {
 					print(await c.call("projects.remove", { id: p.id, revision }), `Removed ${label} from the list. Its history stays; roundhouse projects add ${p.path ?? "<its folder>"} lists it again.`);

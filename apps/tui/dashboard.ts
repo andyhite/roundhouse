@@ -16,7 +16,8 @@ export type SortCol = (typeof SORTS)[number];
 export interface Sort { col: SortCol; desc: boolean }
 
 // What a dialog's choice or an input sends to the daemon (./actions.ts runs it). act and bulk carry the basis each project's
-// view showed when the dialog opened; preview asks for a start's dry run first, then a confirm of its own.
+// view showed when the dialog opened; preview asks for a start's dry run first, then a confirm of its own; settings reads
+// the registry for Project settings…, whose save (set) carries the revision it was read at; sync runs Sync now.
 export interface Target { id: string; name: string; basis: string }
 export type Op =
 	| { kind: "act"; action: Action; target: Target }
@@ -25,12 +26,21 @@ export type Op =
 	| { kind: "move"; id: string; name: string; to: number; order: string[] }
 	| { kind: "remove"; id: string; name: string }
 	| { kind: "add"; path: string }
-	| { kind: "setup"; id: string; name: string; dir: string; check: string; project: string };
+	| { kind: "setup"; id: string; name: string; dir: string; check: string; project: string }
+	| { kind: "settings"; id: string; name: string }
+	| { kind: "set"; id: string; name: string; revision: number; flags: string[]; edits: Partial<Settings> }
+	| { kind: "sync"; id: string; name: string; dir: string };
 export interface Choice { label: string; enabled: boolean; why: string | null; op?: Op; next?: Dialog }
+// Project settings…: a registry member's settings as the form edits them (host none: no preference).
+export const HOSTS = ["headless", "tern", "none"] as const;
+export interface Settings { name: string; path: string; slots: number; host: (typeof HOSTS)[number] }
+export const FIELDS = ["name", "path", "slots", "host", "save", "cancel"] as const;
 // top: the first of the lines' wrapped rows shown (PgUp PgDn Home End move it; sheetOf bounds it to the size drawn).
+// settings: at is the focused field (FIELDS); was is the member as projects.list answered it at revision, draft the form.
 export type Dialog =
 	| { kind: "choices"; title: string; lines: string[]; choices: Choice[]; at: number; top?: number }
-	| { kind: "input"; purpose: "add" | "find" | "setup"; title: string; lines: string[]; text: string; at: number; top?: number; setup?: Omit<Op & { kind: "setup" }, "check" | "kind"> };
+	| { kind: "input"; purpose: "add" | "find" | "setup"; title: string; lines: string[]; text: string; at: number; top?: number; setup?: Omit<Op & { kind: "setup" }, "check" | "kind"> }
+	| { kind: "settings"; title: string; lines: string[]; at: number; top?: number; id: string; name: string; revision: number; was: Settings; draft: Settings };
 
 // A dialog laid out on a cols×rows screen: the sheet's width, height and inner width; the rows of its lines shown (from
 // top, of total) and its controls (each choice; or the field, then Find's results), each wrapped into rows; the key hint.
@@ -41,10 +51,12 @@ export function sheetOf(d: Dialog, hits: string[], cols: number, rows: number): 
 	const w = Math.min(84, cols - 4), iw = w - 4;
 	const all = d.lines.flatMap((l) => wrap(l, iw));
 	const controls = d.kind === "choices" ? d.choices.map((c) => wrap(`${c.label}${c.enabled ? "" : ` — ${c.why ?? "not available now"}`}`, iw - 1))
+		: d.kind === "settings" ? settingsRows(d).map((l) => wrap(l, iw - 1))
 		: [wrap(`> ${d.text}▏`, iw), ...(d.purpose !== "find" ? [] : hits.length ? hits.map((h) => [fit(h, iw - 1)]) : [[d.text ? "Nothing matches." : "Type to find a project, session, queued or held issue."]])];
 	const fixed = controls.reduce((n, c) => n + c.length, 0);
 	const shown = Math.min(all.length, Math.max(1, rows - 2 - 2 - fixed - 1)), top = Math.max(0, Math.min(d.top ?? 0, all.length - shown));
-	const keys = d.kind === "choices" ? "↑↓ choose · Enter · Esc closes" : d.purpose === "find" ? "type · ↑↓ choose · Enter opens · Esc closes" : "type or paste · Enter · Esc closes";
+	const keys = d.kind === "choices" ? "↑↓ choose · Enter · Esc closes" : d.kind === "settings" ? "↑↓ field · type or paste · ←→ change · Enter saves · Esc closes"
+		: d.purpose === "find" ? "type · ↑↓ choose · Enter opens · Esc closes" : "type or paste · Enter · Esc closes";
 	const hint = shown < all.length ? `${top + 1}–${top + shown} of ${all.length} · PgUp PgDn Home End scroll · ${keys}` : keys;
 	return { w, iw, h: shown + fixed + 3, body: all.slice(top, top + shown), top, total: all.length, controls, hint };
 }
@@ -151,7 +163,7 @@ export function orphaned(d: Dialog, listed: (id: string) => boolean): string | n
 // The footer's figures across every project: loops running, regular sessions of their slots, what runs in no regular
 // slot, today's spend ("+" when some session's cost is unknown) and how many requests need you.
 export function footerOf(views: ProjectView[]): string {
-	const running = views.filter((v) => v.summary?.loop.key === "running" || v.summary?.loop.key === "paused" || v.summary?.loop.key === "draining").length;
+	const running = views.filter((v) => ["running", "paused", "draining", "update"].includes(v.summary?.loop.key ?? "")).length; // update: a running loop on older code
 	let busy = 0, slots = 0, extra = 0, spend = 0, known = false, partial = false;
 	for (const v of views) {
 		const m = v.summary?.marks, t = v.summary?.today;
@@ -201,8 +213,9 @@ export const restartDialog = (v: ProjectView): Dialog => ({ kind: "choices", tit
 	lines: ["It detaches the loop and starts it again on the same host, mode, slots and pause: a paused loop comes back paused.", ...(v.settings.restart ? ["Its settings changed since it started: the restart applies them."] : [])],
 	choices: [choice(v, "restart", "Restart", { op: { kind: "act", action: "restart", target: target(v, "restart") } }), cancel] });
 
-// A project's actions, each enabled or not as its view says (why not beside it).
-export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort): Dialog {
+// A project's actions, each enabled or not as its view says (why not beside it). Sync now is offered only for a project
+// whose read names a source; syncing: a Sync now of it is still running here.
+export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort, syncing = false): Dialog {
 	const paused = v.actions.resume.enabled;
 	const setup = v.summary?.setup ?? null;
 	const move = (delta: number): Choice => {
@@ -210,6 +223,8 @@ export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort): Dialog
 		return { label: delta < 0 ? "Move up" : "Move down", enabled: why === null, why, ...(why === null ? { op: moveOp(views, v, delta) } : {}) };
 	};
 	const wanted = v.loop.desired?.run === true || v.loop.observed?.alive === true;
+	const sync = v.summary?.sync ?? null, dir = v.settings.path;
+	const syncWhy = syncing ? "a sync of it is running" : dir === null ? "its checkout is missing" : null;
 	return { kind: "choices", title: v.settings.name, at: 0, lines: [`${loopWord(v)} · ${v.settings.path ?? "checkout missing"}`],
 		choices: [
 			choice(v, "start", failureOf(v) ? "Retry…" : "Start…", { op: { kind: "preview", id: v.id } }),
@@ -218,6 +233,8 @@ export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort): Dialog
 			{ label: "Stop…", enabled: v.actions.drain.enabled || v.actions.detach.enabled, why: v.actions.drain.why, next: stopDialog(v) },
 			{ label: "Set up…", enabled: setup !== null && v.settings.path !== null, why: setup ? "its checkout is missing" : "it is set up",
 				...(setup && v.settings.path ? { next: setupDialog(v, setup, v.settings.path) } : {}) },
+			{ label: "Project settings…", enabled: true, why: null, op: { kind: "settings", id: v.id, name: v.settings.name } },
+			...(sync ? [{ label: `Sync now · ${sync.text}`, enabled: syncWhy === null, why: syncWhy, ...(dir !== null && !syncing ? { op: { kind: "sync" as const, id: v.id, name: v.settings.name, dir } } : {}) }] : []),
 			move(-1), move(1),
 			{ label: "Remove…", enabled: !wanted, why: wanted ? "its loop runs or is kept running: stop it first" : null,
 				next: { kind: "choices", title: `Remove ${v.settings.name} from the list?`, at: 0, lines: ["Its state dir and history stay; roundhouse projects add lists it again. Nothing is deleted."],
@@ -233,6 +250,31 @@ export function setupDialog(v: ProjectView, setup: { check: string; project: str
 		lines: [...(refused ? [`Not set up: ${refused}`, "Your check is kept: check the folder below, then press Enter to try again, or Esc."] : []),
 			`Writes .roundhouse/config.json in ${dir} with this check and binds it to Kata project ${setup.project}, as one commit on main (roundhouse projects setup).`,
 			"If it fails: roundhouse doctor in the checkout says why; roundhouse init --reconnect <uuid> or --new recovers a moved identity.", "The check command:"] };
+}
+
+// Project settings… on a registry member as projects.list answered it at revision: its display name (empty: none, the
+// folder's name is shown), checkout, saved slots (2 when none is saved) and host preference. edits: what the user changed
+// on an earlier form, kept over the member's values now; refused: why that form's save was refused.
+export interface Member { shown: string; name: string | null; path: string | null; slots: number | null; host: string | null }
+export function settingsDialog(id: string, m: Member, revision: number, edits: Partial<Settings> = {}, refused: string | null = null): Dialog {
+	const was: Settings = { name: m.name ?? "", path: m.path ?? "", slots: m.slots ?? 2, host: m.host === "tern" || m.host === "headless" ? m.host : "none" };
+	return { kind: "settings", title: `${m.shown} · Project settings`, id, name: m.shown, revision, was, draft: { ...was, ...edits }, at: 0,
+		lines: [...(refused ? [`Not saved: ${refused}`, "Your edits are kept, over the settings the registry has now: Enter tries again, Esc drops them."] : []),
+			"An empty name shows the checkout folder's name. Slots apply to a running loop at once; the host to its next start.",
+			"A new checkout path must be this project's checkout, moved (it holds the project's identity): nothing is moved."] };
+}
+// The form's rows in FIELDS order; the focused text field shows the cursor.
+export function settingsRows(d: Dialog & { kind: "settings" }): string[] {
+	const f = d.draft, at = FIELDS[d.at], cur = (k: string) => (at === k ? "▏" : "");
+	return [`Display name  > ${f.name}${cur("name")}${f.name ? "" : " (none: the folder's name)"}`, `Checkout      > ${f.path}${cur("path")}`,
+		`Regular slots ‹ ${f.slots} ›`, `Host          ‹ ${f.host === "none" ? "none: the start's default" : f.host} ›`, "Save", "Cancel"];
+}
+export const editsOf = (d: { was: Settings; draft: Settings }): Partial<Settings> =>
+	Object.fromEntries(Object.entries(d.draft).filter(([k, x]) => d.was[k as keyof Settings] !== x)) as Partial<Settings>;
+// What `roundhouse projects set` is asked for the edits: an emptied name clears it, an emptied path changes nothing.
+export function settingsFlags(e: Partial<Settings>): string[] {
+	return [...(e.name === undefined ? [] : e.name.trim() ? ["--display-name", e.name.trim()] : ["--clear-name"]),
+		...(e.path?.trim() ? ["--path", e.path.trim()] : []), ...(e.slots === undefined ? [] : ["--slots", String(e.slots)]), ...(e.host === undefined ? [] : ["--host", e.host])];
 }
 
 // Reordering moves a project one place in the registry's order, so only that sort shows where it lands.
@@ -259,21 +301,28 @@ export function allDialog(views: ProjectView[]): Dialog {
 		const host = typeof d.host === "string" ? d.host : v.settings.host ?? "headless";
 		return ` · on host ${host}, ${d.mode === "runs" ? "its saved Runs alone" : `${slots(v.settings.slots ?? (typeof d.slots === "number" ? d.slots : 2))}${d.paused === true ? ", paused" : ""}`}`;
 	};
-	const set = (action: Action) => views.filter((v) => v.actions[action].enabled).map((v) => {
+	const set = (action: Action, only: (v: ProjectView) => boolean = () => true) => views.filter((v) => v.actions[action].enabled && only(v)).map((v) => {
 		const twin = views.some((x) => x !== v && x.settings.name === v.settings.name);
 		const name = `${v.settings.name} (${v.id.slice(0, 8)})${twin ? ` · ${v.settings.path ?? "checkout missing"}` : ""}`;
 		return { target: { ...target(v, action), name }, line: `${name}${launch(v, action)}` };
 	});
-	const preview = (action: Action, label: string, extra: Choice[] = []): Choice => {
-		const shown = set(action), targets = shown.map((x) => x.target);
+	const preview = (action: Action, label: string, extra: Choice[] = [], only?: (v: ProjectView) => boolean): Choice => {
+		const shown = set(action, only), targets = shown.map((x) => x.target);
 		return { label: `${label} (${targets.length})`, enabled: targets.length > 0, why: targets.length ? null : `no project can ${action === "drain" ? "stop" : action} now`,
 			next: { kind: "choices", title: `${label}: exactly these ${targets.length}?`, at: 0, lines: shown.map((x) => x.line),
 				choices: [{ label: `${label} (${targets.length})`, enabled: true, why: null, op: { kind: "bulk", action, label, targets } }, ...extra, cancel] } };
 	};
-	const stopNow = set("detach").map((x) => x.target);
+	const stopNow = set("detach").map((x) => x.target), outdated = (v: ProjectView) => v.summary?.update === true;
 	return { kind: "choices", title: "All loops", at: 0, lines: ["Each acts on the projects listed in its preview, one at a time; the results are shown per project."],
-		choices: [preview("start", "Start all"), preview("restart", "Restart all"),
+		choices: [preview("start", "Start all"), preview("restart", "Restart all"), ...(views.some(outdated) ? [preview("restart", "Restart outdated", [], outdated)] : []),
 			preview("drain", "Stop all, letting sessions finish", [{ label: `Stop all now instead (${stopNow.length})`, enabled: stopNow.length > 0, why: null, op: { kind: "bulk", action: "detach", label: "Stop all now", targets: stopNow } }]), cancel] };
+}
+
+// Update available: the loops that run older code than what is installed now (the install is done; each runs the new code
+// from its next start), null when none does. Restarting them is All loops → Restart outdated, or Restart… on each.
+export function updateLine(views: ProjectView[]): string | null {
+	const old = views.filter((v) => v.summary?.update === true), n = old.length;
+	return n ? `Update installed, nothing left to install · ${n} loop${n === 1 ? " still runs" : "s still run"} the old code (${old.map((v) => v.settings.name).join(", ")}): restart ${n === 1 ? "it" : "them"} with A → Restart outdated, or Restart… on each` : null;
 }
 
 // A bulk's results, per project in the order acted on: a title with how many it was done to, a first line naming every

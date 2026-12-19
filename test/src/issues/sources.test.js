@@ -243,4 +243,15 @@ describe("roundhouse sync", () => {
 		expect(w.writes()).toEqual([]);
 		expect((await w.sync("--all")).code).toBe(2);
 	});
+
+	test("--checkout (the Dashboard's Sync now): another project's id is refused before the source runs or kata is asked; its own syncs", async () => {
+		const w = world(), own = JSON.parse(readFileSync(join(w.root, ".roundhouse/state.json"), "utf8")).id, other = "99999999-9999-4999-8999-999999999999";
+		w.tickets([ticket("A-1")]);
+		const refused = await w.sync("--checkout", other);
+		expect([refused.code, refused.err]).toEqual([1, expect.stringContaining(`is project ${own}, not ${other}`)]);
+		expect([w.commands, w.writes()]).toEqual([[], []]);
+		expect((await w.sync("--checkout", "not-a-uuid")).code).toBe(2);
+		const ok = await w.sync("--json", "--checkout", own);
+		expect([ok.code, ok.json.created]).toEqual([0, ["s1"]]);
+	});
 });

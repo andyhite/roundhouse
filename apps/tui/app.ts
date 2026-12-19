@@ -38,7 +38,7 @@ import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
 import { detailLines, transcriptFollow, waitingOutcome, CHOICE_LABEL, type AgentInfo, type QuestionRead, type SessionRef, type TranscriptFollow, type WaitingRead } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
-import { activityRows, allDialog, cellsOf, findOpen, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, restartDialog, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
+import { activityRows, allDialog, cellsOf, findOpen, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, restartDialog, rowsOf, sessionLine, sheetOf, updateLine, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
@@ -72,8 +72,9 @@ export const KEYS = [
 	["Tab", "next region (Shift-Tab: the previous one)"],
 	["Enter", "open the selected project, session or request; inspect the issue"],
 	["Esc", "back: a dialog, the inspector, a Project"],
-	["a", "the selected project's actions: start, pause, stop…"],
-	["A", "all loops: start, restart or stop every one"],
+	["a", "the selected project's actions: start, pause, stop, settings, sync…"],
+	["A", "all loops: start, restart (all or the outdated) or stop every one"],
+	["r", "Dashboard, while offline: reconnect to the daemon now"],
 	["Space s S", "fold sessions; sort by the next column; reverse it"],
 	["[  ]", "move the project up or down the list"],
 	["n  /  ,", "add a project; find; settings (Global, or the Project's): s r x save, revert, reset"],
@@ -120,7 +121,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	// range is still empty, so a scroll there would be clamped to 0 and lost). Applied in order once the box shown is laid out.
 	let pend: Scroll[] = [];
 	const { promise: done, resolve } = Promise.withResolvers<number>();
-	const got = new Map<string, Got>(), labelsOf = new Map<string, string[]>();
+	const got = new Map<string, Got>(), labelsOf = new Map<string, string[]>(), syncing = new Set<string>(); // syncing: projects whose Sync now runs
 	// each Settings scope's last read: what it showed stays while it reads again; again: a read asked for while one ran
 	const cfg = new Map<string, { model: Model | null; error: string | null; reading: boolean; again: boolean }>();
 	const starting = runStarts();
@@ -401,7 +402,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				: region === "projects" ? tableRows().flatMap((x) => (x.key === null ? [] : [x.key])) : region === "needs" ? needRowsOf(views()).map((x) => x.key)
 				: region === "activity" ? activityRows(views()).map((x) => x.key) : [],
 			open: (region, key) => openOf(views(), tableRows(), region, key),
-			menu: (key) => { const v = dashView(key), d = dash(); return v && d ? menuOf(v, views(), d.sort) : null; },
+			menu: (key) => { const v = dashView(key), d = dash(); return v && d ? menuOf(v, views(), d.sort, syncing.has(v.id)) : null; },
 			all: () => allDialog(views()),
 			move: (key, delta) => {
 				const v = dashView(key), d = dash();
@@ -500,17 +501,20 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 
 	// Sends op; its outcome is a notice or a dialog. Offline, nothing is sent: what a dialog showed can't be checked. A
 	// dialog that answers after a newer op, a dialog or page opened, or help shown since (moved: those keys count) is never
-	// put over them, where it would take the focus and the next Enter: a preview is dropped (Start… asks again), another
-	// dialog's lines (a bulk's results) become the notice.
+	// put over them, where it would take the focus and the next Enter: a preview or the settings form is dropped (choose it
+	// again), another dialog's lines (a bulk's results, a refused save's reason) become the notice.
 	const send = (op: Op) => {
 		const f = feeds.get("dashboard");
 		if (f?.down || f?.ended) { notice = "Offline: nothing was sent. Actions come back once the daemon answers."; return; }
-		notice = "Working…";
+		notice = op.kind === "sync" ? `Syncing ${op.name}…` : "Working…";
 		const at = ++moved;
+		if (op.kind === "sync") syncing.add(op.id);
 		void runOp(op, { ...actions, view: (id) => views().find((v) => v.id === id) ?? null }).then((out) => {
+			if (op.kind === "sync") syncing.delete(op.id);
 			if (finished) return;
 			if ("notice" in out) notice = out.notice;
-			else if (moved !== at) notice = op.kind === "preview" ? "A start's preview came back after you moved on, so it was dropped: choose Start… again." : out.dialog.lines.join(" · ");
+			else if (moved !== at) notice = op.kind === "preview" ? "A start's preview came back after you moved on, so it was dropped: choose Start… again."
+				: op.kind === "settings" ? "Project settings opened after you moved on, so they were dropped: choose Project settings… again." : out.dialog.lines.join(" · ");
 			else { notice = null; nav = { ...nav, dialog: out.dialog }; }
 			redraw();
 		});
@@ -614,9 +618,9 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${fit(d.title, s.w - 6)} ` });
 		for (const l of s.body) sheetBox.add(text(l, { fg: C.muted }));
 		s.controls.forEach((rows, i) => {
-			const on = d.kind === "choices" ? i === d.at : i > 0 && i - 1 === d.at && d.purpose === "find";
-			const style = d.kind === "choices" ? { ...(d.choices[i]?.enabled === false ? { fg: C.muted } : {}), ...(on ? { bg: C.sel } : {}) } : i === 0 ? { bg: C.selDim } : on ? { bg: C.sel } : {};
-			rows.forEach((l, j) => sheetBox.add(text(d.kind === "choices" || i > 0 ? `${on && j === 0 ? "▌" : " "}${l}` : l, style)));
+			const pick = d.kind !== "input", on = pick ? i === d.at : i > 0 && i - 1 === d.at && d.purpose === "find";
+			const style = pick ? { ...(d.kind === "choices" && d.choices[i]?.enabled === false ? { fg: C.muted } : {}), ...(on ? { bg: C.sel } : {}) } : i === 0 ? { bg: C.selDim } : on ? { bg: C.sel } : {};
+			rows.forEach((l, j) => sheetBox.add(text(pick || i > 0 ? `${on && j === 0 ? "▌" : " "}${l}` : l, style)));
 		});
 		sheetBox.add(text(fit(s.hint, s.iw), { fg: C.muted }));
 		return sheetBox;
@@ -1145,7 +1149,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 
 	function footer(page: Page, width: Width): string {
 		if (nav.session) return "Esc closes the session · w next waiting agent";
-		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · i session · w waiting agent · a actions · A all loops · Space fold · s sort · / find · n add · , settings · ? keys · q quit";
+		if (page.kind === "dashboard") return `${feeds.get("dashboard")?.down ? "Offline: r reconnects now · " : ""}↑↓ move · Tab region · Enter open · i session · w waiting agent · a actions · A all loops · Space fold · s sort · / find · n add · , settings · ? keys · q quit`;
 		const back = nav.pages.length > 1 ? " · Esc back" : "";
 		if (page.kind === "settings") return page.find ? "type to filter · Enter rows · Esc clears" : page.editing ? "type · Enter saves · Esc leaves the field, keeping the draft"
 			: `↑↓ move · Tab region · Enter edit, save or run · Space ←→ change · s save · r revert · x reset · / filter · X restart${back} · ? keys`;
@@ -1181,7 +1185,11 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		for (const b of banners(page)) root.add(text(` ${fit(b, r.width - 2)}`, { fg: C.warn }));
 		const body = box({ flexDirection: "column", flexGrow: 1, border: true, borderColor: C.border });
 		root.add(body);
-		if (page.kind === "dashboard") root.add(text(` ${fit(footerOf(views()), r.width - 2)}`));
+		if (page.kind === "dashboard") {
+			const update = updateLine(views());
+			if (update) root.add(text(` ${fit(update, r.width - 2)}`, { fg: C.warn }));
+			root.add(text(` ${fit(footerOf(views()), r.width - 2)}`));
+		}
 		if (notice) root.add(text(` ${fit(notice, r.width - 2)}`, { fg: C.accent }));
 		root.add(text(` ${fit(footer(page, width), r.width - 2)}`, { fg: C.muted }));
 		const after = page.kind === "dashboard" ? dashboardBody(page, body, inner, width) : page.kind === "settings" ? settingsBody(page, body, inner, width) : projectBody(page, body, inner, width);
@@ -1224,6 +1232,11 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (out.effect) run(out.effect);
 		if (out.notice) notice = out.notice;
 		if (out.op) send(out.op);
+		if (out.reconnect) {
+			const down = [...feeds.values()].filter((f) => f.down);
+			for (const f of down) f.retry();
+			notice = down.length ? "Reconnecting now…" : "The daemon answers: nothing to reconnect.";
+		}
 		sync();
 		draw();
 	})());

@@ -3,17 +3,19 @@
 // Find, the actions menu as each view's own availability says, bulk targets with their basis, and the dialogs' keys.
 import { describe, expect, test } from "bun:test";
 import { runOp } from "../../../apps/tui/actions.ts";
-import { activityRows, allDialog, cellsOf, failureOf, findOpen, footerOf, found, menuOf, moveWhy, needRows, openOf, orphaned, resultsDialog, rowsOf, sessionLine, setupDialog, sheetOf, startDialog } from "../../../apps/tui/dashboard.ts";
+import { activityRows, allDialog, cellsOf, failureOf, findOpen, footerOf, found, menuOf, moveWhy, needRows, openOf, orphaned, resultsDialog, rowsOf, sessionLine, setupDialog, sheetOf, startDialog, updateLine } from "../../../apps/tui/dashboard.ts";
+import { follow } from "../../../apps/tui/feeds.ts";
 import { dashboard, press, start, top } from "../../../apps/tui/state.ts";
 import { wrap } from "../../../apps/tui/text.ts";
+import { DaemonError } from "../../../src/daemon/client.ts";
 import { projectView } from "../../../src/views/model.ts";
 import { BAD_MODEL, crowdId, IDS, repoOf, world } from "../../support/dashboard-fixture.js";
 
 const NOW = Date.parse("2026-12-18T15:00:00Z");
-// The daemon's views of w now: echo's read failed, so it shows its last one, stale.
-const viewsOf = (w) => w.state.members.map((m, i) => {
+// The daemon's views of w now: echo's read failed, so it shows its last one, stale. patch(name, repo): a project's read changed.
+const viewsOf = (w, patch = (_, repo) => repo) => w.state.members.map((m, i) => {
 	const loop = w.state.loops[w.nameOf(m.id)];
-	return projectView({ instance: "i1", member: m, order: i, loop, repo: repoOf(m.name, m.path, loop, NOW), readError: m.name === "echo" ? "can't read echo: kata list failed" : null, receipts: [] }, 1, NOW, "/home");
+	return projectView({ instance: "i1", member: m, order: i, loop, repo: patch(m.name, repoOf(m.name, m.path, loop, NOW)), readError: m.name === "echo" ? "can't read echo: kata list failed" : null, receipts: [] }, 1, NOW, "/home");
 });
 const byName = (views) => Object.fromEntries(views.map((v) => [v.settings.name, v]));
 const ORDER = { col: "order", desc: false };
@@ -283,5 +285,110 @@ describe("the Dashboard's actions", () => {
 		expect(orphaned(allDialog(views), listed(IDS.bravo))).toBe("bravo (bbbbbbbb) is no longer registered: All loops closed.");
 		const setup = setupDialog(v.charlie, { check: "true", project: "charlie" }, "/r/charlie", "bun test");
 		expect(orphaned(setup, listed(IDS.charlie))).toBe("charlie is no longer registered: Set up charlie closed; what you typed: bun test.");
+	});
+});
+
+describe("Project settings, Sync now, Update available and Reconnect", () => {
+	// A writer connection whose projects.list answers the fixture's registry as it is now.
+	const daemon = (w) => async () => ({ call: async (m) => { if (m !== "projects.list") throw new Error(`no ${m}`); return w.list(); }, close() {} });
+	const keysOn = (views) => {
+		const ctx = { width: "wide", keys: () => views.map((v) => v.id), open: () => null, menu: (k) => menuOf(views.find((x) => x.id === k), views, ORDER) };
+		return (nav, name, sequence = name) => press(nav, { name, sequence }, ctx);
+	};
+	const settingsOf = async (w, key) => {
+		let out = key(start(dashboard()), "a");
+		for (let i = 0; i < 5; i++) out = key(out.nav, "down");
+		expect(out.nav.dialog.choices[5].label).toBe("Project settings…");
+		out = key(out.nav, "return");
+		expect(out.op).toEqual({ kind: "settings", id: IDS.alpha, name: "alpha" });
+		const { dialog } = await runOp(out.op, { write: daemon(w), run: async () => { throw new Error("no command"); }, roundhouse: ["rh"], view: () => null });
+		return { ...out.nav, dialog };
+	};
+
+	test("Project settings… opens on the registry's member and revision; Enter sends only what changed, with that revision; nothing changed sends nothing", async () => {
+		const w = world("/r"), key = keysOn(viewsOf(w));
+		w.state.revision = 7;
+		let nav = await settingsOf(w, key);
+		expect([nav.dialog.title, nav.dialog.revision, nav.dialog.draft]).toEqual(["alpha · Project settings", 7, { name: "alpha", path: "/r/alpha", slots: 3, host: "headless" }]);
+		expect(key(nav, "return").notice).toBe("Nothing to save: every setting is as it was.");
+		nav = key(nav, "paste", " one\n").nav; // a paste's line break is a space: the field is one line
+		for (const k of ["tab", "down", "right", "right", "down", "right"]) nav = key(nav, k).nav; // slots 3 → 5, host headless → tern
+		expect(nav.dialog.draft).toEqual({ name: "alpha one ", path: "/r/alpha", slots: 5, host: "tern" });
+		const out = key(key(nav, "down").nav, "return"); // on Save
+		expect([out.nav.dialog, out.op]).toEqual([null, { kind: "set", id: IDS.alpha, name: "alpha", revision: 7, flags: ["--display-name", "alpha one", "--slots", "5", "--host", "tern"],
+			edits: { name: "alpha one ", slots: 5, host: "tern" } }]);
+		// emptied, the name is cleared; Cancel sends nothing
+		nav = await settingsOf(w, key);
+		for (let i = 0; i < 5; i++) nav = key(nav, "backspace").nav;
+		expect(key(nav, "return").op.flags).toEqual(["--clear-name"]);
+		nav = key(nav, "up").nav; // around to Cancel
+		expect(key(nav, "return")).toEqual({ nav: { ...nav, dialog: null } });
+	});
+
+	test("a save runs projects set with the form's revision; a refusal (stale, a path without the identity) reopens the form on the registry now, the edits kept over it, with why", async () => {
+		const w = world("/r"), ran = [];
+		let answer = { code: 0, out: "alpha (aaaaaaaa) is shown as Alpha.\nSaved 4 slots; loop 9 runs that many from now on.\n", err: "" };
+		const deps = { write: daemon(w), roundhouse: ["rh"], view: () => null, run: async (argv) => { ran.push(argv); return answer; } };
+		const op = { kind: "set", id: IDS.alpha, name: "alpha", revision: 1, flags: ["--display-name", "Alpha", "--slots", "4"], edits: { name: "Alpha", slots: 4 } };
+		expect(await runOp(op, deps)).toEqual({ notice: "alpha (aaaaaaaa) is shown as Alpha. Saved 4 slots; loop 9 runs that many from now on." });
+		expect(ran).toEqual([["rh", "projects", "set", IDS.alpha, "--revision", "1", "--display-name", "Alpha", "--slots", "4"]]);
+		// another client changed alpha's host meanwhile: the registry moved to revision 2
+		Object.assign(w.state.members[0], { host: "tern" });
+		w.state.revision = 2;
+		answer = { code: 1, out: "", err: "roundhouse projects: the registry is at revision 2, not 1. List the projects again and retry with the new revision.\n" };
+		const d = (await runOp(op, deps)).dialog;
+		expect([d.kind, d.revision, d.lines[0], d.draft]).toEqual(["settings", 2, "Not saved: the registry is at revision 2, not 1. List the projects again and retry with the new revision.",
+			{ name: "Alpha", path: "/r/alpha", slots: 4, host: "tern" }]); // the edits, over the host set elsewhere: never written back
+		answer = { code: 1, out: "", err: "roundhouse projects: /r/elsewhere is project dddddddd-4444-4444-8444-444444444444, not aaaaaaaa-1111-4111-8111-111111111111. Pick the checkout that holds this project's identity.\n" };
+		const path = (await runOp({ ...op, revision: 2, flags: ["--path", "/r/elsewhere"], edits: { path: "/r/elsewhere" } }, deps)).dialog;
+		expect([path.lines[0], path.draft.path, path.was.path]).toEqual([`Not saved: ${answer.err.trim().slice("roundhouse projects: ".length)}`, "/r/elsewhere", "/r/alpha"]);
+		w.state.members.shift(); // no longer listed: said, nothing reopened
+		expect(await runOp(op, deps)).toEqual({ notice: `alpha's settings weren't saved: ${answer.err.trim().slice("roundhouse projects: ".length)} It is no longer listed.` });
+	});
+
+	test("Sync now: only in the menu of a project with a source, with its last sync; disabled with why while one runs or the checkout is missing; runs sync --checkout in its checkout", async () => {
+		const w = world("/r"), v = byName(viewsOf(w, (name, repo) => (name === "alpha" ? { ...repo, status: { ...repo.status, source: { at: NOW - 2 * 60_000, ok: true } } } : repo)));
+		const views = Object.values(v), menu = (x, busy = false) => Object.fromEntries(menuOf(x, views, ORDER, busy).choices.map((c) => [c.label, c.enabled ? c.op : c.why]));
+		expect(menu(v.alpha)["Sync now · Synced 2m ago"]).toEqual({ kind: "sync", id: IDS.alpha, name: "alpha", dir: "/r/alpha" });
+		expect(Object.keys(menu(v.bravo)).filter((l) => l.startsWith("Sync"))).toEqual([]); // no source: not offered
+		expect(menu(v.alpha, true)["Sync now · Synced 2m ago"]).toBe("a sync of it is running");
+		expect(menu({ ...v.alpha, settings: { ...v.alpha.settings, path: null } })["Sync now · Synced 2m ago"]).toBe("its checkout is missing");
+		const ran = [];
+		let answer = { code: 0, out: "A-1 mirrored as s1\n1 created, 0 updated, 0 closed, 0 reopened, 0 held, 0 unchanged\n", err: "" };
+		const deps = { write: daemon(w), roundhouse: ["rh"], view: () => null, run: async (argv, o) => { ran.push([argv, o.cwd]); return answer; } };
+		const op = menu(v.alpha)["Sync now · Synced 2m ago"];
+		expect(await runOp(op, deps)).toEqual({ notice: "alpha synced: 1 created, 0 updated, 0 closed, 0 reopened, 0 held, 0 unchanged." });
+		expect(ran).toEqual([[["rh", "sync", "--checkout", IDS.alpha], "/r/alpha"]]);
+		answer = { code: 1, out: "", err: "roundhouse sync: tracker said 401. Nothing in kata changed.\n" };
+		expect(await runOp(op, deps)).toEqual({ notice: "alpha: Sync failed: tracker said 401. Nothing in kata changed." });
+	});
+
+	test("Update available: loops running older code than installed are named, apart from the install; All loops restarts exactly those", () => {
+		const w = world("/r"), plain = viewsOf(w);
+		expect([updateLine(plain), allDialog(plain).choices.map((c) => c.label)]).toEqual([null, ["Start all (3)", "Restart all (2)", "Stop all, letting sessions finish (2)", "Cancel"]]);
+		// a status as a running loop reports it (its pid and session: what a restart relaunches), its code older than installed
+		const views = viewsOf(w, (name, repo) => (name === "alpha" ? { ...repo, update: true, status: { ...repo.status, pid: 4242, session: "alpha" } } : repo)), v = byName(views);
+		expect(cellsOf(v.alpha).loop).toBe("Update ready");
+		expect(updateLine(views)).toBe("Update installed, nothing left to install · 1 loop still runs the old code (alpha): restart it with A → Restart outdated, or Restart… on each");
+		expect(footerOf(views)).toStartWith("5 projects · 2 running"); // still a running loop
+		const outdated = allDialog(views).choices.find((c) => c.label === "Restart outdated (1)");
+		expect([outdated.next.lines, outdated.next.choices[0].op]).toEqual([["alpha (aaaaaaaa) · on host headless, 3 slots"],
+			{ kind: "bulk", action: "restart", label: "Restart outdated", targets: [{ id: IDS.alpha, name: "alpha (aaaaaaaa)", basis: v.alpha.actions.restart.basis }] }]);
+	});
+
+	test("Reconnect: r on the Dashboard asks for it; a feed's retry tries the daemon at once instead of after its wait", async () => {
+		expect(press(start(dashboard()), { name: "r", sequence: "r" }, { width: "wide", keys: () => [], open: () => null })).toEqual({ nav: start(dashboard()), reconnect: true });
+		let tries = 0;
+		const never = () => Promise.withResolvers().promise; // a wait that ends only when cut short
+		const feed = follow(async () => { tries++; throw new DaemonError("unavailable", "no daemon answers"); }, { scope: "dashboard" }, () => {}, never);
+		await feed.first;
+		expect([tries, feed.down]).toEqual([1, "no daemon answers"]);
+		await Bun.sleep(5);
+		expect(tries).toBe(1); // still waiting
+		feed.retry();
+		await Bun.sleep(0);
+		expect(tries).toBe(2);
+		feed.stop();
+		feed.retry();
 	});
 });

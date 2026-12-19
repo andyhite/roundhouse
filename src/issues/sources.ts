@@ -1,4 +1,4 @@
-// roundhouse sync [--json]: one reconcile of kata's mirrors with the tickets .roundhouse/config.json's source command lists
+// roundhouse sync [--json] [--checkout <uuid>]: one reconcile of kata's mirrors with the tickets .roundhouse/config.json's source command lists
 // (docs/sources.md). The tracker owns a ticket's text and whether it is yours; kata owns the breakdown and the build state,
 // so a mirror (label source, meta source.key, source.url, source.hash) is rewritten from the ticket and never written
 // back. The command runs with sh -c at the main checkout root (runCommand, 60 s) and must print one JSON array of
@@ -11,11 +11,13 @@
 // main(deps) returns the exit code (0 done, 1 failed, 2 usage or no source configured); fetchTickets and reconcile are
 // what a running loop calls too (src/loop/loop.ts). A loop and `roundhouse sync` never reconcile at once: each takes sync.lock
 // (in the state dir) first; sync waits for a loop's pass, a loop skips its pass while sync runs. Both record the pass's
-// outcome in source.json there (recordPass), which `status`, `tower` and `--dry-run` read (sourceState).
+// outcome in source.json there (recordPass), which `status`, `tower` and `--dry-run` read (sourceState). --checkout <uuid>
+// (the Dashboard's Sync now passes its project's id): refused (exit 1) before the config is read or kata is asked anything
+// unless the checkout cwd is in holds that identity now.
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { requireState } from "../runtime/project-state.ts";
+import { isUuid, requireState } from "../runtime/project-state.ts";
 import { runCommand, commands } from "../runtime/command.ts";
 import type { RunCommand } from "../runtime/command.ts";
 import { CONFIG, isObject, readConfig } from "../config/load.ts";
@@ -30,7 +32,7 @@ import { ago } from "../runtime/time.ts";
 import { fileLock } from "../runtime/file-lock.ts";
 import type { FileLockResult } from "../runtime/file-lock.ts";
 
-export const usage = "usage: roundhouse sync [--json]";
+export const usage = "usage: roundhouse sync [--json] [--checkout <uuid>]";
 const DEADLINE = 60_000;
 // a child in flight: being built or reviewed, waiting for review, or approved (its pull request followed); a held one by what it returns to
 const IN_FLIGHT: string[] = ["building", "reviewing", "review", "approved"];
@@ -263,11 +265,12 @@ export interface SyncDeps {
 	now?: () => string; flock?: (file: string) => Promise<FileLockResult>; sleep?: (ms: number) => Promise<unknown>; clock?: () => number;
 }
 export async function main({ argv, cwd = process.cwd(), env = process.env, run = runCommand, stdout = console.log, stderr = console.error, now, flock = fileLock, sleep = Bun.sleep, clock = Date.now }: SyncDeps): Promise<number> {
-	const args = argv.slice(1);
-	if (args.some((a) => a !== "--json")) { stderr(usage); return 2; }
+	const args = argv.slice(1), at = args.indexOf("--checkout"), checkout = at < 0 ? undefined : args[at + 1];
+	if (at >= 0 && !isUuid(checkout)) { stderr(usage); return 2; }
+	if (args.some((a, i) => a !== "--json" && (at < 0 || (i !== at && i !== at + 1)))) { stderr(usage); return 2; }
 	let root: string, dir: string, source: SourceConfig | null | undefined;
 	try {
-		({ root, dir } = await requireState(run, cwd, { env }));
+		({ root, dir } = await requireState(run, cwd, { env, ...(checkout !== undefined && { expect: checkout }) }));
 		({ source } = readConfig(root, env).config);
 	} catch (e) {
 		stderr(`roundhouse sync: ${messageOf(e)}. Nothing in kata changed.`);

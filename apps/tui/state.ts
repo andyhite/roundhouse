@@ -32,7 +32,7 @@
 // filter, the text row being typed in and each row's last refusal; its drafts are Nav's, keyed by scope and row, and its
 // writes are effects (SettingEdit) answered through settledSetting(). X on it or on a Project opens the Restart confirmation.
 import { browse0, groupsFor, LAYOUTS, SORTS, CLOSED, type Browse, type ViewOpts } from "./browser.ts";
-import { SORTS as COLUMNS, addDialog, findDialog, scrolled, type Dialog as DashDialog, type Op, type Sheet, type Sort } from "./dashboard.ts";
+import { SORTS as COLUMNS, FIELDS, HOSTS, addDialog, editsOf, findDialog, scrolled, settingsFlags, type Dialog as DashDialog, type Op, type Sheet, type Sort } from "./dashboard.ts";
 import { TABS, type PubField, type Tab } from "./inspector.ts";
 import { oneLine } from "./text.ts";
 import { argvOf, idOf, shown as shownSections, valueText, type Model, type Part, type Row as SRow, type Section as SSection } from "./settings.ts";
@@ -243,9 +243,9 @@ export type Effect = Edit | AgentEdit | Foreground | SettingEdit | { kind: "labe
 // when still at the revision sent; then: the row the page edits next once it succeeded.
 export interface SettingEdit { kind: "setting"; sent: number; project: string; row: string; label: string; argv: string[]; timeout: number; drafts: { id: string; rev: number }[]; then: string | null }
 // quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an edit to
-// run; op: a loop action to send (./actions.ts); notice: a line to show.
+// run; op: a loop action to send (./actions.ts); notice: a line to show; reconnect: retry the daemon now (Dashboard r).
 export type Scroll = { lines: number } | { pages: number } | "start" | "end";
-export interface Outcome { nav: Nav; quit?: true; scroll?: Scroll; effect?: Effect; op?: Op; notice?: string }
+export interface Outcome { nav: Nav; quit?: true; scroll?: Scroll; effect?: Effect; op?: Op; notice?: string; reconnect?: true }
 
 const MOVES: Record<string, number> = { down: 1, j: 1, up: -1, k: -1, pagedown: 10, pageup: -10, end: Infinity, home: -Infinity };
 const scrollOf = (step: number): Scroll => (step === Infinity ? "end" : step === -Infinity ? "start" : Math.abs(step) === 1 ? { lines: step } : { pages: Math.sign(step) });
@@ -263,13 +263,30 @@ const clamp = (n: number, len: number) => Math.max(0, Math.min(len - 1, n));
 const cycle = <T>(list: readonly T[], at: T, by: number): T => list[(list.indexOf(at) + by + list.length) % list.length] ?? at;
 
 // A Dashboard dialog's keys: choices move and pick (a disabled one says why), an input takes text (a paste's line breaks
-// become spaces: a field is one line); PgUp PgDn Home End scroll its lines as laid out now; Esc closes either.
+// become spaces: a field is one line); Project settings' fields move with ↑↓ and Tab, its text fields take text, ←→ step
+// the slots and host, and Enter (but on Cancel) saves what changed; PgUp PgDn Home End scroll its lines as laid out now;
+// Esc closes any.
 function inDialog(nav: Nav, d: DashDialog, key: Key, ctx: Ctx): Outcome {
 	const set = (x: DashDialog | null): Nav => ({ ...nav, dialog: x });
 	if (key.name === "escape") return { nav: set(null) };
 	const moved = ctx.sheet ? scrolled(d, key.name, ctx.sheet(d)) : null;
 	if (moved) return { nav: set(moved) };
 	const step = key.name === "down" || key.name === "tab" ? 1 : key.name === "up" ? -1 : 0;
+	if (d.kind === "settings") {
+		const n = FIELDS.length, f = FIELDS[d.at], by = key.name === "left" ? -1 : key.name === "right" ? 1 : 0;
+		if (step) return { nav: set({ ...d, at: (d.at + step + n) % n }) };
+		if (by && f === "slots") return { nav: set({ ...d, draft: { ...d.draft, slots: Math.max(1, Math.min(1000, d.draft.slots + by)) } }) };
+		if (by && f === "host") return { nav: set({ ...d, draft: { ...d.draft, host: cycle(HOSTS, d.draft.host, by) } }) };
+		if (key.name === "return") {
+			if (f === "cancel") return { nav: set(null) };
+			const edits = editsOf(d), flags = settingsFlags(edits);
+			if (!flags.length) return { nav, notice: "Nothing to save: every setting is as it was." };
+			return { nav: set(null), op: { kind: "set", id: d.id, name: d.name, revision: d.revision, flags, edits } };
+		}
+		if (f !== "name" && f !== "path") return { nav };
+		const add = typed(key), text = key.name === "backspace" ? chopped(d.draft[f]) : add === null ? null : d.draft[f] + oneLine(add);
+		return text === null ? { nav } : { nav: set({ ...d, draft: { ...d.draft, [f]: text } }) };
+	}
 	if (d.kind === "choices") {
 		if (step) return { nav: set({ ...d, at: (d.at + step + d.choices.length) % d.choices.length }) };
 		if (key.name === "j" || key.name === "k") return { nav: set({ ...d, at: (d.at + (key.name === "j" ? 1 : -1) + d.choices.length) % d.choices.length }) };
@@ -449,6 +466,7 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	if (page.kind !== "dashboard" || key.name === "paste") return { nav };
 	// The Dashboard's own keys.
 	const ch = key.sequence ?? "";
+	if (ch === "r") return { nav, reconnect: true };
 	if (ch === "A") return ctx.all ? { nav: { ...nav, dialog: ctx.all() } } : { nav };
 	if (ch === "n" || ch === "+") return { nav: { ...nav, dialog: addDialog() } };
 	if (ch === "/") return { nav: { ...nav, dialog: findDialog() } };

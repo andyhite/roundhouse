@@ -6,9 +6,11 @@
 // states and widths, its actions reaching the daemon and showing in a second client, no desktop notifier).
 // TUI_EVIDENCE=<dir> keeps the Dashboard's screens there.
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REGISTRY_FILE } from "../../src/projects/registry.ts";
+import { REGISTRY_FILE, listProjects, setProject } from "../../src/projects/registry.ts";
+import { registryMethods } from "../../src/projects/registry-methods.ts";
+import { projectsDir } from "../../src/runtime/project-state.ts";
 import { stateDir } from "../../src/runtime/platform.ts";
 import { identify } from "../support/identity.js";
 import { startDaemon } from "../../src/daemon/server.ts";
@@ -57,7 +59,8 @@ async function world() {
 		cleanup.push(() => t.close());
 		return t;
 	};
-	return { env, acts, open, down: () => stop(), replace: async () => { await stop(); stop = await serve("bbbbbbbb-0000-4000-8000-000000000002"); } };
+	// up: the same daemon instance again (a restart that loses nothing: no new generation); replace: another instance
+	return { env, acts, open, down: () => stop(), up: async () => { stop = await serve("aaaaaaaa-0000-4000-8000-000000000001"); }, replace: async () => { await stop(); stop = await serve("bbbbbbbb-0000-4000-8000-000000000002"); } };
 }
 const restored = (t) => expect(t.modes()).toEqual({ buffer: "normal", mouse: "none", bracketedPaste: false, cursorHidden: false, cooked: true });
 // The focused region's selected row, its first words without a fold glyph (a focused region's title is marked ▌ too, and isn't a row).
@@ -65,6 +68,17 @@ const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/
 // A lone Esc, then the screen change it makes. A key sent while the Esc is unseen can arrive in the same read, and the
 // terminal parser then reads ESC + key as Alt+key, which no view binds: the Esc is dropped and the key acts alone.
 const esc = async (t, done) => { await t.send(KEY.esc); await t.waitFor(done); };
+// In the open dialog, moves down to the choice labelled label (its row marked ▌), waiting for each move to draw.
+async function choose(t, label) {
+	await t.waitFor(label);
+	for (let i = 0; i < 12; i++) {
+		if (t.line(label).includes("▌")) return;
+		const was = t.screen();
+		await t.send(KEY.down);
+		await t.waitFor((s) => s !== was, 5_000);
+	}
+	throw new Error(`no choice ${label}\n${t.screen()}`);
+}
 
 describe("roundhouse dashboard and project in a terminal", () => {
 	test("Dashboard → Project → Back keeps the selection; resize, the floor and the keys; q quits and stops nothing", async () => {
@@ -173,6 +187,34 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		expect(chosen(t)).toBe("twin"); // the selection survived it
 		await t.send(KEY.up);
 		await t.waitFor((s) => !s.includes("The daemon restarted"));
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(w.acts).toEqual([]);
+	}, 30_000);
+
+	test("Reconnect: with the daemon killed the rows stay and nothing is sent; once one answers, r reconnects at once to the same rows and selection, no loop stopped", async () => {
+		const w = await world(), t = await w.open(["dashboard"], { cols: 100, rows: 30 });
+		await t.waitFor("ballast");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).startsWith("ballast"));
+		const shown = () => ["beta", "ballast", "twin"].map((n) => t.line(` ${n} `).replace(/[▌▏]/g, " "));
+		const before = shown();
+		await w.down();
+		await t.waitFor("Offline: ");
+		await t.waitFor("Offline: r reconnects now · ↑↓ move");
+		expect([shown(), chosen(t)]).toEqual([before, "ballast"]); // the last state read stays, selected as it was
+		await t.send("a");
+		await choose(t, "Project settings…");
+		await t.send(KEY.enter); // refused here, never sent: what it would read can't be checked
+		await t.waitFor("Offline: nothing was sent.");
+		await Bun.sleep(2_500); // long enough that the watch waits its longest between tries
+		await w.up();
+		await t.send("r");
+		await t.waitFor((s) => !s.includes("Offline: "), 1_500); // at once, not after the watch's wait
+		expect([shown(), chosen(t)]).toEqual([before, "ballast"]);
+		expect(t.screen()).not.toContain("The daemon restarted"); // the same daemon: nothing read afresh as another's
+		await t.send("r");
+		await t.waitFor("The daemon answers: nothing to reconnect.");
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 		expect(w.acts).toEqual([]);
@@ -523,4 +565,110 @@ describe("the Dashboard operates every project", () => {
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 60_000);
+
+	// Two real checkouts with identities in a real registry, served by the daemon's own projects.* methods beside fake
+	// loops and reads: golf runs (a loop.lock this process holds, as its loop would), its code older than what is
+	// installed, and has a source; hotel is stopped and has none. Project settings and Sync now run the real
+	// `roundhouse projects set` and `roundhouse sync`.
+	test("Project settings, Sync now and Update on a real registry: a rename every client shows, no checkout moved; slots reach the running loop; a path without the identity and a stale revision refused in place, the edits kept", async () => {
+		const home = realpathSync(mkdtempSync("/tmp/rh-tui-reg-")), bin = join(home, "bin"), I = "aaaaaaaa-0000-4000-8000-000000000001";
+		cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+		mkdirSync(bin);
+		const kata = join(import.meta.dir, "../support/fake-loop-kata.js");
+		writeFileSync(join(bin, "kata"), `#!${process.execPath}\nconst { fakeKata } = await import(${JSON.stringify(kata)});\nconst r = fakeKata(process.argv.slice(2), { cwd: process.cwd(), home: process.env.HOME });\nif (r.out) console.log(r.out);\nif (r.err) console.error(r.err);\nprocess.exitCode = r.code;\n`);
+		chmodSync(join(bin, "kata"), 0o755);
+		const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${process.env.PATH}` }, deps = { env, run: runCommand };
+		const G = "77777777-7777-4777-8777-777777777777", H = "88888888-8888-4888-8888-888888888888";
+		const golf = join(home, "golf"), hotel = join(home, "hotel"), copy = `${hotel}-copy`;
+		const git = (dir, ...a) => runCommand(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir });
+		const repo = async (dir, id, config) => {
+			mkdirSync(join(dir, ".roundhouse"), { recursive: true });
+			writeFileSync(join(dir, ".roundhouse/config.json"), JSON.stringify(config));
+			if (id) identify(dir, env, id);
+			for (const a of [["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "init"]]) await git(dir, ...a);
+		};
+		await repo(golf, G, { check: "true", source: { command: "echo '[]'" } });
+		await repo(hotel, H, { check: "true" });
+		await repo(copy, null, { check: "true" }); // a copy of hotel's files with no identity
+		writeFileSync(join(stateDir(env), REGISTRY_FILE), JSON.stringify({ version: 1, revision: 1, projects: [G, H].map((id) => ({ id, name: null, slots: 2, host: "headless", added: "x" })), intents: {}, imports: [] }));
+		mkdirSync(join(projectsDir(env), G, "loop.lock"));
+		writeFileSync(join(projectsDir(env), G, "loop.lock/owner.json"), JSON.stringify({ pid: process.pid, protocol: 2, token: "t", run: 4242 }));
+		const acts = [], loop = (run) => ({ desired: { revision: 1, run, mode: "continuous", paused: false, stop: null, error: null }, observed: { stale: false, act: run ? "running" : null, alive: run, owner: run ? "o1" : null } });
+		const views = makeViews({
+			instance: I, env, poll: 3_600_000, list: () => listProjects(deps),
+			loops: async () => ({ loops: [{ id: G, ...loop(true) }, { id: H, ...loop(false) }] }),
+			read: async (path) => (path === golf
+				? { dir: path, name: "golf", listed: true, update: true, error: null, waiting: [], status: { running: true, paused: false, slots: 2, pid: 4242, session: "golf", main: { status: "ok" }, pending: [], recent: [], active: [], source: { at: Date.now() - 2 * 60_000, ok: true } } }
+				: { dir: path, name: "hotel", listed: true, status: null, error: null, waiting: [] }),
+			act: async (kind, ask) => { acts.push([kind, ask.id]); return {}; },
+		});
+		const d = await startDaemon({ env, release: toolVersion(TOOL), instance: I, methods: { ...views.methods, ...views.afterWrites(registryMethods(deps)) } });
+		expect(d.code).toBe(0);
+		await views.start();
+		cleanup.push(async () => { views.close(); await d.stop(); });
+		const open = async (cols, rows) => { const t = await pty([process.execPath, BIN, "dashboard"], { cols, rows, env }); cleanup.push(() => t.close()); return t; };
+		const a = await open(130, 36), b = await open(100, 30), flat = (t) => t.screen().replace(/[\s│]/g, "");
+		await a.waitFor("hotel");
+		await b.waitFor("hotel");
+		const settings = async (name) => { await pick(a, name); await a.send("a"); await choose(a, "Project settings…"); await a.send(KEY.enter); await a.waitFor(`${name} · Project settings`); };
+		// Update: the install is done; golf's loop still runs the old code, and only it is offered a restart for it
+		await a.waitFor("Update installed, nothing left to install · 1 loop still runs the old code (golf)");
+		expect(a.line("golf")).toMatch(/golf .*Update/);
+		await a.send("A");
+		await choose(a, "Restart outdated (1)");
+		await a.send(KEY.enter);
+		await a.waitFor("Restart outdated: exactly these 1?");
+		expect(a.screen()).toContain("golf (77777777) · on host headless, 2 slots");
+		shot(a, "restart-outdated");
+		await a.send(KEY.esc);
+		// Sync now: not offered without a source; with one, it runs sync in the checkout and says what it did
+		await pick(a, "hotel");
+		await a.send("a");
+		await a.waitFor("Project settings…");
+		expect(a.screen()).not.toContain("Sync now");
+		await a.send(KEY.esc);
+		await pick(a, "golf");
+		await a.send("a");
+		await choose(a, "Sync now · Synced 2m ago");
+		await a.send(KEY.enter);
+		await a.waitFor("golf synced: 0 created, 0 updated, 0 closed, 0 reopened, 0 held, 0 unchanged.", 20_000);
+		// a rename: every client shows it; the checkout stays where it is
+		await settings("golf");
+		await a.send("Golf Course");
+		shot(a, "settings");
+		await a.send(KEY.enter);
+		await a.waitFor("golf (77777777) is shown as Golf Course.", 20_000);
+		await b.waitFor("Golf Course");
+		expect((await listProjects(deps)).projects.map((p) => [p.shown, p.path])).toEqual([["Golf Course", golf], ["hotel", hotel]]);
+		// slots saved reach the running loop now
+		await settings("Golf Course");
+		for (const k of [KEY.down, KEY.down, "\x1b[C", "\x1b[C"]) await a.send(k);
+		await a.waitFor("‹ 4 ›");
+		await a.send(KEY.enter);
+		await a.waitFor(`Saved 4 slots; loop ${process.pid} runs that many from now on.`, 20_000);
+		expect(JSON.parse(readFileSync(join(projectsDir(env), G, "slots"), "utf8"))).toEqual({ run: 4242, slots: 4 });
+		// a path whose checkout doesn't hold hotel's identity: refused in place, the path typed kept, nothing changed
+		await settings("hotel");
+		await a.send(KEY.down);
+		await a.send("-copy");
+		await a.send(KEY.enter);
+		await a.waitFor("Not saved: ", 20_000);
+		expect(flat(a)).toContain(`>${copy}`.replace(/\s/g, ""));
+		shot(a, "settings-refused");
+		expect((await listProjects(deps)).projects[1].path).toBe(hotel);
+		await a.send(KEY.esc);
+		// another client changes hotel while its form is open: the save is refused stale, the edit kept over the change, then saved
+		await settings("hotel");
+		await a.send("Hotel");
+		await setProject(deps, { id: H, host: "tern" });
+		await a.send(KEY.enter);
+		await a.waitFor("Not saved: the registry is at revision 4, not 3", 20_000);
+		expect([a.line("Display name"), a.line("Host ")]).toEqual([expect.stringContaining("> Hotel"), expect.stringContaining("‹ tern ›")]);
+		await a.send(KEY.enter);
+		await a.waitFor("hotel (88888888) is shown as Hotel.", 20_000);
+		await b.waitFor("Hotel");
+		expect((await listProjects(deps)).projects[1]).toMatchObject({ shown: "Hotel", host: "tern", path: hotel });
+		for (const t of [a, b]) { await t.send("q"); expect(await t.exited).toBe(0); }
+		expect(acts).toEqual([]); // nothing started, stopped or restarted
+	}, 90_000);
 });

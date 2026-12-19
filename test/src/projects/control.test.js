@@ -7,7 +7,7 @@
 // reviewed basis (revision, owner, launch settings, membership, the action and options asked) on the no-terminal and the
 // terminal paths, and the foreground run's follow, signals and exit. Nothing starts a process apart from git.
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "../../../src/daemon/client.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
@@ -100,6 +100,34 @@ describe("registry operations and targeting", () => {
 		expect((await w.cli(["projects", "remove", b.id])).code).toBe(0);
 		expect((await w.cli(["projects", "remove", "nobody"])).err).toContain("no project is named nobody");
 		expect(JSON.parse((await w.cli(["projects", "list", "--json"])).out).projects.map((p) => p.id)).toEqual([c.id, a.id]);
+	});
+
+	test("set --revision (the Dashboard's Project settings): a rename every listing shows, its checkout unmoved; a path without the project's identity or a stale revision is refused, nothing changed; slots reach a running loop", async () => {
+		const w = await world(), a = w.checkout("alpha"), other = w.checkout("beta"), bare = join(w.root, "bare");
+		mkdirSync(bare);
+		Bun.spawnSync(["git", "init", "-q", bare]); // a checkout with no identity at all
+		await w.cli(["projects", "add", a.dir]);
+		const list = async () => JSON.parse((await w.cli(["projects", "list", "--json"])).out);
+		const r0 = (await list()).revision, set = (rev, ...flags) => w.cli(["projects", "set", a.id, "--revision", String(rev), ...flags]);
+		expect(await set(r0, "--display-name", "Alpha One")).toEqual({ code: 0, out: `alpha (${a.id.slice(0, 8)}) is shown as Alpha One.`, err: "" });
+		const now = await list();
+		expect(now.projects.map((p) => [p.shown, p.path])).toEqual([["Alpha One", a.dir]]);
+		expect(readdirSync(a.dir).sort()).toEqual([".git", ".roundhouse"]); // nothing moved
+		const stale = await set(r0, "--slots", "4");
+		expect([stale.code, stale.err]).toEqual([1, expect.stringContaining(`the registry is at revision ${now.revision}, not ${r0}`)]);
+		for (const [dir, why] of [[bare, "bare"], [other.dir, `is project ${other.id}, not ${a.id}`]]) {
+			const r = await set(now.revision, "--path", dir, "--slots", "4");
+			expect([r.code, r.err]).toEqual([1, expect.stringContaining(why)]);
+		}
+		expect(await list()).toEqual(now);
+		await w.cli(["start", a.id]);
+		await w.settle(a);
+		const pid = w.takeLock(a, w.launches[0]);
+		await w.settle(a);
+		const slots = await set((await list()).revision, "--slots", "4");
+		expect(slots.out).toBe(`Saved 4 slots; loop ${pid} runs that many from now on.`);
+		expect(JSON.parse(readFileSync(join(a.st, "slots"), "utf8"))).toEqual({ run: w.launches[0].pid * 10, slots: 4 });
+		expect((await list()).projects[0].slots).toBe(4);
 	});
 
 	test("no target is the checkout the command runs in; an unregistered one names the add", async () => {
