@@ -632,8 +632,13 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	let detachAsked: boolean | "told" = false;
 	handle.handlers.SIGUSR1 = () => { detachAsked = true; if (!initializing) detachIfAsked(); };
 	let lockToken: string | null = null;
+	// run --pause: paused from its first round, written before the lock is ours, so a resume a supervisor delivers once it
+	// sees this loop's lock is never undone by this write. Never over a running loop's (this start fails at its lock).
+	// shortcut: two loops started at once for a free lock can leave the winner unpaused; a supervisor starts one at a time.
+	if (args.paused && !(await liveOwner())) try { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); } catch (e) { fail(`Couldn't start paused: ${messageOf(e)}. Nothing was claimed.`); }
 	{
-		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, hash: startHash, continuous } }); // roundhouse status --json reads slots, session, hash and continuous; --pause names run
+		// launch: the daemon's launch id (run --launch), which tells its supervisor this lock is that launch's loop
+		const got = acquireLock(lockDir, { pid, now: time.now, info: { slots, session: args.session, run: runStart, hash: startHash, continuous, launch: args.launch } }); // roundhouse status --json reads slots, session, hash and continuous; --pause names run
 		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 		lockToken = got.token;
 	}
@@ -650,8 +655,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const stoppedFile = join(statusDir, "stopped.json");
 	const stopped = (how: string) => { try { atomicWrite(stoppedFile, JSON.stringify({ at: time.now(), how })); } catch {} };
 	const pausedNow = () => { try { const p = readJson(pauseFile); return isObject(p) && p.run === runStart; } catch { return false; } };
-	if (args.paused) try { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); } catch (e) { fail(`Couldn't start paused: ${messageOf(e)}. Nothing was claimed.`); } // run --pause: paused from its first round
-	else if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
+	if (!pausedNow()) rmSync(pauseFile, { force: true }); // an earlier run's pause ended with it; only the lock's holder clears it
 	if (slotsAsked() === null) rmSync(slotsFile, { force: true }); // and so did its slot count
 	// a boost an earlier loop took or answered is nobody's now; one it never took is answered (refused: another run's) below
 	try { for (const n of readdirSync(join(statusDir, "boosts"))) if (!n.endsWith(".json")) rmSync(join(statusDir, "boosts", n), { force: true }); } catch {}

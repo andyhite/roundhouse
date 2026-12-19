@@ -27,6 +27,8 @@ describe("args", () => {
 		expect(parseArgs(["run", "--session", "T", "--slots", "2"])).toMatchObject({ session: "T", slots: 2, paused: false });
 		expect(parseArgs(["run", "--session", "T", "--pause"])).toMatchObject({ session: "T", paused: true, pause: false }); // starts paused: not the control
 		expect(parseArgs(["run", "--session", "T", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"]).checkout).toBe("0b1c2d3e-4f50-4617-8899-aabbccddeeff");
+		expect(parseArgs(["run", "--session", "T", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff", "--launch", "1b1c2d3e-4f50-4617-8899-aabbccddeeff"]).launch).toBe("1b1c2d3e-4f50-4617-8899-aabbccddeeff");
+		expect(parseArgs(["run", "--session", "T"]).launch).toBeNull();
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		refused([
 			[["run"], "run needs --session <name>."],
@@ -40,6 +42,9 @@ describe("args", () => {
 			[["--slots", "1", "run", "--session", "T"], "run comes first"],
 			[["run", "--session", "T", "--checkout", "nope"], '--checkout takes the checkout\'s uuid, not "nope".'],
 			[["--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with run"],
+			[["run", "--session", "T", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff", "--launch", "7"], '--launch takes the daemon\'s launch id, a uuid, not "7".'],
+			[["run", "--session", "T", "--launch", "1b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--launch goes with --checkout"],
+			[["--launch", "1b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--launch goes with run"],
 		]);
 		// every refusal still ends with the usage
 		expect(parseArgs(["--nope"]).error).toEndWith(usage);

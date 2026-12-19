@@ -8,8 +8,10 @@
 // - Reconcile, before any action on a checkout and for each one at startup: a loop holding loop.lock is adopted, never
 //   started twice; a launch recorded before a crash whose process may still be coming up (its recorded pid lives, or no
 //   pid was recorded and it is younger than LAUNCH_GRACE) is waited on; only confirmed absence with run intent starts one.
-// - A launch publishes its intent (launch.at, since) before the spawn and its pid after; the loop runs detached, its
-//   stderr in the state dir's loop.stderr, so it outlives this daemon and the next one adopts it.
+// - A launch publishes its intent (launch.at, its id, since) before the spawn and its pid after; the loop runs detached,
+//   its stderr in the state dir's loop.stderr, so it outlives this daemon and the next one adopts it. The pid is
+//   bin/roundhouse's, a wrapper whose child is the loop that takes the lock: it says only whether the launch lives.
+//   The launch's id (run --launch, written into the lock it takes) is what says a lock owner is that launch's loop.
 // - The host is chosen at start (explicit, else the member's preference, else the client's interface: tern for the
 //   Tern plugin, headless otherwise) and never changes while the loop is wanted or runs: another host is refused, a
 //   headless one unsupported (the loop has no headless host yet).
@@ -19,15 +21,18 @@
 //   Runs keep their own controls.
 // - What an action does to a loop (a signal: SIGTERM drains, SIGUSR1 detaches or restarts; a paused file written or
 //   removed) is an effect, saved in the same write as the intent and removed only once delivered. Each names the owner
-//   generation it is for: the live owner's lock token, or, asked while a launch hadn't taken the lock, that launch (its
-//   pid, or with none recorded an owner that took the lock after it). Reconcile delivers what is owed to that owner, keeps
-//   what didn't take (a signal answered false or a throw) for the next round, and drops one whose owner is gone or was
-//   replaced: a replacement is never signalled. Delivering twice is safe (a second drain or detach, the same paused file).
+//   generation it is for: the live owner's lock token, or, asked while a launch hadn't taken the lock, that launch: the
+//   owner whose lock names its launch id, then bound to that owner's token. Reconcile delivers what is owed to that
+//   owner, keeps what didn't take (a signal answered false or a throw) for the next round, and drops one whose owner is
+//   gone or was replaced: a replacement, or another loop holding the lock (one started by hand), is never signalled. One
+//   for a launch recorded with no id (an older daemon's) can't be matched: it is never sent, kept while a loop may be
+//   its owner and reported, then dropped. Delivering twice is safe (a second drain or detach, the same paused file).
 // An action may carry an op id, with the revision it was decided on. Its receipt binds the id to the whole action (verb,
 // checkout, client and every input): the same action again returns its first result, after any later action and across
 // a daemon restart; the id on any other action is refused. Receipts are kept in loops.json, the newest OPS_KEEP; a retry
 // whose receipt has gone meets its revision check (stale) instead of running again, which is why an op needs a revision.
 // Its result is the state after delivery: desired.effects lists any effect still owed.
+import { randomUUID } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -55,8 +60,10 @@ export type Mode = "continuous" | "runs";
 export type OpKind = "start" | "pause" | "resume" | "drain" | "detach" | "restart";
 type Signal = "SIGTERM" | "SIGUSR1";
 export type EffectKind = Exclude<OpKind, "start">;
-// token: the lock owner's it is for; null: the owner launch (a launch's at, and its pid when known) brings up.
-export interface Effect { kind: EffectKind; token: string | null; launch: { at: number; pid: number | null } | null }
+// A launch: when, its wrapper's pid once spawned, and the id its loop names in its lock (none: an older daemon's record).
+export interface Launch { at: number; pid: number | null; id?: string }
+// token: the lock owner's it is for; null: the owner launch brings up.
+export interface Effect { kind: EffectKind; token: string | null; launch: Launch | null }
 
 export interface Desired {
 	revision: number; // one on with every accepted action and every change of run
@@ -67,7 +74,7 @@ export interface Desired {
 	slots: number;
 	session: string;
 	since: number | null; // supervision's since: when its loop was last launched or first adopted
-	launch: { at: number; pid: number | null } | null; // a launch published before its spawn, until its loop holds the lock or it ends
+	launch: Launch | null; // a launch published before its spawn, until its loop holds the lock or it ends
 	restart: number | null; // the pid of the loop a restart detached, until it's gone
 	effects: Effect[]; // what actions owe a loop and haven't delivered yet, oldest first
 	stop: "drain" | "detach" | "stopped" | "failed" | null; // why run is false
@@ -105,7 +112,7 @@ const STOPS: readonly unknown[] = ["drain", "detach", "stopped", "failed", null]
 const int = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
 const intOrNull = (v: unknown) => v === null || int(v);
 const strOrNull = (v: unknown) => v === null || typeof v === "string";
-const launchOk = (v: unknown) => v === null || (isRecord(v) && int(v.at) && intOrNull(v.pid));
+const launchOk = (v: unknown) => v === null || (isRecord(v) && int(v.at) && intOrNull(v.pid) && (v.id === undefined || typeof v.id === "string"));
 
 class Unreadable extends Error {}
 function parseDesired(v: unknown): Desired {
@@ -209,12 +216,9 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (paused) atomicWrite(pauseFile(id), JSON.stringify({ run: owner.run }));
 		else rmSync(pauseFile(id), { force: true });
 	};
-	// Does owner belong to the launch e was asked during? By its pid when known, else by taking the lock after it.
-	const launchOwns = (e: Effect, owner: LockOwner, launch: Desired["launch"]) => {
-		if (!e.launch) return false;
-		const pid = e.launch.pid ?? (launch?.at === e.launch.at ? launch.pid : null);
-		return pid !== null ? owner.pid === pid : typeof owner.at === "number" && owner.at >= e.launch.at;
-	};
+	// Is owner the loop launch brought up? Only by the launch id it wrote into its lock: launch.pid is the wrapper's, and
+	// a lock taken after the launch may be any loop's (one started by hand).
+	const launchOwns = (launch: Launch | null, owner: LockOwner) => typeof launch?.id === "string" && owner.launch === launch.id;
 	// One effect to owner; false: it didn't take, try again.
 	const deliverOne = async (id: string, owner: LockOwner, kind: EffectKind): Promise<boolean> => {
 		try {
@@ -226,11 +230,13 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	};
 	// Delivers what effects owe the live owner, in order; returns what is still owed. coming: a launch may yet take the
 	// lock. One for a launch that took the lock and didn't take is kept bound to that owner's token.
-	const deliver = async (id: string, effects: Effect[], owner: LockOwner | null, launch: Desired["launch"], coming: boolean): Promise<Effect[]> => {
+	const deliver = async (id: string, effects: Effect[], owner: LockOwner | null, coming: boolean): Promise<Effect[]> => {
 		const left: Effect[] = [];
 		for (const e of effects) {
-			if (!owner) { if (e.token === null && coming) left.push(e); continue; } // its launch may still come up; else gone
-			if (e.token !== null ? owner.token !== e.token : !launchOwns(e, owner, launch)) continue; // gone or replaced
+			const unmatched = e.token === null && typeof e.launch?.id !== "string"; // an older daemon's launch: no owner proves it is its
+			const mine = owner !== null && !unmatched && (e.token !== null ? owner.token === e.token : launchOwns(e.launch, owner));
+			// not this owner's: kept while its launch may still take the lock (an unmatched one while any loop may be it), else gone or replaced
+			if (!mine) { if (e.token === null && (coming || (unmatched && owner !== null))) left.push(e); continue; }
 			const bound: Effect = { kind: e.kind, token: String(owner.token), launch: null };
 			// an earlier one for this owner still owed holds the later ones back: their order is the client's
 			if (left.some((k) => k.token === bound.token) || !(await deliverOne(id, owner, e.kind))) left.push(bound);
@@ -246,12 +252,17 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (!d) { o.act = owner ? "running" : null; o.reconciled = true; return; }
 		const patch: Partial<Desired> = {};
 		const launch = d.launch;
+		const launchLive = launch !== null && (o.child !== null || (launch.pid !== null ? alive(launch.pid) : t - launch.at < LAUNCH_GRACE));
 		// a launch from before this daemon whose loop may still be coming up: its owner is uncertain, so wait
-		const uncertain = !owner && o.child === null && launch !== null && (launch.pid !== null ? alive(launch.pid) : t - launch.at < LAUNCH_GRACE);
-		const coming = uncertain || o.child !== null;
-		if (launch && (owner || !coming)) patch.launch = null;
-		const owed = d.effects.length ? await deliver(id, d.effects, owner, launch, coming) : d.effects;
+		const uncertain = !owner && o.child === null && launchLive;
+		// with another loop holding the lock (by its launch id not ours), ours may still take it once that one goes
+		const coming = owner ? launchLive && typeof launch?.id === "string" && !launchOwns(launch, owner) : uncertain || o.child !== null;
+		if (launch && !coming) patch.launch = null;
+		const owed = d.effects.length ? await deliver(id, d.effects, owner, coming) : d.effects;
 		if (d.effects.length) patch.effects = owed;
+		const held = owner ? owed.filter((e) => e.token === null && typeof e.launch?.id !== "string").map((e) => e.kind) : [];
+		const heldError = held.length ? `the ${held.join(", ")} asked while an older daemon's launch was starting can't be matched to loop ${String(owner?.pid)}, so it wasn't sent: if that loop is this checkout's, send it yourself (roundhouse --stop, --stop --now, --pause or --resume)` : null;
+		o.error = heldError;
 		if (!d.run) {
 			o.act = owner ? (d.stop === "drain" && !owed.some((e) => e.kind === "drain") ? "draining" : "running") : coming ? "starting" : "stopped";
 			o.reconciled = true;
@@ -265,7 +276,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		const a = bookkeeping(p, decision, t);
 		o.keep = Object.fromEntries(Object.entries(a.keep ?? {}).filter((e): e is [string, number] => typeof e[1] === "number"));
 		o.act = a.act;
-		o.error = a.error ?? null;
+		o.error = a.error ?? heldError;
 		let bump = false;
 		if (a.set?.run === false) {
 			Object.assign(patch, { run: false, stop: a.act === "failed" ? "failed" : "stopped", error: a.act === "failed" ? a.error ?? null : null });
@@ -288,7 +299,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	// --checkout id, so a checkout replaced between this check and the loop's start is refused by the loop itself.
 	// A registry that can't be read throws: the intent stays and the backstop round tries again.
 	async function start(id: string, d: Desired): Promise<void> {
-		const o = obs(id), st = stateOf(id), at = now();
+		const o = obs(id), st = stateOf(id), at = now(), launchId = randomUUID();
 		const member = readRegistry(env, platform).projects.some((m) => m.id === id);
 		const where = member ? launchCheckout(id, env, platform) : { why: `${id} isn't a registered project any more`, next: "Add it again (projects.add) and start its loop, or leave it removed." };
 		if ("why" in where) {
@@ -298,8 +309,8 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			log(`${id}: ${error}`);
 			return;
 		}
-		await save(id, { launch: { at, pid: null }, since: at }); // intent first: a crash from here on is reconciled, not repeated
-		const argv = [...roundhouse, "run", "--session", d.session, "--checkout", id, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
+		await save(id, { launch: { at, pid: null, id: launchId }, since: at }); // intent first: a crash from here on is reconciled, not repeated
+		const argv = [...roundhouse, "run", "--session", d.session, "--checkout", id, "--launch", launchId, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
 		const stderrFile = join(st, "loop.stderr");
 		let child: Launched;
 		try { child = spawn(argv, { cwd: where.path, env, stderr: stderrFile }); } catch (e) {
@@ -311,7 +322,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		o.child = child.pid;
 		o.exit = null;
 		log(`${id}: launched loop ${child.pid} (${d.mode}${d.paused ? ", paused" : ""}, host ${d.host})`);
-		await save(id, { launch: { at, pid: child.pid } });
+		await save(id, { launch: { at, pid: child.pid, id: launchId } });
 		void child.exited.then((status) => {
 			let said = "";
 			try { said = readFileSync(stderrFile, "utf8").slice(-STDERR_KEEP); } catch {}
@@ -340,8 +351,8 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (ask.revision !== undefined && (was?.revision ?? 0) !== ask.revision) throw new MethodError(rpcError("stale", `${id}'s loop is at revision ${was?.revision ?? 0}, not ${ask.revision}`, "List the loops again and retry with the new revision."));
 		const { owner, pid } = ownerOf(id);
 		const starting = !owner && (o.child !== null || was?.launch != null); // a launch hasn't taken the lock yet
-		// what this action owes the loop: the live owner, or the starting launch's owner once it has the lock
-		const owe = (k: EffectKind): Effect[] => owner ? [{ kind: k, token: String(owner.token), launch: null }] : starting ? [{ kind: k, token: null, launch: was?.launch ?? { at: now(), pid: o.child } }] : [];
+		// what this action owes the loop: the live owner, or the pending launch's loop once it has the lock
+		const owe = (k: EffectKind): Effect[] => owner ? [{ kind: k, token: String(owner.token), launch: null }] : was?.launch ? [{ kind: k, token: null, launch: was.launch }] : [];
 		let next: Desired | null = null, did: string;
 		if (kind === "start") {
 			const member = readRegistry(env, platform).projects.find((m) => m.id === id);
@@ -393,7 +404,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			await save(id, () => desired, true, opOf(desired));
 			// delivered after the intent and its effects are saved: a crash from here on leaves them for the next reconcile
 			if (desired.effects.length) {
-				desired = { ...desired, effects: await deliver(id, desired.effects, owner, desired.launch, starting) };
+				desired = { ...desired, effects: await deliver(id, desired.effects, owner, starting) };
 				await save(id, { effects: desired.effects }, false, opOf(desired)); // the receipt answers with the state after delivery
 			}
 			result = { id, did, revision, desired };

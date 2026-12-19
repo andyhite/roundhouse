@@ -139,6 +139,21 @@ describe("graceful shutdown", () => {
 		expect(JSON.parse(readFileSync(join(live.lockDir, "owner.json"), "utf8")).pid).toBe(holder.pid);
 	}, 60_000);
 
+	// process: a daemon's launch through the real bin/roundhouse: the loop is its child, under a pid of its own, and its
+	// lock names the launch id; run --pause's paused file is there by the time the lock is
+	test("run --checkout --launch: the loop under bin/roundhouse names its launch in its lock; --pause is written before it", async () => {
+		const fx = await fixture();
+		const id = JSON.parse(readFileSync(join(fx.repo, ".roundhouse/state.json"), "utf8")).id, launch = crypto.randomUUID();
+		const loop = startLoop(fx, ["--slots", "1", "--checkout", id, "--launch", launch, "--pause"]);
+		await waitFor(fx, "the loop's lock", () => fx.loopPid() !== null);
+		const owner = JSON.parse(readFileSync(join(fx.lockDir, "owner.json"), "utf8"));
+		expect(owner.launch).toBe(launch);
+		expect(owner.pid).not.toBe(loop.p.pid);
+		expect(JSON.parse(readFileSync(join(fx.state, "paused"), "utf8"))).toEqual({ run: owner.run });
+		loop.stop();
+		expect(await exited(fx, loop, "the loop to drain")).toBe(0);
+	}, 60_000);
+
 	// process: `roundhouse --stop --now` signals the loop by the lock's pid and the real `sleep 600` of the main check ends with it, while the agent's real process lives on
 	test("--stop --now stops a running main check and leaves the session running", async () => {
 		const fx = await fixture({ check: `sleep 600 & echo $! > "$FAKE_DIR/check.pid"; wait` });

@@ -1,8 +1,9 @@
 // src/daemon/supervisor.ts in this process, on a fake clock and fake loops: every state transition of
 // docs/standalone/README.md#state-and-supervision (a client closing, pause and resume, drain, stop now, a loop restart, a
 // daemon restart and stop, a crash and stale data) plus the Runs-only mode, host choice, op ids and revisions, and one
-// checkout's failure beside another's progress. A loop here is a pid the fake spawn hands out and a loop.lock the case
-// writes as a loop would; nothing starts a process. The same cases with real loops and locks are in
+// checkout's failure beside another's progress. A loop here is a pid the fake spawn hands out (bin/roundhouse's, the
+// wrapper), its loop a child with a pid of its own, and a loop.lock the case writes as that loop would, naming the
+// launch id it was given; nothing starts a process. The same cases with real loops and locks are in
 // test/integration/supervisor.test.js.
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
@@ -34,6 +35,7 @@ function world() {
 		return { id, dir, st: st ?? join(home, "projects", id) };
 	};
 	let t = 1_000_000, nextPid = 70_001;
+	const CHILD = 500_000; // a launch's loop is its wrapper's child: pid + CHILD, never the pid the daemon saw
 	const timers = [], live = new Set(), launches = [], signals = [], logs = [];
 	const hung = new Set(); // ids whose signal never answers
 	const deps = {
@@ -47,7 +49,7 @@ function world() {
 			const pid = nextPid++, { promise, resolve } = Promise.withResolvers();
 			writeFileSync(stderr, "");
 			live.add(pid);
-			launches.push({ pid, argv, cwd, exit: (code, said = "") => { if (said) writeFileSync(stderr, said); live.delete(pid); resolve(code); } });
+			launches.push({ pid, argv, cwd, launch: argv[argv.indexOf("--launch") + 1], exit: (code, said = "") => { if (said) writeFileSync(stderr, said); live.delete(pid); resolve(code); } });
 			return { pid, exited: promise };
 		},
 		signal: async (st, owner, name) => {
@@ -58,11 +60,20 @@ function world() {
 	};
 	const loops = () => { try { return JSON.parse(readFileSync(join(home, "loops.json"), "utf8")).loops; } catch { return {}; } };
 	const sup = (over = {}) => { const s = makeSupervisor({ ...deps, ...over }); cleanup.push(() => s.close()); return s; };
-	// What a loop does: take its lock (owner.json naming its pid and run), and exit (stopped.json first for a stop).
-	const takeLock = (p, pid) => { mkdirSync(join(p.st, "loop.lock"), { recursive: true }); writeFileSync(join(p.st, "loop.lock/owner.json"), JSON.stringify({ pid, protocol: 2, token: `t${pid}`, run: pid * 10 })); };
+	// What a loop does: take its lock (owner.json naming its pid, run and the launch id it was given), and exit (stopped.json
+	// first for a stop). takeLock(p, a launch's pid) is that launch's loop, its own pid the wrapper's + CHILD, which it
+	// returns; any other pid is a loop started by hand, naming no launch.
+	const takeLock = (p, pid) => {
+		const l = launches.find((x) => x.pid === pid), loop = l ? pid + CHILD : pid;
+		live.add(loop);
+		mkdirSync(join(p.st, "loop.lock"), { recursive: true });
+		writeFileSync(join(p.st, "loop.lock/owner.json"), JSON.stringify({ pid: loop, protocol: 2, token: `t${pid}`, run: pid * 10, ...(l ? { launch: l.launch } : {}) }));
+		return loop;
+	};
 	const exitLoop = (p, pid, code, { stopped = false, said = "" } = {}) => {
 		rmSync(join(p.st, "loop.lock"), { recursive: true, force: true });
 		if (stopped) writeFileSync(join(p.st, "stopped.json"), JSON.stringify({ at: t, how: "drain" }));
+		live.delete(pid + CHILD); // the loop, then its wrapper
 		const l = launches.find((x) => x.pid === pid);
 		if (l) l.exit(code, said); else live.delete(pid);
 	};
@@ -72,7 +83,7 @@ function world() {
 		for (const id of ids) await s.reconcile(id);
 	};
 	const client = (name = "tern") => ({ client: name });
-	return { root, env, home, project, deps, sup, live, launches, signals, logs, hung, loops, takeLock, exitLoop, advance, client, now: () => t, setNow: (v) => { t = v; } };
+	return { root, env, home, project, deps, sup, live, launches, signals, logs, hung, loops, takeLock, exitLoop, advance, client, CHILD, now: () => t, setNow: (v) => { t = v; } };
 }
 const kind = (p) => p.then(() => null, (e) => e.error?.data?.kind ?? e.message);
 const argsOf = (l) => l.argv.slice(1);
@@ -83,13 +94,14 @@ describe("starting and adopting", () => {
 		const r = await s.act("start", { id: a.id, ...w.client() });
 		expect(r).toMatchObject({ id: a.id, did: "started", revision: 1, desired: { run: true, mode: "continuous", host: "tern", slots: 3, session: "alpha", paused: false } });
 		await s.reconcile(a.id);
-		expect(w.launches.map((l) => [argsOf(l), l.cwd])).toEqual([[["run", "--session", "alpha", "--checkout", a.id, "--slots", "3"], a.dir]]);
+		expect(w.launches.map((l) => [argsOf(l), l.cwd])).toEqual([[["run", "--session", "alpha", "--checkout", a.id, "--launch", w.launches[0].launch, "--slots", "3"], a.dir]]);
 		// published before the spawn, the pid after
-		expect(w.loops()[a.id].launch).toEqual({ at: w.now(), pid: w.launches[0].pid });
+		expect(w.loops()[a.id].launch).toEqual({ at: w.now(), pid: w.launches[0].pid, id: w.launches[0].launch });
+		expect(w.launches[0].launch).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 		expect((await s.list()).loops[0].observed).toMatchObject({ act: "starting", stale: false });
-		w.takeLock(a, w.launches[0].pid);
+		const loop = w.takeLock(a, w.launches[0].pid);
 		await w.advance(s, 1000, a.id);
-		expect((await s.list()).loops[0].observed).toMatchObject({ act: "running", alive: true, pid: w.launches[0].pid });
+		expect((await s.list()).loops[0].observed).toMatchObject({ act: "running", alive: true, pid: loop });
 		expect(w.loops()[a.id].launch).toBeNull();
 		await w.advance(s, 60_000, a.id);
 		expect(w.launches).toHaveLength(1);
@@ -171,7 +183,7 @@ describe("pause and resume", () => {
 		w.exitLoop(a, first, 0, { stopped: true });
 		await s.reconcile(a.id);
 		await s.reconcile(a.id);
-		expect(argsOf(w.launches[1])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--slots", "2", "--pause"]);
+		expect(argsOf(w.launches[1])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--launch", w.launches[1].launch, "--slots", "2", "--pause"]);
 		w.takeLock(a, w.launches[1].pid);
 		await s.reconcile(a.id);
 		expect((await s.act("resume", { id: a.id, ...w.client() })).did).toBe("resumed");
@@ -192,7 +204,7 @@ describe("pause and resume", () => {
 		expect(await kind(s.act("start", { id: a.id, mode: "runs", paused: true, ...w.client() }))).toBe("refused");
 		await s.act("start", { id: a.id, mode: "runs", ...w.client() });
 		await s.reconcile(a.id);
-		expect(argsOf(w.launches[0])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--runs"]);
+		expect(argsOf(w.launches[0])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--launch", w.launches[0].launch, "--runs"]);
 		expect(await kind(s.act("pause", { id: a.id, ...w.client() }))).toBe("refused");
 		expect(await kind(s.act("start", { id: a.id, ...w.client() }))).toBe("refused"); // a continuous start of a Runs-only loop
 		w.takeLock(a, w.launches[0].pid);
@@ -214,7 +226,7 @@ describe("drain, stop now and restart", () => {
 		w.takeLock(a, pid);
 		await s.reconcile(a.id);
 		expect((await s.act("drain", { id: a.id, ...w.client() })).did).toBe("draining");
-		expect(w.signals).toEqual([{ pid, name: "SIGTERM", wanted: false }]);
+		expect(w.signals).toEqual([{ pid: pid + w.CHILD, name: "SIGTERM", wanted: false }]);
 		await s.reconcile(a.id);
 		expect((await s.list()).loops[0].observed.act).toBe("draining");
 		expect(await kind(s.act("start", { id: a.id, ...w.client() }))).toBe("refused"); // while it drains
@@ -233,14 +245,15 @@ describe("drain, stop now and restart", () => {
 		w.takeLock(a, w.launches[0].pid);
 		await s.reconcile(a.id);
 		expect((await s.act("detach", { id: a.id, ...w.client() })).did).toBe("detached");
-		expect(w.signals.at(-1)).toEqual({ pid: w.launches[0].pid, name: "SIGUSR1", wanted: false });
+		expect(w.signals.at(-1)).toEqual({ pid: w.launches[0].pid + w.CHILD, name: "SIGUSR1", wanted: false });
 		await s.act("start", { id: b.id, ...w.client() });
 		await s.reconcile(b.id);
 		await s.act("drain", { id: b.id, ...w.client() }); // its loop hasn't the lock yet
-		expect(w.loops()[b.id]).toMatchObject({ run: false, effects: [{ kind: "drain", token: null, launch: { pid: w.launches[1].pid } }] });
-		w.takeLock(b, w.launches[1].pid);
+		expect(w.loops()[b.id]).toMatchObject({ run: false, effects: [{ kind: "drain", token: null, launch: { pid: w.launches[1].pid, id: w.launches[1].launch } }] });
+		const loop = w.takeLock(b, w.launches[1].pid);
 		await s.reconcile(b.id);
-		expect(w.signals.at(-1)).toEqual({ pid: w.launches[1].pid, name: "SIGTERM", wanted: false });
+		expect(loop).not.toBe(w.launches[1].pid); // the loop is the wrapper's child: the signal goes to it, by its launch id
+		expect(w.signals.at(-1)).toEqual({ pid: loop, name: "SIGTERM", wanted: false });
 		expect(w.loops()[b.id].effects).toEqual([]);
 	});
 
@@ -252,7 +265,7 @@ describe("drain, stop now and restart", () => {
 		w.takeLock(a, old);
 		await s.reconcile(a.id);
 		expect((await s.act("restart", { id: a.id, ...w.client() })).did).toBe("restarting");
-		expect(w.signals.at(-1)).toMatchObject({ pid: old, name: "SIGUSR1", wanted: true });
+		expect(w.signals.at(-1)).toMatchObject({ pid: old + w.CHILD, name: "SIGUSR1", wanted: true });
 		await w.advance(s, 5000, a.id);
 		expect((await s.list()).loops[0].observed.act).toBe("restarting");
 		expect(w.launches).toHaveLength(1);
@@ -293,7 +306,7 @@ describe("interrupted and undelivered actions", () => {
 			expect(w.signals).toEqual([]);
 			const s2 = w.sup();
 			await s2.start();
-			expect(w.signals).toEqual([{ pid, name: k === "drain" ? "SIGTERM" : "SIGUSR1", wanted: k === "restart" }]);
+			expect(w.signals).toEqual([{ pid: pid + w.CHILD, name: k === "drain" ? "SIGTERM" : "SIGUSR1", wanted: k === "restart" }]);
 			expect(w.loops()[a.id].effects).toEqual([]);
 			// a client retrying its op gets the known answer and nothing is sent twice
 			expect(await s2.act(k, { id: a.id, op: "x", revision: 1, ...w.client() })).toMatchObject({ did: { drain: "draining", detach: "detached", restart: "restarting" }[k] });
@@ -318,7 +331,7 @@ describe("interrupted and undelivered actions", () => {
 		expect(w.loops()[a.id]).toMatchObject({ run: false, effects: [{ kind: "drain" }] });
 		const s2 = w.sup();
 		await s2.start();
-		expect(w.signals.map((x) => [x.pid, x.name])).toEqual([[pid, "SIGTERM"], [pid, "SIGTERM"]]);
+		expect(w.signals.map((x) => [x.pid, x.name])).toEqual([[pid + w.CHILD, "SIGTERM"], [pid + w.CHILD, "SIGTERM"]]);
 		expect(w.loops()[a.id].effects).toEqual([]);
 	});
 
@@ -382,7 +395,7 @@ describe("interrupted and undelivered actions", () => {
 		await s1.reconcile(a.id);
 		const pid = w.launches[0].pid;
 		expect(argsOf(w.launches[0])).toContain("--pause");
-		expect((await s1.act("resume", { id: a.id, ...w.client() })).desired.effects).toEqual([{ kind: "resume", token: null, launch: { at: w.now(), pid } }]);
+		expect((await s1.act("resume", { id: a.id, ...w.client() })).desired.effects).toEqual([{ kind: "resume", token: null, launch: { at: w.now(), pid, id: w.launches[0].launch } }]);
 		s1.close();
 		const s2 = w.sup();
 		await s2.start();
@@ -403,36 +416,84 @@ describe("interrupted and undelivered actions", () => {
 		expect(w.loops()[b.id].effects).toEqual([]);
 	});
 
-	test("a launch with no recorded pid is matched by when its owner took the lock", async () => {
-		const w = world(), a = w.project("alpha"), s1 = w.sup();
-		await running(w, s1, a);
-		s1.close();
-		const t0 = w.now(), file = JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8"));
-		Object.assign(file.loops[a.id], { launch: { at: t0, pid: null } }); // died before the spawn returned its pid
-		writeFileSync(join(w.home, "loops.json"), JSON.stringify(file));
-		rmSync(join(a.st, "loop.lock"), { recursive: true });
-		const s2 = w.sup();
-		await s2.act("detach", { id: a.id, ...w.client() });
-		mkdirSync(join(a.st, "loop.lock"));
-		w.live.add(997);
-		writeFileSync(join(a.st, "loop.lock/owner.json"), JSON.stringify({ pid: 997, protocol: 2, token: "late", run: 1, at: t0 + 5 }));
-		await s2.reconcile(a.id);
-		expect(w.signals.map((x) => [x.pid, x.name])).toEqual([[997, "SIGUSR1"]]);
+	test("a drain asked while starting waits out another loop holding the lock, then reaches the launch's own loop", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await s.act("start", { id: a.id, ...w.client() });
+		await s.reconcile(a.id);
+		await s.act("drain", { id: a.id, ...w.client() });
+		w.live.add(998); w.takeLock(a, 998); // started by hand while the launch is still coming up
+		await s.reconcile(a.id);
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[a.id]).toMatchObject({ launch: { id: w.launches[0].launch }, effects: [{ kind: "drain", token: null }] });
+		w.exitLoop(a, 998, 0);
+		const loop = w.takeLock(a, w.launches[0].pid);
+		await s.reconcile(a.id);
+		expect(w.signals).toEqual([{ pid: loop, name: "SIGTERM", wanted: false }]);
+		expect(w.loops()[a.id]).toMatchObject({ launch: null, effects: [] });
 	});
 
-	test("a loops.json from before effects: its waiting drain becomes one", async () => {
+	// alpha's loop gone and its loops.json launch replaced by one recorded before its pid (a daemon that died there)
+	const crashedBeforePid = async (launch) => {
+		const w = world(), a = w.project("alpha"), s1 = w.sup();
+		const first = await running(w, s1, a);
+		s1.close();
+		w.exitLoop(a, first, 0);
+		const file = JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8"));
+		Object.assign(file.loops[a.id], { launch });
+		writeFileSync(join(w.home, "loops.json"), JSON.stringify(file));
+		return { w, a, s: w.sup() };
+	};
+	const owner = (a, o) => { mkdirSync(join(a.st, "loop.lock"), { recursive: true }); writeFileSync(join(a.st, "loop.lock/owner.json"), JSON.stringify({ protocol: 2, ...o })); };
+
+	test("a launch with no recorded pid is matched by its launch id alone: a loop started by hand after it is never told", async () => {
+		const id = crypto.randomUUID(), t0 = 1_000_000;
+		const { w, a, s } = await crashedBeforePid({ at: t0, pid: null, id });
+		await s.act("detach", { id: a.id, ...w.client() });
+		w.live.add(997); owner(a, { pid: 997, token: "hand", run: 1, at: t0 + 5 }); // took the lock after the launch's timestamp
+		await s.reconcile(a.id);
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[a.id].effects).toEqual([{ kind: "detach", token: null, launch: { at: t0, pid: null, id } }]); // its launch may still come up
+		rmSync(join(a.st, "loop.lock"), { recursive: true }); w.live.delete(997);
+		w.live.add(996); owner(a, { pid: 996, token: "ours", run: 2, at: t0 + 9, launch: id }); // the launch's own loop
+		await s.reconcile(a.id);
+		expect(w.signals.map((x) => [x.pid, x.name])).toEqual([[996, "SIGUSR1"]]);
+		expect(w.loops()[a.id]).toMatchObject({ launch: null, effects: [] });
+	});
+
+	test("an action owed to a launch an older daemon recorded (no launch id) is never sent: kept and reported while a loop may be its, then dropped", async () => {
+		const t0 = 1_000_000;
+		const { w, a, s } = await crashedBeforePid({ at: t0, pid: null });
+		await s.act("detach", { id: a.id, ...w.client() });
+		w.live.add(997); owner(a, { pid: 997, token: "who", run: 1, at: t0 + 5, launch: crypto.randomUUID() });
+		await s.reconcile(a.id);
+		await w.advance(s, LAUNCH_GRACE, a.id);
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[a.id]).toMatchObject({ launch: null, effects: [{ kind: "detach", token: null }] });
+		const { error } = (await s.list()).loops[0].observed;
+		expect(error).toContain("can't be matched to loop 997");
+		expect(error).toContain("--stop --now");
+		rmSync(join(a.st, "loop.lock"), { recursive: true }); w.live.delete(997);
+		await s.reconcile(a.id);
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[a.id].effects).toEqual([]);
+		expect((await s.list()).loops[0].observed).toMatchObject({ act: "stopped", error: null });
+	});
+
+	test("a loops.json from before effects: its waiting drain becomes one, which, with no launch id to match, is never sent", async () => {
 		const w = world(), a = w.project("alpha"), s1 = w.sup();
 		await s1.act("start", { id: a.id, ...w.client() });
 		await s1.reconcile(a.id);
 		s1.close();
 		const file = JSON.parse(readFileSync(join(w.home, "loops.json"), "utf8")), e = file.loops[a.id];
 		delete e.effects;
-		Object.assign(e, { run: false, stop: "drain", pending: "SIGTERM" });
+		Object.assign(e, { run: false, stop: "drain", pending: "SIGTERM", launch: { at: e.launch.at, pid: e.launch.pid } }); // that daemon recorded no launch id
 		writeFileSync(join(w.home, "loops.json"), JSON.stringify(file));
 		const s2 = w.sup();
 		w.takeLock(a, w.launches[0].pid);
 		await s2.start();
-		expect(w.signals.map((x) => x.name)).toEqual(["SIGTERM"]);
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[a.id].effects).toEqual([{ kind: "drain", token: null, launch: { at: e.launch.at, pid: e.launch.pid } }]);
+		expect((await s2.list()).loops[0].observed.error).toContain("drain");
 	});
 });
 
@@ -577,7 +638,7 @@ describe("the checkout a launch runs in", () => {
 		writeFileSync(join(a.st, "project.json"), JSON.stringify({ id: a.id, checkout: moved }));
 		await w.advance(s, 1000, a.id);
 		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir, moved]);
-		expect(argsOf(w.launches[1])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--slots", "2"]);
+		expect(argsOf(w.launches[1])).toEqual(["run", "--session", "alpha", "--checkout", a.id, "--launch", w.launches[1].launch, "--slots", "2"]);
 		expect(w.loops()[a.id]).toMatchObject({ run: true, error: null });
 	});
 });
