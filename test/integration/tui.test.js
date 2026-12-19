@@ -251,7 +251,7 @@ describe("the Dashboard operates every project", () => {
 	test("empty: no projects, how to add one, and the footer's zeros", async () => {
 		const w = await fleet({ empty: true }), t = await w.open({ cols: 80, rows: 24 });
 		await t.waitFor("No projects registered. Add one: press n");
-		expect(t.screen()).toContain("0 projects · 0 running · 0/0 busy · today — · 0 need you");
+		await t.waitFor("0 projects · 0 running · 0/0 busy · today — · 0 need you"); // the footer can draw after the list
 		shot(t, "empty");
 		await t.send("n");
 		await t.waitFor("Add project");
@@ -412,10 +412,9 @@ describe("the Dashboard operates every project", () => {
 		const b = () => [readdirSync(a).sort(), existsSync(join(a, ".kata.toml"))];
 		const before = b();
 		await t.send(KEY.enter);
-		await t.waitFor("Not set up: ", 20_000);
-		expect(flat()).toContain(`${a}nolongerholdsthisproject'sidentity`);
+		// the refusal's text can draw after its first words: wait for all of it
+		await t.waitFor(() => flat().includes(`${a}nolongerholdsthisproject'sidentity`) && flat().includes("pressEntertotryagain"), 20_000);
 		expect(t.screen()).toContain("> true && echo ok"); // the form and the typed check stay
-		expect(flat()).toContain("pressEntertotryagain");
 		shot(t, "setup-refused");
 		expect(before).toEqual([[".git", "README.md"], false]);
 		expect(b()).toEqual(before); // nothing written in B
