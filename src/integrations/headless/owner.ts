@@ -25,10 +25,13 @@
 //   or had refused while it is within spec.journalCap bytes (UTF-8, as written); owner lifecycle events (LIFECYCLE) may use
 //   JOURNAL_RESERVE more, so the end and the exit evidence are kept (owner.json holds them too). The rest is counted
 //   (record.dropped), and the first drop is journaled once (`journal-full`).
-// - Bounded clients: at most spec.clientCap bytes are queued for one client, and frames only while its queue is under half
-//   of that (the rest is room for replies). A client that falls behind, and every attach's replay, is fed from journal.jsonl
-//   as its socket drains, never all at once; frames the journal doesn't hold reach it as a gap frame (gapFrame). A healthy
-//   client gets every frame live, kept or not. A client whose replies alone pass clientCap is disconnected.
+// - Bounded clients: at most spec.clientCap bytes are outstanding for one client (queued, or replies held behind a frame
+//   it is part way through), frames at most half of that (the rest is room for replies), however large one frame is. A
+//   frame that doesn't fit whole goes from journal.jsonl in pieces as the socket drains, never truncated: a reply waits
+//   for its last byte, and a client cut off mid-frame has only a torn line, no frame. A client that falls behind, and every
+//   attach's replay, is fed from the journal the same way; frames the journal doesn't hold reach it as a gap frame
+//   (gapFrame, whose after/next is where it resumes). A healthy client gets every frame that fits live, kept or not. A
+//   client whose replies alone pass clientCap is disconnected.
 // - Write order, so a reader of a dead owner's files knows what it may have left: owner.lock appears whole; owner.json is
 //   saved before omp is spawned (a record means omp may have run); `ended` is saved before owner.lock is removed.
 import { appendFileSync, chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
@@ -64,9 +67,10 @@ const writeJson = (f: string, o: unknown): void => { writeFileSync(`${f}.tmp`, J
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 type Omp = Bun.Subprocess<"pipe", "pipe", "pipe">;
-// in: the command bytes not yet a line; q: bytes queued for the socket (queued of them); cursor: the last seq put in q;
-// pos: journal.jsonl's byte offset just past the cursor's line (or where the next kept line will go)
-interface ClientData { in: string; dec: TextDecoder; q: Uint8Array[]; queued: number; cursor: number; pos: number }
+// in: the command bytes not yet a line; q: bytes queued for the socket (queued of them); cursor: the last seq wholly put in
+// q; pos: journal.jsonl's byte offset of the next byte to send; end: the end of the line being sent (line its seq), pos
+// at a line boundary; held: replies waiting for that line's end (heldBytes of them); peak: the most ever outstanding
+interface ClientData { in: string; dec: TextDecoder; q: Uint8Array[]; queued: number; cursor: number; pos: number; end: number; line: number; held: Uint8Array[]; heldBytes: number; peak: number }
 type Client = Bun.Socket<ClientData>;
 type Frame = Record<string, unknown>;
 
@@ -114,7 +118,10 @@ function ownerMain(spec: OwnerSpec): void {
 		const reserve = typeof o.owner === "string" && LIFECYCLE[o.owner] ? JOURNAL_RESERVE : 0;
 		const kept = journalBytes + b.length <= spec.journalCap + reserve;
 		if (kept) { appendFileSync(files.journal, b); journalBytes += b.length; } else record.dropped.journal += b.length;
-		for (const c of clients) if (c.data.cursor === f.seq - 1 && room(c, b.length)) { push(c, b); c.data.cursor = f.seq; c.data.pos = journalBytes; }
+		for (const c of clients) {
+			if (c.data.cursor === f.seq - 1 && c.data.queued + b.length <= half) { push(c, b); c.data.cursor = f.seq; c.data.pos = c.data.end = journalBytes; }
+			else pump(c); // behind, or the frame doesn't fit whole: from the journal in pieces, or a gap
+		}
 		if (!kept && !journalFull) { journalFull = true; journal({ owner: "journal-full", journalCap: spec.journalCap }); }
 		return f;
 	};
@@ -259,57 +266,67 @@ function ownerMain(spec: OwnerSpec): void {
 			d.q.shift();
 		}
 	}
-	function push(s: Client, b: Uint8Array): void { s.data.q.push(b); s.data.queued += b.length; flush(s); }
+	function push(s: Client, b: Uint8Array): void { const d = s.data; d.q.push(b); d.queued += b.length; d.peak = Math.max(d.peak, d.queued + d.heldBytes); flush(s); }
 	let ending = false;
 	function endIfDone(s: Client): void { if (ending && s.data.queued === 0 && s.data.cursor === seq) s.end(); }
-	// Frames take half of clientCap (one frame always fits an empty queue): the other half is the replies'.
-	const room = (s: Client, n: number): boolean => s.data.queued === 0 || s.data.queued + n <= spec.clientCap / 2;
-	// Feeds a client that is behind from journal.jsonl, as far as its room goes; past the file's end it is caught up, and
-	// what the journal didn't keep on the way is a gap frame.
+	// Frames take at most half of clientCap: the other half is the replies'.
+	const half = Math.floor(spec.clientCap / 2), scan = Buffer.alloc(CHUNK);
+	// Feeds a client that is behind, or part way through a frame, from journal.jsonl in pieces that fit its room; past the
+	// file's end it is caught up, and what the journal didn't keep on the way is a gap frame.
 	function pump(s: Client): void {
 		const d = s.data;
-		if (d.cursor >= seq || !room(s, 0)) return;
-		const fd = journalBytes > d.pos ? openSync(files.journal, "r") : null;
+		const gap = (next: number): boolean => {
+			const b = enc.encode(`${JSON.stringify(gapFrame(d.cursor, next))}\n`);
+			if (d.queued + b.length > half) return false;
+			push(s, b); d.cursor = next - 1;
+			return true;
+		};
+		let fd: number | null = null;
 		try {
-			let buf = Buffer.alloc(0), at = d.pos;
-			while (d.cursor < seq && room(s, 0)) {
-				let nl = buf.indexOf(10);
-				while (nl < 0 && fd !== null && at < journalBytes) {
-					const more = Buffer.alloc(Math.min(CHUNK, journalBytes - at));
-					at += readSync(fd, more, 0, more.length, at);
-					buf = Buffer.concat([buf, more]);
-					nl = buf.indexOf(10);
+			while (d.cursor < seq && d.queued < half) {
+				if (d.pos < d.end) { // the next piece of the line being sent
+					const piece = Buffer.alloc(Math.min(CHUNK, d.end - d.pos, half - d.queued));
+					const got = readSync((fd ??= openSync(files.journal, "r")), piece, 0, piece.length, d.pos);
+					if (!got) return;
+					d.pos += got;
+					push(s, piece.subarray(0, got));
+					if (d.pos === d.end) { d.cursor = d.line; for (const b of d.held.splice(0)) push(s, b); d.heldBytes = 0; }
+					continue;
 				}
-				if (nl < 0) { push(s, enc.encode(`${JSON.stringify(gapFrame(d.cursor, seq + 1))}\n`)); d.cursor = seq; d.pos = journalBytes; return; }
-				const line = buf.subarray(0, nl + 1);
-				buf = buf.subarray(nl + 1);
-				d.pos += line.length;
-				const n = Number(/^\{"seq":(\d+)/.exec(line.subarray(0, 32).toString())?.[1]);
-				if (!(n > d.cursor)) continue;
-				if (n > d.cursor + 1) push(s, enc.encode(`${JSON.stringify(gapFrame(d.cursor, n))}\n`));
-				push(s, line); d.cursor = n;
+				if (d.pos >= journalBytes) { gap(seq + 1); return; }
+				fd ??= openSync(files.journal, "r");
+				let at = d.pos, got = readSync(fd, scan, 0, Math.min(CHUNK, journalBytes - at), at);
+				const n = Number(/^\{"seq":(\d+)/.exec(scan.subarray(0, Math.min(got, 32)).toString())?.[1]);
+				if (n > d.cursor + 1 && !gap(n)) return;
+				// The line's end, found a chunk at a time: a line is never held whole.
+				let nl = scan.subarray(0, got).indexOf(10);
+				while (nl < 0 && got > 0 && at + got < journalBytes) { at += got; got = readSync(fd, scan, 0, Math.min(CHUNK, journalBytes - at), at); nl = scan.subarray(0, got).indexOf(10); }
+				const end = nl < 0 ? journalBytes : at + nl + 1;
+				if (n > d.cursor) { d.end = end; d.line = n; } else d.pos = d.end = end;
 			}
 		} finally { if (fd !== null) closeSync(fd); }
 	}
 	function reply(s: Client, o: Frame): void {
-		const b = enc.encode(`${JSON.stringify({ reply: true, ...o })}\n`);
-		if (s.data.queued + b.length > spec.clientCap) { clients.delete(s); s.terminate(); return; } // it sends and never reads
-		push(s, b);
+		const d = s.data, b = enc.encode(`${JSON.stringify({ reply: true, ...o })}\n`);
+		if (d.queued + d.heldBytes + b.length > spec.clientCap) { clients.delete(s); s.terminate(); return; } // it sends and never reads
+		if (d.pos < d.end) { d.held.push(b); d.heldBytes += b.length; d.peak = Math.max(d.peak, d.queued + d.heldBytes); } // never inside a frame
+		else push(s, b);
 	}
 	const refuse = (s: Client, op: string, why: string): void => { journal({ owner: "refused", op, why }); reply(s, { op, ok: false, why }); };
 	function command(s: Client, m: Frame): void {
 		const op = typeof m.op === "string" ? m.op : "";
 		if (op === "attach") {
+			if (clients.has(s)) return reply(s, { op, ok: false, why: "already attached" });
 			if (m.attempt !== spec.attempt) return reply(s, { op, ok: false, why: `this owner runs attempt ${spec.attempt}, not ${String(m.attempt)}` });
 			const l = record.launches.at(-1), from = typeof m.from === "number" && m.from > 0 ? m.from : 0;
 			reply(s, { op, ok: true, attempt: spec.attempt, owner: me, omp: l && { pid: l.pid, start: l.start }, status: record.status, seq });
-			s.data.cursor = Math.min(from, seq); s.data.pos = s.data.cursor === seq ? journalBytes : 0;
+			s.data.cursor = Math.min(from, seq); s.data.pos = s.data.end = s.data.cursor === seq ? journalBytes : 0;
 			clients.add(s);
 			pump(s);
 			return;
 		}
 		if (!clients.has(s)) return reply(s, { op, ok: false, why: "attach first" });
-		if (op === "status") return reply(s, { op, ok: true, record, launch: gate.launch()?.index ?? null, pendingUi: [...pendingUi], tools: tools.size, turn, followers: [...clients].map((c) => ({ seq: c.data.cursor, queued: c.data.queued })) });
+		if (op === "status") return reply(s, { op, ok: true, record, launch: gate.launch()?.index ?? null, pendingUi: [...pendingUi], tools: tools.size, turn, followers: [...clients].map((c) => ({ seq: c.data.cursor, queued: c.data.queued + c.data.heldBytes, peak: c.data.peak })) });
 		if (op === "send") {
 			const f = isRecord(m.frame) ? m.frame : {};
 			void forward(gate, m).then((r) => {
@@ -340,7 +357,7 @@ function ownerMain(spec: OwnerSpec): void {
 	const server = Bun.listen<ClientData>({
 		unix: spec.socket,
 		socket: {
-			open(s) { s.data = { in: "", dec: new TextDecoder(), q: [], queued: 0, cursor: seq, pos: journalBytes }; },
+			open(s) { s.data = { in: "", dec: new TextDecoder(), q: [], queued: 0, cursor: seq, pos: journalBytes, end: journalBytes, line: 0, held: [], heldBytes: 0, peak: 0 }; },
 			data(s, d) {
 				s.data.in += s.data.dec.decode(d, { stream: true });
 				for (let i = s.data.in.indexOf("\n"); i >= 0; i = s.data.in.indexOf("\n")) {

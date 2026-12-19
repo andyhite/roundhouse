@@ -185,6 +185,50 @@ d("the headless stdio owner", () => {
 		}
 	}, 60_000);
 
+	// One frame many times clientCap (but inside journalCap), between bursts of small ones, on a stalled follower with a
+	// partly full queue, a healthy one and a late attach: none ever has more than clientCap outstanding, each gets the big
+	// frame whole (sent in pieces from the journal, never truncated) and every seq once, in order, and the end.
+	test("a frame several times clientCap stays within it for stalled, late and healthy followers, whole and in order", async () => {
+		const small = "é漢🙂".repeat(100), big = "é漢🙂".repeat(100_000), clientCap = 60_000, journalCap = 8 << 20; // big: 900 KB, 15x clientCap
+		const go = join(tmp, "bigframe.go"), release = join(tmp, "bigframe.release");
+		const o = start("bigframe", { steps: [{ do: "sleep", ms: 1000 }, { do: "frames", count: 1000, text: small }, { do: "frames", count: 1, text: big }, { do: "frames", count: 100, text: "tail" }, { do: "sh", cmd: `while [ ! -e ${release} ]; do sleep 0.1; done` }] }, { journalCap, clientCap, sampleMs: 60_000 });
+		const socket = o.spec.socket;
+		await waitFor(() => existsSync(socket), 10_000, "the owner's socket");
+		const attach = JSON.stringify({ op: "attach", attempt: "bigframe", from: 0 });
+		const framesOf = (file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).map((l) => JSON.parse(l)).filter((f) => f.reply !== true) : []);
+		const healthyOut = join(tmp, "bigframe.healthy"), stalledOut = join(tmp, "bigframe.stalled");
+		const healthyNc = spawn("sh", ["-c", `(echo '${attach}'; sleep 60) | nc -U ${socket} > ${healthyOut}`], { detached: true, stdio: "ignore" });
+		const stalled = spawn("sh", ["-c", `(echo '${attach}'; sleep 60) | nc -U ${socket} | (while [ ! -e ${go} ]; do sleep 0.1; done; cat > ${stalledOut})`], { detached: true, stdio: "ignore" });
+		const done = (fs) => fs.some((f) => f.omp?.text === "tail" && f.omp.n === 99);
+		const late = [];
+		let l;
+		try {
+			await waitFor(() => done(framesOf(healthyOut)), 20_000, "the healthy follower to get the last frame");
+			const behind = (await request(socket, "bigframe", { op: "status" })).followers;
+			expect(Math.max(...behind.map((f) => f.queued))).toBeGreaterThan(0); // the stalled one has a partly full queue ...
+			expect(Math.max(...behind.map((f) => f.peak))).toBeLessThanOrEqual(clientCap); // ... and nobody ever had more than the cap outstanding
+			l = follow(socket, "bigframe", 0, (f) => { if (f.reply !== true) late.push(f); });
+			writeFileSync(go, "");
+			await waitFor(() => done(framesOf(stalledOut)) && done(late), 20_000, "the stalled and late followers to catch up");
+			const after = (await request(socket, "bigframe", { op: "status" })).followers;
+			expect(after.length).toBeGreaterThanOrEqual(3); // healthy, stalled, late (and this request)
+			for (const f of after) expect(f.peak).toBeLessThanOrEqual(clientCap); // the late replay and the catch-up too
+			writeFileSync(release, "");
+			expect(await o.exit).toBe(0);
+			await l.done;
+			await waitFor(() => framesOf(stalledOut).at(-1)?.owner === "end" && framesOf(healthyOut).at(-1)?.owner === "end", 10_000, "the followers to get the end");
+		} finally { l?.close(); for (const p of [stalled, healthyNc]) try { process.kill(-p.pid, "SIGKILL"); } catch {} }
+		expect(o.record()).toMatchObject({ status: "finished", dropped: { journal: 0 }, launches: [{ exit: { code: 0, inTurn: false } }] });
+		const journaled = o.journal();
+		expect(journaled.filter((f) => f.omp?.text === big)).toHaveLength(1);
+		for (const frames of [framesOf(healthyOut), framesOf(stalledOut), late]) {
+			expect(frames.some((f) => f.gap)).toBe(false); // the journal holds them all: nothing to skip
+			expect(frames.map((f) => f.seq)).toEqual(journaled.map((f) => f.seq));
+			expect(frames.filter((f) => f.omp?.text === big)).toHaveLength(1);
+			expect(frames.at(-1)).toMatchObject({ owner: "end", status: "finished" });
+		}
+	}, 60_000);
+
 	test("a killed owner: the lock stays, omp exits, a second owner is refused", async () => {
 		const o = start("killed", { steps: [{ do: "sh", cmd: `/bin/sleep 304.${TAG}` }] });
 		await waitFor(() => sleeping(304).length, 20_000, "the command to run");
