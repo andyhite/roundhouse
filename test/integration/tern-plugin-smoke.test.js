@@ -1094,7 +1094,7 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			shot(name("graph"));
 			if (width === "wide") {
 				await clickUntil(() => ctl("click", ...cardAt(null, "win")), `Window restoration inspected in the Graph at the ${width} width`,
-					() => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Window restoration")), 10_000, { why: pwhy });
+					() => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Window restoration")), 10_000, { why: pwhy, again: 2000 });
 				whole(name("graph-inspect"));
 				shot(name("graph-inspect"));
 				// Link on the selected card, then the other card: Add dependency, then Cancel twice (nothing written)
@@ -1128,7 +1128,8 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 					await clickUntil(() => press(linkButton("Remove dependency"), "Remove dependency"), "n601 > p08c removed",
 						() => !kataNow().p08c.blocked_by.some((b) => b.short_id === "n601") && linkDialog().length === 0, 30_000, { why: pwhy });
 					g = cut;
-					await clickUntil(() => ctl("click", ...cardAt("win", "n601")), "n601 selected where it sits now", () => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Restore windows after a crash")), 30_000, { why: pwhy });
+					// again: under load the one click landed on d1 (main at dca4a5e) and nothing clicked n601 again
+					await clickUntil(() => ctl("click", ...cardAt("win", "n601")), "n601 selected where it sits now", () => under(".rhp-sheet .rhq-title").some((n) => n.text.includes("Restore windows after a crash")), 30_000, { why: pwhy, again: 2000 });
 					settle();
 					shot(name("graph-removed"));
 					await clickUntil(() => press(under(".rhq-link-b")[0], "the inspector's Link"), "Link from n601", () => under(".rhg-prompt").length === 1, 10_000, { why: pwhy });

@@ -178,15 +178,17 @@ const press = (n, what = "its target") => {
 // until(what, ok). An act whose target isn't there (Missing) acts again at the next poll, once the entry draws it. A
 // paused entry loses the event that overran, and Reload mounts it again as it was before it: so after a Reload, unless
 // ok already holds, the act runs again from its start, as a person would redo it. Anything else an act throws fails
-// the wait at once.
-const clickUntil = async (act, what, ok, ms, o = {}) => {
+// the wait at once. again: ms after an act with ok still false, act again (only for an act that is safe to repeat, as a
+// click selecting a card is): under load a click can land on what a redraw just moved under it, and nothing redoes it.
+const clickUntil = async (act, what, ok, ms, { again, ...o } = {}) => {
 	const run = typeof act === "function" ? act : () => {
 		if (!ctl("tree", act).nodes.some((n) => n.rect[2] > 0 && n.rect[3] > 0)) throw new Missing(`no ${act} to press`);
 		ctl("click", act);
 	};
-	let seen = revived, owed = true, acted = false, missing = "";
+	let seen = revived, owed = true, acted = false, missing = "", at = 0;
 	return until(what, async () => {
 		if (revived !== seen) [seen, owed] = [revived, !(acted && (await ok()))];
+		else if (again && acted && Date.now() - at > patient(again) && !(await ok())) owed = true;
 		if (owed) {
 			try {
 				await run();
@@ -195,7 +197,7 @@ const clickUntil = async (act, what, ok, ms, o = {}) => {
 				missing = e.message;
 				return false;
 			}
-			[owed, acted, missing] = [false, true, ""];
+			[owed, acted, missing, at] = [false, true, "", Date.now()];
 		}
 		return ok();
 	}, ms, { ...o, why: () => `${missing ? `; the last try found ${missing}` : ""}${o.why?.() ?? ""}` });
