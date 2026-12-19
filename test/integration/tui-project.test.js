@@ -160,6 +160,12 @@ async function downTo(t, text, key = KEY.down, max = 30) {
 	}
 	expect(chosen(t)).toContain(text);
 }
+// A lone Esc and the key after it, read together, are one Alt+key: a terminal can't tell them apart, and the views bind
+// no Alt keys, so the Esc is lost (the draft case once typed its c into the open dialog). Each Esc is seen done first.
+async function esc(t, done) {
+	await t.send(KEY.esc);
+	await t.waitFor(done);
+}
 
 describe("roundhouse project: browse, inspect and edit issues", () => {
 	test("wide: inspect, comment with a kept draft, label, a stale publication refused, a cycle refused on the Graph, a disappearing selection", async () => {
@@ -187,17 +193,21 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor("you · "); // read again after the post
 		shot(t, "wide-comments");
 
-		// a draft stays with its issue while another is inspected
+		// a draft stays with its issue while another is inspected: each step's selection, dialog and draft seen before
+		// the next, and what has no lone Esc sent as one write (fast input)
 		await t.send(KEY.tab); // back to the list
-		await t.send(KEY.down);
-		await t.send("c");
-		await t.send("draft for lay");
-		await t.send(KEY.esc);
-		await t.send(KEY.up);
-		await t.send(KEY.down);
-		await t.send("c");
-		await t.waitFor("draft for lay█");
-		await t.send(KEY.esc);
+		await t.waitFor((s) => s.includes("│▌Tree") && chosen(t).includes("Restore windows after a crash"));
+		await t.send(`${KEY.down}cdraft for lay`);
+		await t.waitFor((s) => s.includes("Comment on lay") && s.includes("draft for lay█")); // the text field has the focus
+		await esc(t, (s) => !s.includes("Comment on lay"));
+		expect(chosen(t)).toContain("Session layout");
+		await t.send(`${KEY.up}c`);
+		await t.waitFor("Comment on n601"); // the dialog names its issue: the selection moved back
+		expect(t.screen()).not.toContain("draft for lay"); // n601's own draft: empty, the posted one gone
+		await esc(t, (s) => !s.includes("Comment on n601"));
+		await t.send(`${KEY.down}c`);
+		await t.waitFor((s) => s.includes("Comment on lay") && s.includes("draft for lay█"));
+		await esc(t, (s) => !s.includes("Comment on lay"));
 
 		await t.send("l");
 		await t.send("docs");
@@ -225,7 +235,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(t.screen()).toContain("‹ merge ›"); // the draft is kept
 		shot(t, "wide-publication-stale");
 		expect(w.kata.read().writes.filter((x) => x[0] === "meta")).toEqual([]);
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Publication of win"));
 
 		// Graph: Release preparation already waits for Keyboard navigation, so the reverse link would close a cycle
 		await t.send("v");
@@ -242,7 +252,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send(KEY.enter);
 		await t.settle(300);
 		expect(w.kata.read().writes.filter((x) => x[0] === "edit")).toEqual([]);
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Add dependency"));
 		await t.send("v");
 		await t.send(RIGHT);
 		await t.send(KEY.enter); // Tree again
@@ -258,7 +268,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor("perf is no longer in the list: its dialog closed; your draft is kept.");
 		shot(t, "wide-disappeared");
 		await t.send("/");
-		await t.send(KEY.esc); // clears the search
+		await esc(t, (s) => s.includes("· / search")); // clears the search
 		await t.send("v");
 		await t.send(RIGHT);
 		await t.send(RIGHT);
@@ -294,10 +304,10 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(w.kata.read().writes).toEqual([["comment", "n601", "first", null]]);
 		expect(t.screen()).toContain("first more█"); // the newer draft and its dialog stay, not busy
 		expect(t.screen()).not.toContain("Working…");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("first more█"));
 		await t.send("c");
 		await t.waitFor("first more█"); // kept after the dialog closed and reopened too
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("first more█"));
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 60_000);
@@ -312,7 +322,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor("Inspector · Esc returns to the list");
 		await t.waitFor("Retain split ratios across display changes, Retain split ratios"); // the inspector wraps it whole
 		shot(t, "narrow-inspector");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Inspector · Esc returns to the list"));
 		await t.send("v");
 		await t.send(RIGHT);
 		await t.send(RIGHT);
@@ -399,11 +409,11 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 			await t.send(KEY.down, 0);
 			await t.waitFor(() => rowOf("FIRST lay") === top - 4);
 
-			await t.send(KEY.esc); // another issue starts at its top, and so does this one when it comes back
+			await esc(t, (s) => s.includes("▌Tree")); // another issue starts at its top, and so does this one when it comes back
 			await t.send(KEY.down);
 			await t.send(KEY.enter);
 			await t.waitFor(/FIRST (?!lay)\w+/);
-			await t.send(KEY.esc);
+			await esc(t, (s) => s.includes("▌Tree"));
 			await t.send(KEY.up);
 			await t.send(KEY.enter);
 			await t.waitFor("FIRST lay");
@@ -494,17 +504,17 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor("asks something else now than what you replied to");
 		expect(t.screen()).toContain("Newest wins");
 		shot(t, "wide-needs-hold-changed");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Reply to n601"));
 		await t.send("a");
 		await t.waitFor("Newest wins"); // the draft outlives the dialog
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Reply to n601"));
 		await downTo(t, "Build the recovery form");
 		await t.send("a");
 		await t.send("All of them");
 		await t.send(KEY.tab);
 		await t.send(KEY.enter);
 		await t.waitFor("w4 isn't waiting on you");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Reply to w4"));
 		await downTo(t, "Pick the focus order");
 		await t.send("a");
 		await t.waitFor("Approve applies patch aaaaaaaaaaaa");
@@ -513,7 +523,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send(KEY.enter);
 		await t.waitFor("proposal changed since the patch you reviewed");
 		shot(t, "wide-needs-patch-changed");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Approve applies patch"));
 		expect(chosen(t)).toContain("Pick the focus order"); // focus is back on the request
 
 		// Queue: the Run apart from the slots, a boost the loop no longer offers, Run controls on an owner that left
@@ -528,13 +538,13 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send(KEY.enter);
 		await t.waitFor("No slots added: no loop is running.");
 		shot(t, "wide-queue-boost-refused");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Add 1 to ballast?"));
 		await t.send("R");
 		await t.waitFor("Run of w3");
 		await t.send(KEY.enter); // Pause, on revision 2 under loop run 171
 		await t.waitFor("Run r1a not changed");
 		shot(t, "wide-queue-run-refused");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Run of w3"));
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 		expect(w.kata.read().writes).toEqual([]);
@@ -548,7 +558,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await n.send(KEY.enter);
 		await n.waitFor("Request · Esc returns to the list");
 		shot(n, "narrow-request");
-		await n.send(KEY.esc);
+		await esc(n, (s) => !s.includes("Request · Esc returns to the list"));
 		await n.send("q");
 		expect(await n.exited).toBe(0);
 	}, 60_000);
@@ -654,7 +664,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		let opened = false; // the view's next push carries the new host: R once it has arrived
 		for (let i = 0; i < 10 && !opened; i++) { await t.send("R"); opened = await t.waitFor("Start an epic Run of win", 1_000).then(() => true, () => false); }
 		expect(opened).toBe(true);
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Start an epic Run of win"));
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 		expect(w.kata.read().writes).toEqual([]);
@@ -687,8 +697,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send(KEY.enter);
 		await t.waitFor("No Run started:"); // the scoped Run reached the loop's own check of win (the fake kata answers no ready list)
 		expect([existsSync(release.decoyRan), existsSync(release.otherRan)]).toEqual([false, false]);
-		await t.send(KEY.esc);
-		await t.waitFor((s) => !s.includes("No Run started:")); // the dialog gone before the next key: an Esc and a key read together are one Alt-key
+		await esc(t, (s) => !s.includes("No Run started:"));
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 60_000);
