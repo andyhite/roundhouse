@@ -74,7 +74,8 @@ export async function mainWorktree(must: Must): Promise<string> {
 	return mainWt;
 }
 // What commitToMain takes: git through run (the result is read) and must (fails on an error), where it runs, the folder for
-// its temporary index, how to change that index, and the commit's message and the ref move's reason.
+// its temporary index, how to change that index, the commit's message and the ref move's reason, and optionally the main
+// commit it must build on (what the caller read; default main now).
 export interface CommitToMainDeps {
 	run: RunCommand;
 	must: Must;
@@ -84,22 +85,28 @@ export interface CommitToMainDeps {
 	stage: (index: { cwd: string; env: NodeJS.ProcessEnv }, base: string) => Promise<void>;
 	message: string;
 	reason: string;
+	base?: string;
 }
 // One commit on main's tree, built in a temporary index (tmp/index) so no checkout changes but main's own, then main
 // moved to it: fast-forwarded where it is checked out (git refuses if that would overwrite local changes), elsewhere by
 // compare-and-swap on the ref. stage(index, base) changes the index ({ cwd, env } for must). roundhouse approve and
-// roundhouse config --project share it. moved: the move's result; nonzero code, main untouched.
-export async function commitToMain({ run, must, cwd, env, tmp, stage, message, reason }: CommitToMainDeps) {
+// roundhouse config --project share it. moved: the move's result; nonzero code, main untouched, as when main is no
+// longer base (a commit built on what the caller read never replaces one made since).
+export async function commitToMain({ run, must, cwd, env, tmp, stage, message, reason, base: given }: CommitToMainDeps) {
 	const index = { cwd, env: { ...env, GIT_INDEX_FILE: join(tmp, "index") } };
-	const base = await must(["git", "rev-parse", "--verify", "-q", "refs/heads/main"]);
+	const base = given ?? await must(["git", "rev-parse", "--verify", "-q", "refs/heads/main"]);
 	await must(["git", "read-tree", base], index);
 	await stage(index, base);
 	const tree = await must(["git", "write-tree"], index);
 	const commit = await must(["git", "commit-tree", tree, "-p", base, "-m", message]);
 	const mainWt = await mainWorktree(must);
-	const moved = mainWt
-		? await run(["git", "-C", mainWt, "merge", "--ff-only", "-q", commit], { cwd, env })
-		: await run(["git", "update-ref", "-m", reason, "refs/heads/main", commit, base], { cwd, env });
+	// a checked-out main moves by merge --ff-only, which has no expected old value: check it is still base first
+	const now = mainWt ? await must(["git", "rev-parse", "--verify", "-q", "refs/heads/main"]) : base;
+	const moved = now !== base
+		? { code: 1, signal: null, out: "", err: `main moved to ${now.slice(0, 12)} since ${base.slice(0, 12)} was read`, timedOut: false }
+		: mainWt
+			? await run(["git", "-C", mainWt, "merge", "--ff-only", "-q", commit], { cwd, env })
+			: await run(["git", "update-ref", "-m", reason, "refs/heads/main", commit, base], { cwd, env });
 	return { base, commit, moved };
 }
 // main's dependencies, as the header lists them; each defaults to the real effect.

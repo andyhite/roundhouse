@@ -7,9 +7,12 @@
 //   leaves. The candidate files are merged and validated as the loop does at startup (mergeConfig in src/config/load.ts) before
 //   anything is written; a refusal prints the loop's own message and changes nothing (exit 1).
 //   --user writes the user config through a temp file and a rename, key order kept, 2-space JSON.
+//   Every set and unset reads, checks and writes under config.lock beside the user config (waited for up to 10 s), so two
+//   writes at once, to the user config or a task draft, apply one after the other and neither loses the other's change.
 //   --project changes main's committed .roundhouse/config.json (verify, merge and the main check read that copy): one commit
 //   built on main's tree (approve.ts commitToMain), main fast-forwarded where it is checked out or the ref moved by
-//   compare-and-swap; a main checkout with local changes to .roundhouse/config.json is refused. Not pushed: the next
+//   compare-and-swap; a main checkout with local changes to .roundhouse/config.json is refused, and so is a write when
+//   main moved since its config was read (approve, merge, a commit): nothing changed, the newer commit kept. Not pushed: the next
 //   roundhouse merge pushes main. Unset of a project key falls back to the user value or the default; a project null
 //   is the built-in default, whatever the user config sets.
 //   Writes are the human's: under ROUNDHOUSE_MANAGED=1 they refuse before reading anything (bashRefusal in src/integrations/session-guard.ts refuses
@@ -49,6 +52,8 @@ import type { Config, ConfigSources } from "./load.ts";
 import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.ts";
 import { lockOwner, ownerAlive } from "../runtime/owner-lock.ts";
 import { checkoutOf, isUuid, notProject, projectState, requireState } from "../runtime/project-state.ts";
+import type { Flock } from "../runtime/project-state.ts";
+import { fileLock } from "../runtime/file-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { settingsView } from "./settings.ts";
 import type { ProjectPage } from "./settings.ts";
@@ -66,7 +71,8 @@ export type ReportKey = SchemaKey & { task?: string; draft?: boolean; userValue?
 export type TaskReport = { name: string; task: unknown; draft: boolean; line: string | null; running: boolean; wait: number; rev: string };
 // What `config --json` prints (see report).
 export type ConfigReport = { scope: "user" | "project"; userFile: string; projectFile: string | null; running: boolean; sources?: ConfigSources; keys: ReportKey[]; tasks?: TaskReport[] };
-export type ConfigDeps = { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; alive?: Alive; stdout?: (text: string) => void; stderr?: (text: string) => void };
+// flock: how config.lock is asked for (fileLock by default; a test grants it in-process); sleep(ms) between asks.
+export type ConfigDeps = { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; alive?: Alive; stdout?: (text: string) => void; stderr?: (text: string) => void; flock?: Flock; sleep?: (ms: number) => Promise<void> };
 // Where a config is read from: cwd, the environment, the command runner and the pid check.
 type WhereDeps = { cwd: string; env: NodeJS.ProcessEnv; run: RunCommand; alive?: Alive };
 
@@ -258,13 +264,13 @@ async function report(deps: WhereDeps, userScope: boolean): Promise<ConfigReport
 	return { scope: userScope ? "user" : "project", userFile, projectFile: userScope ? null : projectFile, running, sources: userScope ? undefined : sources, keys, tasks };
 }
 
-export async function main({ argv: given0, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error }: ConfigDeps): Promise<number> {
+export async function main({ argv: given0, cwd = process.cwd(), env = process.env, run = runCommand, alive = pidAlive, stdout = console.log, stderr = console.error, flock, sleep = Bun.sleep }: ConfigDeps): Promise<number> {
 	const must = async (cmd: string[], opts: CommandOptions = {}): Promise<string> => {
 		const r = await run(cmd, { cwd, env, ...opts });
 		if (r.code) fail(`${cmd.slice(0, 3).join(" ")}: ${r.err || r.out || `status ${r.code}`}`);
 		return r.out;
 	};
-	let tmp: string | null = null;
+	let tmp: string | null = null, unlock: (() => void) | null = null;
 	try {
 		// --checkout <uuid> and --rev <rev>: taken out wherever they stand, checked below once the managed-session refusal has had its say
 		const flag = (name: string) => { const i = given0.indexOf(name); return i > 0 ? i : null; };
@@ -316,6 +322,18 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 			return 0;
 		}
 
+		// one write at a time (see the header): everything it reads is read with the lock held. No lock tool (127): unlocked.
+		const lock = join(dirname(userConfigFile(env)), "config.lock");
+		mkdirSync(dirname(lock), { recursive: true });
+		flock ??= (f) => fileLock(f, (name) => Bun.which(name, { PATH: env.PATH ?? "" }));
+		for (const until = Date.now() + 10_000; ;) {
+			const held = await flock(lock);
+			if ("release" in held) { unlock = held.release; break; }
+			if (held.code === 127) break;
+			if (held.code !== 75) fail(`couldn't take ${lock}: ${"error" in held && held.error ? held.error : `status ${held.code}`}. Nothing changed.`);
+			if (Date.now() > until) fail(`another roundhouse config write still holds ${lock}. Nothing changed: run it again once that one is done.`);
+			await sleep(25);
+		}
 		const { userFile, readFile, user, common, state, projectFile, running, merge: validate } = await where({ cwd, env, run, alive });
 		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
 		const [scope, key, raw] = rest, path = key.split("."), bp = boundPath(path);
@@ -357,7 +375,9 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 		}
 
 		if (!common) fail("roundhouse config --project: not in a git repository. Nothing changed.");
-		const shown = await run(["git", "show", `refs/heads/main:${CONFIG}`], { cwd, env, trim: false });
+		// the main commit read is the one the new commit builds on: main moved since is refused (commitToMain)
+		const head = await run(["git", "rev-parse", "--verify", "-q", "refs/heads/main^{commit}"], { cwd, env });
+		const shown = head.code ? head : await run(["git", "show", `${head.out}:${CONFIG}`], { cwd, env, trim: false });
 		let base: unknown;
 		try { base = shown.code ? null : JSON.parse(shown.out); } catch (e) { fail(`main's committed ${CONFIG} isn't valid JSON: ${errorMessage(e)}. Nothing changed.`); }
 		if (base === null) fail(`main has no committed ${CONFIG}: run roundhouse init and commit it. Nothing changed.`);
@@ -404,11 +424,11 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(file, `${JSON.stringify(next, null, indent)}\n`);
 		const message = `roundhouse config: ${verb} ${key}`;
-		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: message, stage: async (index: CommandOptions) => {
+		const { commit, moved } = await commitToMain({ run, must, cwd, env, tmp, message, reason: message, base: head.out, stage: async (index: CommandOptions) => {
 			const blob = (await must(["git", "hash-object", "-w", file])).trim();
 			await must(["git", "update-index", "--add", "--cacheinfo", `100644,${blob},${CONFIG}`], index);
 		} });
-		if (moved.code) fail(`couldn't move main to the new commit (${moved.err || moved.out}). Main is untouched; run it again.`);
+		if (moved.code) fail(`couldn't move main to the new commit (${moved.err || moved.out}). Main is untouched, keeping what moved it: look at ${key} again, then run it again.`);
 		if (name && name in drafts) { const { [name]: _, ...left } = drafts; await keepDrafts(left); }
 		stdout(`${CONFIG}: ${said}, committed to main as ${commit.slice(0, 12)}. Not pushed: the next roundhouse merge pushes main. It applies at the next loop start.${restart}`);
 		return 0;
@@ -416,6 +436,7 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 		stderr(errorMessage(e));
 		return isObject(e) && typeof e.code === "number" ? e.code : 1;
 	} finally {
+		unlock?.();
 		if (tmp) rmSync(tmp, { recursive: true, force: true });
 	}
 }

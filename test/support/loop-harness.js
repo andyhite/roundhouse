@@ -577,8 +577,9 @@ export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	const main = mains[args[0]] ?? (dryRun ? dryMain : null);
 	const out = [], err = [];
 	const deps = { argv: args, cwd: cwd ?? fx.repo, env: fx.env, run: fx.loopRun, spawn: fx.loopSpawn, alive: fx.alive, platform: platform ?? fx.platform, kill: fx.kill, stdout: (t) => out.push(`${t}\n`), stderr: (t) => err.push(`${t?.stack ?? t}\n`) };
-	// roundhouse task run: the loop's clock, and a task's lock as the loops' startup lock is kept (fx.locks)
-	if (args[0] === "task") Object.assign(deps, { clock: fx.clock, flock: async (f) => { fx.locks ??= new Map(); if (fx.locks.has(f)) return { code: 75 }; fx.locks.set(f, "cli"); return { code: 0, release: () => fx.locks.delete(f) }; } });
+	// roundhouse task run: the loop's clock, and a task's lock as the loops' startup lock is kept (fx.locks); config: its write lock so
+	if (args[0] === "task") Object.assign(deps, { clock: fx.clock, flock: memLock(fx) });
+	if (args[0] === "config") deps.flock = memLock(fx);
 	let code;
 	if (main) code = await fx.track(within(main(deps), ms, args.join(" ")));
 	else {
@@ -593,6 +594,8 @@ export async function cli(fx, args, ms = 15_000, cwd, platform) {
 	}
 	return { code, out: out.join(""), err: err.join("") };
 }
+// A file lock granted in-process, as fileLock answers: held in fx.locks until released, 75 while another holds it.
+export const memLock = (fx) => async (f) => { fx.locks ??= new Map(); if (fx.locks.has(f)) return { code: 75 }; fx.locks.set(f, "cli"); return { code: 0, release: () => fx.locks.delete(f) }; };
 export const status = async (fx) => { const r = await cli(fx, ["status", "--json"]); if (r.code) throw new Error(`status --json exit ${r.code}: ${r.err}`); return JSON.parse(r.out); };
 // git <args> in the fixture's repo (or -C elsewhere), as a test's own git would run there: its output, trimmed.
 export const gitIn = async (fx, ...args) => {

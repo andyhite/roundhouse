@@ -7,7 +7,7 @@ import { edited, main as configMain, fromText, leaf, reportKeys, SCHEMA } from "
 import { settingsView } from "../../../src/config/settings.ts";
 import { mergeConfig } from "../../../src/config/load.ts";
 import { bashRefusal } from "../../../src/integrations/session-guard.ts";
-import { cli, fixture, gitIn as fakeGit, status } from "../../support/loop-harness.js";
+import { cli, fixture, gitIn as fakeGit, memLock, status } from "../../support/loop-harness.js";
 import { cleanup, concurrent as test } from "../../support/loop-fixture.js";
 import { gitIn } from "../../support/git.js";
 
@@ -556,5 +556,74 @@ describe("roundhouse config --project: one commit on main", () => {
 		expect(project(fx)).toEqual({ check: "exit 0", limits: { rounds: 9 } });
 		// a rev that isn't one, or on a read: usage
 		for (const a of [["set", "--project", "--rev", "nope", "limits.rounds", "3"], ["set", "--project", "limits.rounds", "3", "--rev"], ["view", "--json", "--rev", t]]) expect((await write(...a)).code).toBe(2);
+	});
+
+	// A config write whose run, at the first command at(cmd) matches, first awaits then(): another write or commit lands
+	// right there, between what this write read and what it writes.
+	const racing = (fx, args, at, then) => {
+		const out = [], err = [];
+		let fired = false;
+		const run = async (cmd, opts) => { if (at && !fired && at(cmd)) { fired = true; await then(); } return fx.loopRun(cmd, opts); };
+		return configMain({ argv: ["config", ...args], cwd: fx.repo, env: fx.env, run, alive: fx.alive, flock: memLock(fx), sleep: () => new Promise(setImmediate), stdout: (t) => out.push(t), stderr: (t) => err.push(t) })
+			.then((code) => ({ code, out: out.join("\n"), err: err.join("\n") }));
+	};
+	const staging = (cmd) => cmd[1] === "hash-object";
+
+	test("a project write refuses when main moved after its config was read, keeping that commit; run again it keeps both", async () => {
+		const fx = await fixture({}, { realGit: true });
+		const between = async () => {
+			writeFileSync(join(fx.repo, ".roundhouse/config.json"), `${JSON.stringify({ check: "exit 0", budget: { issue: 25 } }, null, 2)}\n`);
+			await git(fx, "commit", "-qam", "elsewhere");
+		};
+		const r = await racing(fx, ["set", "--project", "limits.rounds", "4"], staging, between);
+		expect([r.code, r.err]).toEqual([1, expect.stringContaining("Main is untouched, keeping what moved it")]);
+		expect(await git(fx, "log", "-1", "--format=%s", "main")).toBe("elsewhere");
+		expect(project(fx)).toEqual({ check: "exit 0", budget: { issue: 25 } });
+		expect((await cli(fx, ["config", "set", "--project", "limits.rounds", "4"])).code).toBe(0);
+		expect(project(fx)).toEqual({ check: "exit 0", budget: { issue: 25 }, limits: { rounds: 4 } });
+	});
+
+	test("overlapping writes apply one after the other: a different key keeps both, the same key reviewed before is refused", async () => {
+		const fx = await fixture({}, { realGit: true });
+		const rev = async (args = []) => (await config(fx, args))["limits.rounds"].rev;
+		// project: B and C start while A is between its read and its commit
+		const was = await rev();
+		let b, c;
+		const a = await racing(fx, ["set", "--project", "limits.rounds", "3"], staging, () => {
+			b = racing(fx, ["set", "--project", "budget.issue", "25"]);
+			c = racing(fx, ["set", "--project", "--rev", was, "limits.rounds", "9"]);
+		});
+		expect(a.code).toBe(0);
+		expect((await b).code).toBe(0);
+		expect(await c).toEqual({ code: 1, out: "", err: expect.stringContaining("limits.rounds changed since it was shown: it is 3 now") });
+		expect(project(fx)).toEqual({ check: "exit 0", limits: { rounds: 3 }, budget: { issue: 25 } });
+		expect(await git(fx, "log", "-3", "--format=%s", "main")).toBe("roundhouse config: set budget.issue\nroundhouse config: set limits.rounds\ninit");
+
+		// user: B and C start after A read the user config, before it writes it
+		const userWas = await rev(["--user"]);
+		const u = await racing(fx, ["set", "--user", "limits.rounds", "6"], () => true, () => {
+			b = racing(fx, ["set", "--user", "notify", "echo"]);
+			c = racing(fx, ["unset", "--user", "--rev", userWas, "limits.rounds"]);
+		});
+		expect(u.code).toBe(0);
+		expect((await b).code).toBe(0);
+		expect(await c).toEqual({ code: 1, out: "", err: expect.stringContaining("limits.rounds changed since it was shown: it is 6 now") });
+		expect(JSON.parse(read(userFile(fx)))).toEqual({ limits: { rounds: 6 }, notify: "echo" });
+	});
+
+	test("a draft's promotion and writes overlapping it: another draft is kept, a leaf of the promoted task lands in main, no draft comes back", async () => {
+		const fx = await fixture({}, { realGit: true });
+		expect((await cli(fx, ["config", "set", "tasks.half.every", "300"])).out).toContain("kept as a draft");
+		let b, c;
+		const a = await racing(fx, ["set", "tasks.half.command", "exit 0"], staging, () => {
+			b = racing(fx, ["set", "tasks.other.every", "60"]);
+			c = racing(fx, ["set", "tasks.half.timeout", "30"]);
+		});
+		expect(a.out).toContain("committed to main");
+		expect((await b).out).toContain("kept as a draft");
+		expect((await c).out).toContain("committed to main");
+		expect(project(fx).tasks).toEqual({ half: { every: 300, command: "exit 0", timeout: 30 } });
+		const keys = await config(fx);
+		expect([keys["tasks.half.every"].draft, keys["tasks.other.every"]]).toEqual([undefined, expect.objectContaining({ draft: true, projectValue: 60 })]);
 	});
 });
