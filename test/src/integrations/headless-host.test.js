@@ -87,7 +87,7 @@ describe("headless host exit", () => {
 });
 
 describe("headless host launch", () => {
-	test("returns the token once omp launched, and writes the spec: env merged under vars, lingerMs 0, the rpc prompt and session arguments", async () => {
+	test("returns the token once omp launched, and writes the spec: only the vars overlay (the loop's env goes to the owner), lingerMs 0, the rpc prompt and session arguments", async () => {
 		const t = setup(); t.ps.set(900, START);
 		const p = t.host.launch({ cwd: "/wt", invocation: inv(), id: "g1" });
 		await Promise.resolve();
@@ -95,7 +95,8 @@ describe("headless host launch", () => {
 		expect(await p).toBe("tok");
 		const spec = JSON.parse(readFileSync(t.f.spec, "utf8"));
 		expect(spec).toMatchObject({ attempt: "tok", dir: t.dir, cwd: "/wt", argv: ["omp", "--mode", "rpc-ui"], prompt: "go", start: rpc.start, resume: rpc.resume, helper: "/h", lingerMs: 0 });
-		expect(spec.env).toMatchObject({ A: "env", B: "vars", ROUNDHOUSE_LAUNCH: "tok", ROUNDHOUSE_SERVICES: t.f.services });
+		expect(spec.env).toEqual({ B: "vars", ROUNDHOUSE_LAUNCH: "tok", ROUNDHOUSE_SERVICES: t.f.services });
+		expect(t.spawned[0].o.env).toEqual({ A: "env", B: "env" });
 		expect(t.spawned[0].argv).toEqual(["/h", "exec-disclaimed", process.execPath, "/tool/src/integrations/headless/owner.ts", t.f.spec]);
 		expect(t.spawned[0].o.log).toBe(t.f.log);
 	});

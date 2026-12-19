@@ -4,10 +4,12 @@
 // responsibility). Temp HOME and state dir; every process a test starts is killed in afterAll.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { makeHeadlessHost } from "../../src/integrations/headless-host.ts";
 import { ensureHelper } from "../../src/integrations/headless/helper.ts";
-import { workerFiles } from "../../src/integrations/headless/worker.ts";
+import { workerDir, workerFiles } from "../../src/integrations/headless/worker.ts";
+import { realSpawnOwner } from "../../src/loop/loop.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const OWNER = join(ROOT, "src/integrations/headless/owner.ts"), FAKE = join(ROOT, "test/support/fake-rpc-omp.js");
@@ -137,5 +139,54 @@ d("the headless stdio owner", () => {
 		const r = spawnSync(process.execPath, [OWNER, bad], { encoding: "utf8" });
 		expect(r.status).toBe(2);
 		expect(r.stderr).toMatch(/spec/);
+	});
+
+	// The loop's environment reaches omp by inheritance only: a synthetic secret in it never lands in a file of the attempt
+	// or in what a failed launch says. The real host launch, spawnOwner, helper and owner, on a fake omp.
+	describe("a secret in the loop's environment", () => {
+		const SECRET = `rh-sentinel-${TAG}-not-a-real-secret`;
+		const leaks = (dir) => readdirSync(dir, { recursive: true }).map(String).filter((n) => { try { return readFileSync(join(dir, n), "utf8").includes(SECRET); } catch { return false; } });
+		function launch(name, script, { argv = [process.execPath, FAKE, "--mode", "rpc-ui"], spawnOwner = realSpawnOwner } = {}) {
+			const statusDir = join(tmp, `hs-${name}`), token = `${name}${TAG}`, scriptFile = join(tmp, `${name}.script.json`);
+			writeFileSync(scriptFile, JSON.stringify(script));
+			const host = makeHeadlessHost({
+				statusDir, platform: "darwin", uid: process.getuid(), tool: ROOT, helper: () => helper,
+				env: { PATH: process.env.PATH, HOME: tmp, FAKE_RPC: scriptFile, RH_SENTINEL: SECRET },
+				spawnOwner: (a, o) => { const r = spawnOwner(a, o); owners.push({ files: workerFiles(workerDir(statusDir, token)), child: { pid: r.pid } }); return r; },
+				run: async (cmd) => { const r = spawnSync(cmd[0], cmd.slice(1)); return { code: r.status, out: r.stdout.toString() }; },
+				time: { now: Date.now, sleep: pause }, ms: (n) => n, alert: () => {},
+			});
+			const invocation = { argv, vars: { ROUNDHOUSE_LAUNCH: token, KATA_AUTHOR: "generator" }, envFile: "", rpc: { prompt: "go", start: ["--session-id", token], resume: ["--resume", token] } };
+			const dir = workerDir(statusDir, token);
+			return { dir, files: workerFiles(dir), result: host.launch({ cwd: tmp, invocation, id: name }).catch((e) => e) };
+		}
+
+		test("a normal start: omp gets the secret and the overlay, no file keeps the secret", async () => {
+			const got = join(tmp, "sentinel-got");
+			const l = launch("sentok", { steps: [{ do: "sh", cmd: `printf '%s %s' "$RH_SENTINEL" "$KATA_AUTHOR" > ${got}` }] });
+			expect(await l.result).toBe(`sentok${TAG}`);
+			await waitFor(() => readJson(l.files.record)?.ended, 20_000, "the attempt to end");
+			expect(readJson(l.files.record).status).toBe("finished");
+			expect(readFileSync(got, "utf8")).toBe(`${SECRET} generator`);
+			const spec = readJson(l.files.spec);
+			expect(spec.env).toEqual({ ROUNDHOUSE_SERVICES: l.files.services, ROUNDHOUSE_LAUNCH: `sentok${TAG}`, KATA_AUTHOR: "generator" });
+			expect(leaks(l.dir)).toEqual([]);
+		}, 30_000);
+
+		test("a failed start: the failure and the files hold no secret", async () => {
+			const l = launch("sentfail", {}, { argv: [join(tmp, "no-such-omp"), "--mode", "rpc-ui"] });
+			const e = await l.result;
+			expect(e.message).toMatch(/couldn't start omp \(failed\)/);
+			expect(e.message).not.toContain(SECRET);
+			expect(leaks(l.dir)).toEqual([]);
+		}, 30_000);
+
+		test("an interrupted start (the owner killed before omp): the error and the files hold no secret", async () => {
+			const l = launch("sentkill", {}, { spawnOwner: (a, o) => { const r = realSpawnOwner(a, o); process.kill(r.pid, "SIGKILL"); return r; } });
+			const e = await l.result;
+			expect(e.message).toMatch(/exited before omp started/);
+			expect(e.message).not.toContain(SECRET);
+			expect(leaks(l.dir)).toEqual([]);
+		}, 30_000);
 	});
 });

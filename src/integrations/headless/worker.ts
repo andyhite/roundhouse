@@ -31,7 +31,7 @@ export interface OwnerSpec {
 	socket: string;
 	cwd: string;
 	argv: string[]; // omp's, without the session arguments
-	env: Record<string, string>;
+	env: Record<string, string>; // the launch overlay only, over the owner's inherited environment: never the loop's own
 	prompt: string; // sent once, on the first launch
 	start: string[]; // the session arguments of the first launch
 	resume: string[]; // and of a reopen

@@ -139,7 +139,8 @@ function ownerMain(spec: OwnerSpec): void {
 		const index = record.launches.length;
 		let p: Omp;
 		try {
-			p = Bun.spawn([...spec.argv, ...(resume ? spec.resume : spec.start)], { cwd: spec.cwd, env: { ...spec.env, [SERVICES_VAR]: files.services }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+			// The loop's environment is the owner's own (inherited); the spec adds only the launch overlay.
+			p = Bun.spawn([...spec.argv, ...(resume ? spec.resume : spec.start)], { cwd: spec.cwd, env: { ...process.env, ...spec.env, [SERVICES_VAR]: files.services }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 		} catch (e) { // omp never ran: nothing of the attempt exists to clean up
 			record.failed = `omp couldn't be started: ${errText(e)}`;
 			record.status = "failed"; save();

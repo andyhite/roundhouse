@@ -223,6 +223,16 @@ loop refuses to start, nothing claimed). It keeps the contract above, with these
   (what the owner runs), `owner.lock`, `owner.json`, `journal.jsonl`, `lineage.json`, `services.jsonl`, `omp<N>.stderr`
   and `owner.log` (`src/integrations/headless/worker.ts`). The owner's socket is under the temp dir, in a folder only the
   user can open. The session finds its services registry in `ROUNDHOUSE_SERVICES`.
+- **Environment.** The loop's own environment (and any credential in it) reaches the owner and omp only by inheritance:
+  the loop starts the owner with it, and the owner starts each launch of omp, a reopen too, with its own environment plus
+  the spec's `env`. That `env` holds only the launch overlay: the session's variables (`KATA_AUTHOR`, `ROUNDHOUSE_*`,
+  `PATH`, the same ones the run's env overlay file keeps) and `ROUNDHOUSE_SERVICES`. No file of the attempt, nor a launch's
+  failure message, keeps a copy of the loop's environment. `BUN_FEATURE_FLAG_NO_ORPHANS` is never passed on.
+- **Older attempt folders.** A `spec.json` written before this rule holds the loop's whole environment as it was then.
+  Roundhouse deletes none of them. Once an attempt is over (its folder has `closed`, or `owner.json` has `ended` and no
+  `owner.lock` is left), nothing needs its `spec.json` (`roundhouse worker list` then just shows no cwd for it), so
+  removing that file, or the whole folder, is safe; leave a folder whose owner may still run (an `owner.lock`, or a
+  blocked run) until that run is resolved.
 - **Start.** The loop writes the spec, then starts `proc exec-disclaimed bun owner.ts <spec>` detached, in a session of its
   own, so killing the loop, its supervisor or a client leaves the owner, omp and its command running. The helper is
   compiled from `proc.c` with `cc` once per source into `<state home>/bin/`. A launch is done once the owner records

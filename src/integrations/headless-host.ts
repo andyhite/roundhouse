@@ -19,8 +19,8 @@ import type { Liveness, OwnerRecord, OwnerSpec, ProcessId } from "./headless/wor
 export interface HeadlessHostDeps {
 	statusDir: string; platform: NodeJS.Platform; uid: number;
 	tool: string; // the checkout root holding src/
-	env: NodeJS.ProcessEnv; // the loop's, merged under invocation.vars for omp
-	helper: () => string; spawnOwner: (argv: string[], o: { log: string }) => { pid: number };
+	env: NodeJS.ProcessEnv; // the loop's, which the owner inherits (never written down); invocation.vars go in the spec
+	helper: () => string; spawnOwner: (argv: string[], o: { log: string; env: Record<string, string> }) => { pid: number };
 	run: Run; time: Pick<LoopTime, "sleep" | "now">; ms: (n: number) => number; alert: (text: string) => void;
 	launchTimeoutMs?: number;
 }
@@ -69,10 +69,11 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 			if (errCode(e) === "EEXIST") throw Object.assign(new Error(`${dir} exists: another launch holds this attempt`), { unknown: true });
 			throw e;
 		}
-		const env: Record<string, string> = { [SERVICES_VAR]: f.services };
-		// Not BUN_FEATURE_FLAG_NO_ORPHANS (a loop run under `bun --no-orphans` has it): it ties a Bun process to its parent,
-		// and omp and what it starts must outlive this loop as the owner does.
-		for (const [k, v] of Object.entries({ ...deps.env, ...invocation.vars })) if (v !== undefined && k !== NO_ORPHANS) env[k] = v;
+		// The spec holds only the launch overlay: the loop's own environment (credentials included) reaches the owner by
+		// inheritance, so no file of the attempt keeps a copy of it. Not BUN_FEATURE_FLAG_NO_ORPHANS (a loop run under
+		// `bun --no-orphans` has it): it ties a Bun process to its parent, and omp and what it starts must outlive this loop as the owner does.
+		const pick = (from: NodeJS.ProcessEnv, into: Record<string, string>) => { for (const [k, v] of Object.entries(from)) if (v !== undefined && k !== NO_ORPHANS) into[k] = v; return into; };
+		const env = pick(invocation.vars, { [SERVICES_VAR]: f.services });
 		const spec: OwnerSpec = {
 			attempt: token, dir, socket: socketPath(token, uid), cwd, argv: invocation.argv, env,
 			prompt: invocation.rpc.prompt, start: invocation.rpc.start, resume: invocation.rpc.resume,
@@ -81,7 +82,7 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 		let pid: number;
 		try {
 			writeFileSync(f.spec, JSON.stringify(spec), { mode: 0o600 });
-			({ pid } = deps.spawnOwner([helper, "exec-disclaimed", process.execPath, join(tool, "src/integrations/headless/owner.ts"), f.spec], { log: f.log }));
+			({ pid } = deps.spawnOwner([helper, "exec-disclaimed", process.execPath, join(tool, "src/integrations/headless/owner.ts"), f.spec], { log: f.log, env: pick(deps.env, {}) }));
 		} catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
 
 		const deadline = time.now() + launchTimeout;

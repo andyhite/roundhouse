@@ -74,7 +74,7 @@ import { checkJudges, gatewayModels, makeGateway, selectorListed } from "../inte
 import { OMP_LOGIN, OMP_MISSING, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.ts";
 import { makeOmpHarness } from "../integrations/omp-harness.ts";
 import { makeTernHost } from "../integrations/tern-host.ts";
-import { makeHeadlessHost, NO_ORPHANS } from "../integrations/headless-host.ts";
+import { makeHeadlessHost } from "../integrations/headless-host.ts";
 import { ensureHelper } from "../integrations/headless/helper.ts";
 
 import { moveStatus, normalizeShow, holdReason, migrateStatuses, closureOf, issueStatus, issuesOf, waitsOnYou } from "../issues/status.ts";
@@ -211,12 +211,12 @@ export interface LoopHandle {
 }
 // TypeScript can't pick one of Bun.spawn's overloads for options that are only known as a union, so the real one is typed by LoopSpawn here.
 export const bunSpawn = Bun.spawn as unknown as LoopSpawn;
-export type SpawnOwner = (argv: string[], o: { log: string }) => { pid: number };
-// The owner outlives this loop: its own session (detached), no stdin, its output appended to the attempt's log file.
-const realSpawnOwner: SpawnOwner = (argv, { log }) => {
+export type SpawnOwner = (argv: string[], o: { log: string; env: Record<string, string> }) => { pid: number };
+// The owner outlives this loop: its own session (detached), no stdin, its output appended to the attempt's log file, and
+// the loop's environment as the host gives it (inherited, never in the spec).
+export const realSpawnOwner: SpawnOwner = (argv, { log, env }) => {
 	const fd = openSync(log, "a");
 	try {
-		const { [NO_ORPHANS]: _, ...env } = process.env; // as the host's spec: the owner must outlive this loop
 		const child = nodeSpawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", fd, fd], env });
 		child.unref();
 		if (child.pid === undefined) throw new Error(`${argv[0]} did not start`);
