@@ -444,12 +444,10 @@ describe("the Dashboard operates every project", () => {
 		await preview();
 		w.fx.act("start", w.fx.state.members[28].id); // crowd 28, near the end, is started elsewhere meanwhile
 		await t.send(KEY.enter);
-		await t.waitFor("Start all: results, 29 of 30 started", 20_000);
-		expect(t.screen()).toContain("Not started (1): crowd 28 (00000028)"); // named as the results open
-		expect(t.line("Close")).not.toBe("");
+		// The results arrive over several writes: wait for the whole frame, not its first line.
+		await t.waitFor((s) => s.includes("Start all: results, 29 of 30 started") && s.includes("Not started (1): crowd 28 (00000028)") && t.line("Close") !== "", 20_000);
 		await t.send(KEYS.end);
-		await t.waitFor(/crowd 28 \(00000028\): not started: the view of crowd 28/);
-		expect(t.line("Close")).not.toBe("");
+		await t.waitFor((s) => /crowd 28 \(00000028\): not started: the view of crowd 28/.test(s) && t.line("Close") !== "");
 		shot(t, "crowd-results-end");
 		expect(w.fx.state.acts.length).toBe(29);
 		expect(w.fx.state.acts.some(([, k]) => k === "c28")).toBe(false);

@@ -162,9 +162,10 @@ const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/
 // ↓ (or ↑) until the focused selection reads text (the Graph's cards are in reading order).
 async function downTo(t, text, key = KEY.down, max = 30) {
 	for (let i = 0; i < max && !chosen(t).includes(text); i++) {
-		const before = t.screen();
+		const before = chosen(t);
 		await t.send(key, 20);
-		await t.waitFor((s) => s !== before, 2_000).catch(() => {}); // each move drawn before the next is read
+		// each move drawn before the next is read: a move still unread under load would carry the selection past the text
+		await t.waitFor(() => chosen(t) !== before, 10_000).catch(() => {});
 	}
 	expect(chosen(t)).toContain(text);
 }
@@ -324,8 +325,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(t.screen()).toContain("Comment on n601");
 		expect(t.screen()).toContain("across a restart█");
 		shot(t, "wide-comment-restarted");
-		await t.send(KEY.esc); // the dialog closes, its draft kept: the list under it is as it was
-		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		await esc(t, (s) => !s.includes("Comment on n601") && chosen(t).includes("Restore windows after a crash")); // the dialog closes, its draft kept: the list under it is as it was
 		expect(t.screen().split("\n").filter((l) => l.includes("│")).map((l) => l.slice(0, 50))).toEqual(rows);
 		await t.send("c");
 		await t.waitFor("across a restart█");
@@ -976,8 +976,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send("a");
 		await t.waitFor("Reply to n601");
 		await t.send("Half done");
-		await t.send(KEY.esc);
-		await t.waitFor("u unblocks it with an agent");
+		await esc(t, (s) => !s.includes("Reply to n601") && s.includes("u unblocks it with an agent"));
 		await t.send("u");
 		await handedOver("--tools read,bash,glob,grep,find /roundhouse-unblock n601");
 		shot(t, "wide-unblock-handed");
@@ -986,7 +985,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		shot(t, "wide-unblock-back");
 		await t.send("a"); // keys work, and the draft typed before is still there
 		await t.waitFor("Half done");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Reply to n601"));
 		await downTo(t, "Question · Approve the recovery email template");
 		await t.waitFor("P plans it with an agent");
 		await t.send("P");
