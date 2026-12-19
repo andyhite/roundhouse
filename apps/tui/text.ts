@@ -4,6 +4,9 @@
 const segmenter = new Intl.Segmenter();
 
 export const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, " ");
+// Free text (a description, a comment, a draft) keeps its line breaks; every other control character (an escape
+// sequence in an issue's text could drive the terminal) goes, and a tab is spaces.
+export const freeText = (s: string) => s.replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "");
 
 // s on one line, at most width cells wide, padded with spaces to width when pad is set.
 export function fit(s: string, width: number, pad = false): string {

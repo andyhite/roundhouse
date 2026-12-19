@@ -7,33 +7,59 @@
 // - Banners say when what is shown may be stale: the daemon is down or was replaced, the watch ended, the project's own
 //   read is stale or its checkout missing, or the project is no longer registered.
 // - Every handler runs inside one boundary: an error tears the renderer down, restoring the terminal, then reports it.
-// Nothing here sends an action: quitting stops no loop and no session.
-import { BoxRenderable, ScrollBoxRenderable, TextRenderable, type CliRenderer, type KeyEvent, type Renderable } from "@opentui/core";
+// The Project page's browser draws ./browser.ts's Tree, List, Board and Graph of the view's issues; its inspector reads
+// one issue (`roundhouse issue <id> --json` and its findings, ./ops.ts) when it is selected and again when its row's
+// updated time moves, and draws ./inspector.ts's blocks. Its edits are the Tern block's own commands (./ops.ts), run in
+// the project's checkout when a dialog submits (state.ts's effects); their answers go back through state.ts's settled.
+// Nothing here sends a loop action: quitting stops no loop and no session.
+import { BoxRenderable, MarkdownRenderable, ScrollBoxRenderable, SyntaxStyle, TextRenderable, type CliRenderer, type KeyEvent, type Renderable } from "@opentui/core";
 import type { Connection } from "../../src/daemon/client.ts";
+import type { ShellIssues } from "../../src/tower/issues.ts";
 import type { ProjectView } from "../../src/views/model.ts";
+import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
 import { follow, type Feed } from "./feeds.ts";
-import { FLOOR, fits, focus, press, selected, top, widthOf, type Ctx, type Nav, type Page, type Region, type Width } from "./state.ts";
-import { fit, right } from "./text.ts";
+import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
+import type { Detail, Findings, Ops } from "./ops.ts";
+import {
+	beside, draftOf, FLOOR, fits, focus, press, reconcile, selected, selectedKey, settled, top, widthOf,
+	type Ctx, type Effect, type Nav, type Page, type ProjectCtx, type ProjectPage, type Region, type Width,
+} from "./state.ts";
+import { fit, freeText, right } from "./text.ts";
 
-const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
+const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", ok: "#8fc88f", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
 
 export const KEYS = [
-	["↑ ↓  j k", "move the selection; in the inspector, scroll"],
+	["↑ ↓  j k", "move the selection; in the inspector, its items or scroll"],
 	["PgUp PgDn", "move by ten"],
 	["Home End", "first, last"],
 	["Tab", "next region (Shift-Tab: the previous one)"],
 	["Enter", "open the selected project, or inspect the issue"],
 	["Esc", "back: the inspector to its list, a Project to the Dashboard"],
+	["/  v", "Project: search the issues; View options (layout, group, sort)"],
+	["← →", "Tree: fold, unfold; Board: lanes; Graph: up, into; inspector: tabs"],
+	["c r l p", "comment, reply, labels, publication of the issue"],
+	["L  d", "Graph: link two issues; remove a dependency"],
 	["?", "show or hide these keys"],
 	["q  Ctrl-C", "quit: loops and sessions keep running"],
 ];
 
 export interface App { done: Promise<number>; quit: (code: number, message?: string) => void; redraw: () => void }
+// One issue's reads for the inspector, kept until its row's updated time moves or an edit to it succeeds.
+interface Got { updated: string | undefined; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null }
+type Row = ShellIssues["rows"][number];
+// What the issue list draws now: lines (Tree, List, narrow Board, Graph outline), the wide Board's lanes, or the Graph's drawing.
+type ListModel =
+	| { kind: "lines"; lines: Line[] }
+	| { kind: "board"; lanes: { key: string; label: string; cards: string[]; folded: number }[] }
+	| { kind: "canvas"; level: GraphLevel };
 
-// feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon.
-export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>): App {
+// feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon;
+// opsFor runs the issue commands in a project's checkout.
+export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (checkout: string) => Ops): App {
 	let nav = nav0, finished = false, detail: ScrollBoxRenderable | null = null;
 	const { promise: done, resolve } = Promise.withResolvers<number>();
+	const got = new Map<string, Got>(), labelsOf = new Map<string, string[]>();
+	const syntax = SyntaxStyle.fromStyles({ "markup.heading": { fg: C.accent, bold: true }, "markup.strong": { bold: true }, "markup.raw": { fg: C.warn }, "markup.link": { fg: C.accent, underline: true } }, r.nativeScene);
 
 	const quit = (code: number, message?: string) => {
 		if (finished) return;
@@ -46,7 +72,11 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (finished) return;
 		try { fn(); } catch (e) { quit(1, `roundhouse: ${e instanceof Error ? e.stack ?? e.message : String(e)}`); }
 	};
-	const redraw = guard(() => draw());
+	// A view changed: a dialog bound to an issue that left the list closes (state.ts reconcile), then the page redraws.
+	const redraw = guard(() => {
+		nav = reconcile(nav, (pid, issue) => { const iv = viewOf(pid)?.issues; return !iv || iv.rows.some((x) => x.issue === issue); });
+		draw();
+	});
 
 	// One feed per page open: a Project pushed from the Dashboard follows its own scope until Back closes it.
 	const sync = () => {
@@ -58,17 +88,106 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	const views = () => feeds.get("dashboard")?.state?.projects ?? [];
 	const needRows = () => views().flatMap((v) => v.needs.map((n) => ({ v, n, key: `${v.id}\t${n.id}` })));
 	const viewOf = (id: string): ProjectView | null => feeds.get(id)?.state?.projects.find((p) => p.id === id) ?? null;
-	const issueRows = (id: string) => viewOf(id)?.issues?.rows ?? [];
-	const ctx = (width: Width): Ctx => ({
-		width,
-		keys: (region) => region === "projects" ? views().map((v) => v.id) : region === "needs" ? needRows().map((x) => x.key)
-			: region === "issues" && top(nav).kind === "project" ? issueRows((top(nav) as Page & { kind: "project" }).id).map((x) => x.issue) : [],
-		open: (region, key) => {
-			if (region === "projects") return { id: key, issue: null };
-			const hit = needRows().find((x) => x.key === key);
-			return hit ? { id: hit.v.id, issue: hit.n.issue } : null;
-		},
-	});
+
+	// ── the Project page's model ─────────────────────────────────────────────────────────────────────────────
+	const rowOf = (iv: ShellIssues, issue: string): Row | null => iv.rows.find((x) => x.issue === issue) ?? null;
+	// The Graph's drawing needs 100×35 (S04); it falls back to the outline when its columns don't fit either.
+	const drawn = (page: ProjectPage, width: Width) => page.browse.opts.layout === "graph" && r.width >= 100 && r.height >= 35 && width !== "narrow";
+	function listModel(page: ProjectPage, iv: ShellIssues, width: Width): ListModel {
+		const b = page.browse, layout = b.opts.layout;
+		if (layout === "tree" || layout === "list") return { kind: "lines", lines: lines(iv, b) };
+		if (layout === "board") return width === "narrow" ? { kind: "lines", lines: stacked(iv, b) }
+			: { kind: "board", lanes: lanes(iv, b).map((l) => ({ ...l, cards: l.cards.map((at) => iv.rows[at - 1]?.issue ?? "") })) };
+		const level = graphLevel(iv, b.gpath);
+		return drawn(page, width) && canvas(level, r.width - 2, null, false).ok ? { kind: "canvas", level } : { kind: "lines", lines: outline(iv, b) };
+	}
+	const modelKeys = (m: ListModel): string[] => m.kind === "lines" ? m.lines.flatMap((l) => ("key" in l ? [l.key] : []))
+		: m.kind === "board" ? m.lanes.flatMap((l) => l.cards) : m.level.cards.map((c) => c.key);
+	const gotKey = (pid: string, issue: string) => `${pid}\t${issue}`;
+	// Reads an issue for the inspector when it has none, or the row's updated time moved since.
+	function want(pid: string, issue: string, row: Row | null) {
+		const k = gotKey(pid, issue), have = got.get(k);
+		if (have && have.updated === row?.updated) return;
+		const path = viewOf(pid)?.settings.path;
+		const entry: Got = { updated: row?.updated, detail: have?.detail ?? null, detailError: null, findings: have?.findings ?? null, findingsError: null };
+		got.set(k, entry);
+		if (!path) { entry.detailError = "This project's checkout isn't known, so its issue can't be read."; return; }
+		const ops = opsFor(path);
+		void ops.detail(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.detail = x.detail; else entry.detailError = x.error; redraw(); });
+		void ops.findings(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.findings = x.findings; else entry.findingsError = x.error; redraw(); });
+	}
+	function inspectorBlocks(page: ProjectPage, iv: ShellIssues | null, issue: string | null): Block[] {
+		if (!iv || !issue) return [];
+		const row = rowOf(iv, issue), g = got.get(gotKey(page.id, issue));
+		return blocks(page.tab, { row, detail: g?.detail ?? null, detailError: g?.detailError ?? null, findings: g?.findings ?? null, findingsError: g?.findingsError ?? null, expanded: page.expanded });
+	}
+	// The selected issue: an issue line's or card's key that is one of the project's rows (not a fold, edge or another project's card).
+	const issueOf = (page: ProjectPage, iv: ShellIssues | null, keys: string[]) => {
+		const k = selectedKey(page, "issues", keys);
+		return iv && k && rowOf(iv, k) ? k : null;
+	};
+	function projectCtx(page: ProjectPage, width: Width): { pc: ProjectCtx; keys: (region: Region) => string[] } {
+		const iv = viewOf(page.id)?.issues ?? null, m = iv ? listModel(page, iv, width) : null, keys = m ? modelKeys(m) : [];
+		const issue = issueOf(page, iv, keys), det = (i: string) => got.get(gotKey(page.id, i))?.detail ?? null;
+		const lineOf = (k: string) => (m?.kind === "lines" ? m.lines.find((l) => "key" in l && l.key === k) : undefined);
+		const pc: ProjectCtx = {
+			issue: () => issue,
+			exists: (i) => Boolean(iv && rowOf(iv, i)),
+			board: m?.kind === "board" ? m.lanes.map((l) => l.cards) : null,
+			isParent: (i) => { const x = iv && rowOf(iv, i); return Boolean(x && (x.kids > 0 || (page.browse.opts.layout === "graph" && iv.graph.levels.some((l) => iv.rows[l.at - 1]?.issue === i)))); },
+			parent: (i) => { const x = iv && rowOf(iv, i); return x?.up ? iv?.rows[x.up - 1]?.issue ?? null : null; },
+			folded: (i) => page.browse.folds.includes(i),
+			labels: (i) => { const on = det(i)?.labels ?? []; return { on, all: [...new Set([...on, ...(labelsOf.get(page.id) ?? [])])].sort() }; },
+			pub: (i, draft) => { const d = det(i); return d ? pubEditor(d, draft) : { why: "Its detail is still being read: try again in a moment." }; },
+			refusal: (b, d) => (iv ? linkRefusal(iv, b, d) : "The issues aren't read yet."),
+			pairs: (k) => {
+				const l = lineOf(k);
+				if (l?.kind === "edge") return l.pairs;
+				if (!iv || !rowOf(iv, k)) return [];
+				const level = graphLevel(iv, page.browse.gpath), id = (x: number | string) => (typeof x === "number" ? iv.rows[x - 1]?.issue ?? "" : x);
+				return level.edges.filter((e) => id(e.from) === k || id(e.to) === k).flatMap((e) => e.pairs.map(([b, d]): [string, string] => [id(b), id(d)]));
+			},
+			comment: (k) => k.startsWith("c:"),
+			toggles: (k) => k.startsWith("criterion:"),
+		};
+		const detailKeys = () => items(inspectorBlocks(page, iv, issue));
+		return { pc, keys: (region) => (region === "issues" ? keys : region === "detail" ? detailKeys() : []) };
+	}
+	const ctx = (width: Width): Ctx => {
+		const page = top(nav), p = page.kind === "project" ? projectCtx(page, width) : null;
+		return {
+			width,
+			keys: (region) => region === "projects" ? views().map((v) => v.id) : region === "needs" ? needRows().map((x) => x.key) : p ? p.keys(region) : [],
+			open: (region, key) => {
+				if (region === "projects") return { id: key, issue: null };
+				const hit = needRows().find((x) => x.key === key);
+				return hit ? { id: hit.v.id, issue: hit.n.issue } : null;
+			},
+			...(p ? { project: p.pc } : {}),
+		};
+	};
+
+	// ── edits ────────────────────────────────────────────────────────────────────────────────────────────────
+	function run(e: Effect) {
+		const path = viewOf(e.project)?.settings.path, ops = path ? opsFor(path) : null;
+		const answer = (res: { ok: true; message: string } | { ok: false; error: string }) => guard(() => {
+			nav = settled(nav, e, res);
+			if (res.ok) for (const i of e.kind === "link" ? [e.blocker, e.dependent] : e.kind === "labels" ? [] : [e.issue]) got.delete(gotKey(e.project, i));
+			draw();
+		})();
+		if (e.kind === "labels") { void ops?.labels().then((x) => { if (x.ok) { labelsOf.set(e.project, x.labels); redraw(); } }); return; }
+		if (!ops) { answer({ ok: false, error: "This project's checkout isn't known: nothing changed." }); return; }
+		if (e.kind === "comment") void ops.comment(e.issue, e.text, e.reply).then(answer);
+		else if (e.kind === "label") void ops.label(e.issue, e.op, e.name).then(answer);
+		else if (e.kind === "link") void ops.link(e.op, e.blocker, e.dependent).then(answer);
+		else {
+			const d = got.get(gotKey(e.project, e.issue))?.detail, ed = d ? pubEditor(d, e.draft) : { why: "Its detail isn't read." };
+			if ("why" in ed) { answer({ ok: false, error: ed.why }); return; }
+			const changes = pubChanges(ed, e.draft);
+			if (!Object.keys(changes).length) { answer({ ok: true, message: "Nothing to save: the choices are as they were." }); return; }
+			void ops.publication(e.issue, e.rev, changes).then(answer);
+		}
+	}
 
 	// ── drawing ────────────────────────────────────────────────────────────────────────────────────────────────
 	const text = (content: string, o: Record<string, unknown> = {}) => new TextRenderable(r, { content, fg: C.fg, wrapMode: "none", truncate: false, flexShrink: 0, ...o });
@@ -78,8 +197,9 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	// A selectable row: its mark, then line, on the selection's background.
 	const row = (line: string, mark: string, o: Record<string, unknown> = {}) =>
 		text(`${mark}${line}`, { ...(mark === "▌" ? { bg: C.sel } : mark === "▏" ? { bg: C.selDim } : {}), ...o });
-	const markOf = (page: Page, region: Region, i: number, at: number, width: Width) => (i !== at ? " " : focus(page, width) === region && !nav.help ? "▌" : "▏");
+	const markOf = (page: Page, region: Region, i: number, at: number, width: Width) => (i !== at ? " " : focus(page, width) === region && !nav.help && !(page.kind === "project" && page.dialog) ? "▌" : "▏");
 	const title = (page: Page, region: Region, label: string, width: Width) => text(`${focus(page, width) === region ? "▌" : " "}${label}`, { attributes: 1 });
+	const tone = (style: string | undefined) => (style === "muted" ? { fg: C.muted } : style === "warn" ? { fg: C.warn } : style === "ok" ? { fg: C.ok } : {});
 
 	function banners(page: Page): string[] {
 		const feed = feeds.get(page.kind === "dashboard" ? "dashboard" : page.id), out: string[] = [];
@@ -136,49 +256,231 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		return () => { if (chosen) sc.scrollChildIntoView(chosen); if (need) rs.scrollChildIntoView(need); };
 	}
 
-	function projectBody(page: Page & { kind: "project" }, body: BoxRenderable, inner: number, width: Width) {
-		const v = viewOf(page.id), rows = issueRows(page.id), narrow = width === "narrow";
-		const keys = rows.map((x) => x.issue), at = selected(page, "issues", keys), shown = focus(page, width);
-		const issue = at >= 0 ? rows[at] : undefined;
-		if (v) body.add(text(` ${fit(`${v.settings.name} · ${loopText(v)} · ${rows.length} issue${rows.length === 1 ? "" : "s"}${v.issues?.more ? ` (+${v.issues.more} more)` : ""} · Needs you ${v.decisions?.rows.length ?? v.needs.length}`, inner - 1)}`, { attributes: 1 }));
+	// One issue as a list row in w cells: indent, fold glyph, title, then its state and priority in fixed columns.
+	function issueText(iv: ShellIssues, l: Extract<Line, { kind: "issue" }>, w: number, page: ProjectPage): string {
+		const x = iv.rows[l.at - 1];
+		if (!x) return fit(`↗ ${l.key}`, w, true); // another project's prerequisite on the Graph
+		const glyph = l.parent ? (page.browse.opts.layout === "graph" ? "◫ " : l.folded ? "▸ " : "▾ ") : "  ";
+		const link = page.linking === l.key ? "⛓ " : "";
+		const state = stateLabel(x), sw = Math.min(16, Math.max(8, Math.floor(w / 4))), pw = 3;
+		const tw = w - sw - pw - 2, count = l.parent && x.children ? ` ${x.children}` : ""; // a parent's closed/total stays whole after its cut title
+		const head = `${"  ".repeat(Math.min(l.depth, 6))}${glyph}${link}`;
+		return `${fit(`${head}${fit(x.title, Math.max(1, tw - Bun.stringWidth(head) - count.length))}${count}`, tw, true)} ${right(state, sw)} ${fit(x.priority === "P0" ? "!!" : x.priority ?? "", pw, true)}`;
+	}
+	function lineText(iv: ShellIssues, l: Line, w: number, page: ProjectPage): string {
+		if (l.kind === "issue") return issueText(iv, l, w, page);
+		if (l.kind === "closed") return fit(`${"  ".repeat(l.depth)}${l.shown ? "− Hide" : "+ Show"} ${l.count} closed`, w, true);
+		if (l.kind === "edge") return fit(`${"  ".repeat(l.depth)}${l.direct ? "└──▶" : "└╌╌▶"} ${l.to}${l.direct ? "" : " (through a child)"}`, w, true);
+		return fit(`${l.label}${l.count ? ` · ${l.count}` : ""}`, w, true);
+	}
+
+	function listRegion(page: ProjectPage, iv: ShellIssues, parent: BoxRenderable, lw: number, width: Width): () => void {
+		const m = listModel(page, iv, width), keys = modelKeys(m), at = selected(page, "issues", keys), sel = keys[at] ?? null;
+		const b = page.browse, label = LAYOUTS.find((l) => l.id === b.opts.layout)?.label ?? "";
+		const path = b.opts.layout === "graph" ? graphLevel(iv, b.gpath).path : [];
+		parent.add(title(page, "issues", `${label}${path.length ? ` · ${["Top", ...path.map((p) => p.title)].join(" › ")}` : ""}`, width));
+		if (m.kind === "board") {
+			const lanesBox = box({ flexDirection: "row", flexGrow: 1 });
+			parent.add(lanesBox);
+			const cw = Math.max(12, Math.floor((lw - 1) / Math.max(1, m.lanes.length)) - 1);
+			let chosen: { sc: ScrollBoxRenderable; t: Renderable } | null = null;
+			m.lanes.forEach((lane, li) => {
+				const col = box({ flexDirection: "column", width: cw, flexShrink: 0, ...(li ? { border: ["left"], borderColor: C.border } : {}) });
+				lanesBox.add(col);
+				col.add(text(fit(` ${lane.label} · ${lane.cards.length + lane.folded}`, cw - 1), { fg: C.muted, attributes: 1 }));
+				const sc = scroller();
+				col.add(sc);
+				lane.cards.forEach((k) => {
+					const x = rowOf(iv, k), i = keys.indexOf(k), mark = markOf(page, "issues", i, at, width);
+					const t = box({ flexDirection: "column", flexShrink: 0, marginBottom: 1, ...(mark === "▌" ? { backgroundColor: C.sel } : mark === "▏" ? { backgroundColor: C.selDim } : {}) });
+					const head = box({ flexDirection: "row", flexShrink: 0 });
+					head.add(text(mark));
+					head.add(wrapped(freeText(x?.title ?? k), { flexShrink: 1 }));
+					t.add(head);
+					t.add(text(` ${fit(`${x ? stateLabel(x) : ""}${x?.priority ? ` · ${x.priority}` : ""}`, cw - 2)}`, { fg: C.muted }));
+					sc.add(t);
+					if (i === at) chosen = { sc, t };
+				});
+				if (lane.folded) sc.add(text(fit(` + ${lane.folded} closed`, cw - 1), { fg: C.muted }));
+				else if (!lane.cards.length) sc.add(text(" No issues", { fg: C.muted }));
+			});
+			return () => { const c: { sc: ScrollBoxRenderable; t: Renderable } | null = chosen; if (c) c.sc.scrollChildIntoView(c.t); };
+		}
+		const sc = scroller();
+		parent.add(sc);
+		if (m.kind === "canvas") {
+			const out = canvas(m.level, lw - 1, sel, focus(page, width) === "issues" && !page.dialog);
+			for (const l of out.lines) sc.add(text(l));
+			if (!m.level.cards.length) sc.add(text(" No issues at this level.", { fg: C.muted }));
+			return () => {};
+		}
+		const iw = lw - 2; // the mark, and the scrollbar a long list shows
+		let chosen: Renderable | null = null, i = -1;
+		if (!m.lines.length) sc.add(text(` ${iv.error ?? (b.q ? `Nothing matches “${b.q}”.` : "No issues.")}`, { fg: C.muted }));
+		for (const l of m.lines) {
+			if (!("key" in l)) { sc.add(text(` ${lineText(iv, l, iw, page)}`, { fg: C.muted, attributes: 1 })); continue; }
+			i++;
+			const x = l.kind === "issue" ? iv.rows[l.at - 1] : undefined;
+			const t = row(lineText(iv, l, iw, page), markOf(page, "issues", i, at, width), l.kind !== "issue" || x?.closed || l.context ? { fg: C.muted } : {});
+			sc.add(t);
+			if (i === at) chosen = t;
+		}
+		return () => { if (chosen) sc.scrollChildIntoView(chosen); };
+	}
+
+	function inspectorRegion(page: ProjectPage, iv: ShellIssues | null, issue: string | null, parent: BoxRenderable, width: Width): () => void {
+		const pageOnly = !beside(page, width);
+		parent.add(title(page, "detail", pageOnly ? "Inspector · Esc returns to the list" : "Inspector", width));
+		const det = issue ? got.get(gotKey(page.id, issue))?.detail : null;
+		const count = (t: string) => (!det ? "" : t === "comments" ? ` ${det.comments.length}` : t === "history" && det.history ? ` ${det.history.attempts.length}` : "");
+		parent.add(text(` ${TABS.map((t) => (t.id === page.tab ? `[${t.label}${count(t.id)}]` : ` ${t.label}${count(t.id)} `)).join(" ")}  ←→`, { fg: C.muted }));
+		const d = scroller({ paddingX: 1 });
+		detail = d;
+		parent.add(d);
+		if (!iv || !issue) { d.add(text("No issue selected.", { fg: C.muted })); return () => {}; }
+		want(page.id, issue, rowOf(iv, issue));
+		const bs = inspectorBlocks(page, iv, issue), keys = items(bs), at = selected(page, "detail", keys);
+		let chosen: Renderable | null = null, i = -1;
+		for (const b of bs) {
+			if (b.kind === "markdown") { d.add(new MarkdownRenderable(r, { content: freeText(b.text), syntaxStyle: syntax, fg: C.fg, conceal: true, flexShrink: 0, tableOptions: { style: "grid", wrapMode: "word" } })); continue; }
+			if (b.kind === "text") {
+				d.add(wrapped(freeText(b.text), { ...tone(b.style), ...(b.style === "title" || b.style === "head" ? { attributes: 1, marginTop: 1 } : {}) }));
+				continue;
+			}
+			i++;
+			const mark = markOf(page, "detail", i, at, width);
+			const it = box({ flexDirection: "row", flexShrink: 0, marginTop: b.key.startsWith("c:") || b.key.startsWith("attempt:") ? 1 : 0, ...(mark === "▌" ? { backgroundColor: C.sel } : mark === "▏" ? { backgroundColor: C.selDim } : {}) });
+			it.add(text(mark));
+			it.add(wrapped(freeText(b.text), { flexShrink: 1, ...tone(b.style) }));
+			d.add(it);
+			if (i === at) chosen = it;
+		}
+		return () => { if (chosen && focus(page, width) === "detail") d.scrollChildIntoView(chosen); };
+	}
+
+	function projectBody(page: ProjectPage, body: BoxRenderable, inner: number, width: Width) {
+		const v = viewOf(page.id), iv = v?.issues ?? null, rows = iv?.rows ?? [];
+		const shown = focus(page, width), side = beside(page, width);
+		if (v) body.add(text(` ${fit(`${v.settings.name} · ${loopText(v)} · ${rows.length} issue${rows.length === 1 ? "" : "s"}${iv?.more ? ` (+${iv.more} more)` : ""} · Needs you ${v.decisions?.rows.length ?? v.needs.length}`, inner - 1)}`, { attributes: 1 }));
+		const b = page.browse.opts, lay = b.layout, groupLabel = lay === "graph" ? "" : ` · Group: ${groupsFor(lay).find((g) => g.id === b.groups[lay])?.label ?? ""} · Sort: ${SORTS.find((s) => s.id === b.sort)?.label ?? ""} · Closed: ${CLOSED.find((c) => c.id === b.closed)?.label ?? ""}`;
+		const find = page.find ? `Search: ${page.browse.q}█` : page.browse.q ? `Search: ${page.browse.q}` : "/ search";
+		body.add(text(` ${fit(`${LAYOUTS.find((l) => l.id === b.layout)?.label ?? ""}${groupLabel} · ${find}`, inner - 1)}`, { fg: page.find ? C.accent : C.muted }));
+		const note = page.linking ? `Link from ${(iv && rowOf(iv, page.linking))?.title ?? page.linking}: pick the issue it blocks, then Enter (Esc cancels).` : page.notice;
+		if (note) body.add(text(` ${fit(note, inner - 1)}`, { fg: C.warn }));
 		const split = box({ flexDirection: "row", flexGrow: 1, border: ["top"], borderColor: C.border });
 		body.add(split);
-		let chosen: Renderable | null = null, sc: ScrollBoxRenderable | null = null;
-		const lw = narrow ? inner : Math.floor(inner * 0.42);
-		if (!narrow || shown === "issues") {
-			const list = box({ flexDirection: "column", width: lw, flexShrink: 0, ...(narrow ? {} : { border: ["right"], borderColor: C.border }) });
+		const keys = iv ? modelKeys(listModel(page, iv, width)) : [], issue = issueOf(page, iv, keys);
+		const after: (() => void)[] = [];
+		const lw = side ? Math.floor(inner * 0.42) : inner;
+		if (side || shown === "issues") {
+			const list = box({ flexDirection: "column", width: lw, flexShrink: 0, ...(side ? { border: ["right"], borderColor: C.border } : {}) });
 			split.add(list);
-			list.add(title(page, "issues", "Issues", width));
-			const s = scroller();
-			sc = s;
-			list.add(s);
-			const iw = lw - (narrow ? 0 : 1) - 2; // the mark, and the scrollbar a long list shows
-			if (!rows.length) s.add(text(` ${v?.issues?.error ?? (v?.issues ? "No issues." : "Issues not read.")}`, { fg: C.muted }));
-			rows.forEach((x, i) => {
-				const status = x.closed ? "closed" : x.status ?? "", sw = Math.min(12, Math.floor(iw / 4));
-				const t = row(`${fit(`${"  ".repeat(Math.min(x.depth, 4))}${x.title}`, iw - sw - 1, true)} ${right(status, sw)}`, markOf(page, "issues", i, at, width), x.closed ? { fg: C.muted } : {});
-				s.add(t);
-				if (i === at) chosen = t;
-			});
+			if (iv) after.push(listRegion(page, iv, list, lw - (side ? 1 : 0), width));
+			else list.add(text(` ${v?.issues === null ? "Issues not read." : "Reading the issues…"}`, { fg: C.muted }));
 		}
-		if (!narrow || shown === "detail") {
+		if (side || shown === "detail") {
 			const pane = box({ flexDirection: "column", flexGrow: 1 });
 			split.add(pane);
-			pane.add(title(page, "detail", narrow ? "Inspector · Esc returns to the list" : "Inspector", width));
-			const d = scroller({ paddingX: 1 });
-			detail = d;
-			pane.add(d);
-			if (!issue) d.add(text("No issue selected.", { fg: C.muted }));
-			else {
-				d.add(wrapped([...new Set([issue.issue, issue.ticket, issue.closed ? "closed" : issue.status].filter(Boolean))].join(" · "), { fg: C.muted }));
-				d.add(wrapped(issue.title, { attributes: 1, marginTop: 1 }));
-				const facts: [string, string | number | undefined][] = [["Owner", issue.owner], ["Priority", issue.priority], ["Children", issue.children], ["Blocked by", issue.blockers],
-					["Held", issue.held], ["Attention", issue.attention], ["Hold", issue.hold], ["Note", issue.note], ["Evidence", issue.evidence?.shown], ["Updated", issue.updated ?? issue.age]];
-				const lines = facts.filter(([, val]) => val !== undefined && val !== "").map(([k, val]) => `${k}: ${val}`);
-				if (lines.length) d.add(wrapped(lines.join("\n"), { marginTop: 1 }));
+			after.push(inspectorRegion(page, iv, issue, pane, width));
+		}
+		return () => { for (const f of after) f(); };
+	}
+
+	// The open dialog (S04 rule 7): min(64, cols − 4) wide, at most rows − 2 high, centred; the row that opened it stays ▏.
+	function dialogBox(page: ProjectPage): BoxRenderable | null {
+		const d = page.dialog;
+		if (!d) return null;
+		const iv = viewOf(page.id)?.issues ?? null, name = (i: string) => (iv && rowOf(iv, i)?.title) || i;
+		const w = Math.min(64, r.width - 4), iw = w - 4, out: Renderable[] = [];
+		const add = (s: string, o: Record<string, unknown> = {}) => out.push(wrapped(s, o));
+		const field = (label: string, value: string, on: boolean) => out.push(text(`${on ? "▌" : " "}${fit(label, 14, true)} ${fit(value, iw - 16)}`, on ? { bg: C.sel } : {}));
+		let head = "";
+		switch (d.kind) {
+			case "view": {
+				head = "View options";
+				const o = d.draft, lay = o.layout;
+				field("Layout", `‹ ${LAYOUTS.find((l) => l.id === o.layout)?.label} ›`, d.field === 0);
+				field("Group by", lay === "graph" ? "—" : `‹ ${groupsFor(lay).find((g) => g.id === o.groups[lay])?.label} ›`, d.field === 1);
+				field("Sort by", `‹ ${SORTS.find((s) => s.id === o.sort)?.label} ›`, d.field === 2);
+				field("Closed issues", `‹ ${CLOSED.find((c) => c.id === o.closed)?.label} ›`, d.field === 3);
+				add(o.layout === "graph" ? "Arrows run from prerequisite to dependent: solid between the two issues, dashed through a child. Narrow panes show an outline."
+					: o.layout === "board" ? "Columns stack into sections in narrow panes." : "Tree and List sit beside the inspector from 100 columns.", { fg: C.muted, marginTop: 1 });
+				add("↑↓ field · ←→ change · Enter apply · Esc cancel", { fg: C.muted, marginTop: 1 });
+				break;
+			}
+			case "comment": {
+				const dr = draftOf(nav, page.id, d.issue), target = dr.reply ? got.get(gotKey(page.id, d.issue))?.detail?.comments.find((c) => c.ref === dr.reply) : null;
+				head = dr.reply ? `Reply on ${d.issue}` : `Comment on ${d.issue}`;
+				add(fit(name(d.issue), iw), { fg: C.muted });
+				if (dr.reply) add(`Replying to ${target?.author ?? dr.reply}: ${fit(freeText(target?.body ?? ""), iw * 2)}`, { fg: C.muted });
+				const fieldBox = box({ border: true, borderColor: d.focus === "text" ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1 });
+				fieldBox.add(wrapped(`${freeText(dr.text)}${d.focus === "text" ? "█" : ""}`));
+				out.push(fieldBox);
+				out.push(text(`${d.focus === "post" ? "▌[ Post ]" : " [ Post ]"}  ${d.focus === "cancel" ? "▌[ Cancel ]" : " [ Cancel ]"}`, { marginTop: 1 }));
+				add("A comment never changes the issue's status or releases a hold.", { fg: C.muted });
+				add("Enter new line · Tab buttons · Esc closes and keeps the draft", { fg: C.muted });
+				break;
+			}
+			case "label": {
+				head = `Labels of ${d.issue}`;
+				const pc = projectCtx(page, widthOf(r.width)).pc, { on, all } = pc.labels(d.issue);
+				const shown = all.filter((l) => l.toLowerCase().includes(d.text.trim().toLowerCase()));
+				field("Label", `${d.text}█`, false);
+				shown.slice(0, 10).forEach((l, i) => out.push(text(`${i === d.pick ? "▌" : " "}${on.includes(l) ? "✓" : " "} ${fit(l, iw - 4)}`, i === d.pick ? { bg: C.sel } : {})));
+				if (!shown.length) add(d.text.trim() ? `Enter adds “${d.text.trim()}”.` : "No labels yet: type one.", { fg: C.muted });
+				add("Enter adds or removes the picked label · Esc closes", { fg: C.muted, marginTop: 1 });
+				break;
+			}
+			case "link": {
+				head = "Add dependency";
+				add(`${name(d.blocker)}  blocks  ${name(d.dependent)}`, { attributes: 1 });
+				add(`“${name(d.blocker)}” must finish before “${name(d.dependent)}” can start.`, { fg: C.muted });
+				const why = projectCtx(page, widthOf(r.width)).pc.refusal(d.blocker, d.dependent);
+				if (why && !d.error) add(why, { fg: C.warn });
+				add("Tab reverses · Enter adds · Esc cancels", { fg: C.muted, marginTop: 1 });
+				break;
+			}
+			case "unlink": {
+				head = "Remove dependency";
+				d.pairs.forEach(([bl, de], i) => out.push(text(`${i === d.pick ? "▌" : " "}${fit(`${name(bl)} blocks ${name(de)}`, iw - 1)}`, i === d.pick ? { bg: C.sel } : {})));
+				add("↑↓ pick · Enter removes that one link · Esc cancels", { fg: C.muted, marginTop: 1 });
+				break;
+			}
+			case "pub": {
+				head = `Publication of ${d.issue}`;
+				const ed = projectCtx(page, widthOf(r.width)).pc.pub(d.issue, d.draft);
+				if ("why" in ed) add(ed.why, { fg: C.warn });
+				else {
+					ed.fields.forEach((f, i) => {
+						const v = d.draft[f.key] ?? f.value;
+						const shownV = f.choices.length ? `‹ ${f.choices.find((c) => c.id === v)?.label ?? v} ›` : `${v}${i === d.field ? "█" : ""}`;
+						field(f.label, shownV, i === d.field);
+					});
+					out.push(text(`${d.field === ed.fields.length ? "▌" : " "}[ Save ]`, { marginTop: 1, ...(d.field === ed.fields.length ? { bg: C.sel } : {}) }));
+				}
+				add("↑↓ field · ←→ change · Enter saves · Esc keeps it as it was", { fg: C.muted, marginTop: 1 });
+				break;
 			}
 		}
-		return () => { if (chosen && sc) sc.scrollChildIntoView(chosen); };
+		if (d.busy) add("Working…", { fg: C.accent, marginTop: 1 });
+		if (d.error) add(d.error, { fg: C.warn, marginTop: 1 });
+		const h = Math.min(out.length + 6 + (d.kind === "comment" ? 4 : 0), r.height - 2);
+		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.max(1, Math.floor((r.height - h) / 2)), width: w, maxHeight: r.height - 2,
+			border: true, borderColor: C.accent, backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${head} ` });
+		for (const x of out) sheet.add(x);
+		return sheet;
+	}
+
+	function footer(page: Page, width: Width): string {
+		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · ? keys · q quit";
+		const back = nav.pages.length > 1 ? " · Esc back" : "";
+		if (page.dialog) return "Esc closes the dialog";
+		if (page.find) return "type to search · Enter list · Esc clear";
+		const f = focus(page, width);
+		if (f === "detail") return `↑↓ items · ←→ tabs · c comment · r reply · l labels · p publication${beside(page, width) ? "" : " · Esc list"} · ? keys`;
+		const layout = page.browse.opts.layout;
+		const own = layout === "graph" ? "→ into · ← up · L link · d unlink" : layout === "tree" ? "←→ fold" : layout === "board" && width !== "narrow" ? "←→ lanes" : "";
+		return `↑↓ move · Enter inspect · ${own ? `${own} · ` : ""}/ search · v view${beside(page, width) ? " · Tab region" : ""}${back} · ? keys · q quit`;
 	}
 
 	function draw() {
@@ -195,16 +497,14 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		for (const b of banners(page)) root.add(text(` ${fit(b, r.width - 2)}`, { fg: C.warn }));
 		const body = box({ flexDirection: "column", flexGrow: 1, border: true, borderColor: C.border });
 		root.add(body);
-		const back = nav.pages.length > 1 ? " · Esc back" : "";
-		const help = page.kind === "dashboard" ? "↑↓ move · Tab region · Enter open · ? keys · q quit"
-			: width === "narrow" && focus(page, width) === "detail" ? "↑↓ scroll · Esc list · ? keys · q quit"
-			: `↑↓ move · ${width === "narrow" ? "Enter inspect" : "Tab region · Enter inspect"}${back} · ? keys · q quit`;
-		root.add(text(` ${fit(help, r.width - 2)}`, { fg: C.muted }));
+		root.add(text(` ${fit(footer(page, width), r.width - 2)}`, { fg: C.muted }));
 		const after = page.kind === "dashboard" ? dashboardBody(page, body, inner, width) : projectBody(page, body, inner, width);
+		const dlg = page.kind === "project" ? dialogBox(page) : null;
+		if (dlg) root.add(dlg);
 		if (nav.help) {
-			const w = Math.min(64, r.width - 4), h = Math.min(KEYS.length + 4, r.height - 2);
+			const w = Math.min(76, r.width - 4), h = Math.min(KEYS.length + 4, r.height - 2);
 			const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.floor((r.height - h) / 2), width: w, height: h, border: true, borderColor: C.accent, backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: " Keys " });
-			for (const [k, what] of KEYS) sheet.add(text(`${fit(k, 11, true)} ${fit(what, w - 16)}`));
+			for (const [k, what] of KEYS) sheet.add(text(`${fit(k ?? "", 11, true)} ${fit(what ?? "", w - 16)}`));
 			sheet.add(text("? or Esc closes this", { fg: C.muted, marginTop: 1 }));
 			root.add(sheet);
 		}
@@ -218,7 +518,14 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (out.quit) { quit(0); return; }
 		if (out.scroll !== undefined && detail) detail.scrollBy(out.scroll);
 		nav = out.nav;
+		if (out.effect) run(out.effect);
 		sync();
+		draw();
+	})());
+	// A paste is one edit: a field that takes free text keeps its line breaks, a single-line one makes them spaces (state.ts).
+	r.keyInput.on("paste", (e: { bytes: Uint8Array }) => guard(() => {
+		const out = press(nav, { name: "paste", sequence: new TextDecoder().decode(e.bytes) }, ctx(widthOf(r.width)));
+		nav = out.nav;
 		draw();
 	})());
 	r.on("resize", redraw);

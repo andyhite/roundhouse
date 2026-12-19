@@ -7,10 +7,13 @@
 // Ctrl-C, q, SIGINT, SIGTERM and SIGHUP all tear the renderer down before exiting (cooked mode, main screen, cursor,
 // mouse and paste modes restored), so the renderer is made with no exit handling of its own.
 import type { CliRenderer } from "@opentui/core"; // erased: the type loads nothing
+import { join } from "node:path";
 import { connect as daemonConnect } from "../../src/daemon/client.ts";
 import { runCommand } from "../../src/runtime/command.ts";
+import { BIN, TOOL } from "../../src/runtime/tool-root.ts";
 import type { App } from "./app.ts"; // erased: loads no OpenTUI
 import { follow, type Feed } from "./feeds.ts";
+import { issueOps } from "./ops.ts";
 import { prepare } from "./launch.ts";
 import { start } from "./state.ts";
 
@@ -45,7 +48,8 @@ try {
 	process.exit(2);
 }
 const { runApp } = await import("./app.ts");
-const ui = runApp(renderer, start(page), feeds, connect);
+// The issue edits are the Tern block's own commands, this checkout's roundhouse run in the project's checkout.
+const ui = runApp(renderer, start(page), feeds, connect, (cwd) => issueOps({ run: runCommand, cwd, env, bin: join(TOOL, BIN, "roundhouse") }));
 app = ui;
 for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => ui.quit(128 + n));
 process.exit(await ui.done);

@@ -1,0 +1,209 @@
+// `roundhouse project` as a person edits issues with it: bin/roundhouse in a real PTY (test/support/pty.js) against a
+// daemon in this process serving the Graph study's project (test/support/graph-fixture.js), whose checkout is a temp git
+// repo and whose kata is a fake on PATH (test/support/fake-kata-issues.js), so the inspector's reads and edits are the real
+// `roundhouse issue …` commands the Tern block runs. What the keys decide is in test/apps/tui/state.test.js; here: what
+// only the real process shows. TUI_SHOTS=<dir> keeps a text capture of each state named below (narrow and wide).
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { startDaemon } from "../../src/daemon/server.ts";
+import { issueTree } from "../../src/tower/issues.ts";
+import { makeViews } from "../../src/views/service.ts";
+import { ballastIssues, ballastRepo } from "../support/graph-fixture.js";
+import { fakeKataIssues } from "../support/fake-kata-issues.js";
+import { runCommand } from "../../src/runtime/command.ts";
+import { KEY, pty } from "../support/pty.js";
+
+const BIN = join(import.meta.dir, "../../bin/roundhouse");
+const ID = "22222222-2222-4222-8222-222222222222";
+const RIGHT = "\x1b[C", LEFT = "\x1b[D";
+
+let cleanup = [];
+afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = []; });
+
+async function world() {
+	const home = mkdtempSync("/tmp/rh-tuip-"), repo = join(home, "ballast"), bin = join(home, "bin");
+	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
+	mkdirSync(bin);
+	writeFileSync(join(repo, ".roundhouse/config.json"), JSON.stringify({ check: "true" }));
+	const git = (...a) => runCommand(["git", ...a], { cwd: repo });
+	await git("init", "-q", "-b", "main");
+	await git("add", ".");
+	await git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+	const kata = fakeKataIssues(bin, ballastIssues());
+	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${process.env.PATH}`, ...kata.env };
+	const projects = [{ id: ID, name: "ballast", slots: 2, host: "headless", added: "x", shown: "ballast", path: repo, status: "ok", why: null, intent: null }];
+	let gone = new Set();
+	const read = () => { const r = ballastRepo(issueTree); return { ...r, issues: r.issues.filter((i) => !gone.has(i.id)) }; };
+	const views = makeViews({
+		instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000,
+		list: async () => ({ revision: 1, projects }),
+		loops: async () => ({ loops: [{ id: ID, desired: { revision: 1, run: true, mode: "continuous", paused: false }, observed: { stale: false, act: "running", alive: true } }] }),
+		read: async () => read(), act: async () => ({}),
+	});
+	const d = await startDaemon({ env, release: "1.0.0", instance: "aaaaaaaa-0000-4000-8000-000000000001", methods: { ...views.methods, "projects.list": { access: "read", run: () => ({ revision: 1, projects }) } } });
+	expect(d.code).toBe(0);
+	await views.start();
+	cleanup.push(async () => { views.close(); await d.stop(); });
+	const open = async (cols, rows) => {
+		const t = await pty([process.execPath, BIN, "project", "ballast"], { cols, rows, env });
+		cleanup.push(() => t.close());
+		return t;
+	};
+	// drop: the issues the next read leaves out (a selection disappearing under the view)
+	return { kata, open, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); } };
+}
+
+const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
+// The focused selection's line, after its mark.
+const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector)/.test(l))?.split("▌")[1] ?? "";
+// ↓ (or ↑) until the focused selection reads text (the Graph's cards are in reading order).
+async function downTo(t, text, key = KEY.down, max = 30) {
+	for (let i = 0; i < max && !chosen(t).includes(text); i++) {
+		const before = t.screen();
+		await t.send(key, 20);
+		await t.waitFor((s) => s !== before, 2_000).catch(() => {}); // each move drawn before the next is read
+	}
+	expect(chosen(t)).toContain(text);
+}
+
+describe("roundhouse project: browse, inspect and edit issues", () => {
+	test("wide: inspect, comment with a kept draft, label, a stale publication refused, a cycle refused on the Graph, a disappearing selection", async () => {
+		const w = await world(), t = await w.open(140, 42);
+		await t.waitFor("Window restoration");
+		shot(t, "wide-tree");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		await t.send(KEY.tab);
+		await t.waitFor("Which window wins?"); // its detail, read through `roundhouse issue n601 --json`
+		expect(t.screen()).toContain("[Issue]");
+		shot(t, "wide-inspector");
+		await t.send(RIGHT);
+		await t.waitFor("No comments yet");
+		await t.send("c");
+		await t.send("Looks right");
+		await t.send(KEY.enter);
+		await t.send("second line");
+		await t.waitFor("second line█");
+		shot(t, "wide-comment");
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("Posted your comment on n601.");
+		expect(w.kata.read().writes).toContainEqual(["comment", "n601", "Looks right\nsecond line", null]);
+		await t.waitFor("you · "); // read again after the post
+		shot(t, "wide-comments");
+
+		// a draft stays with its issue while another is inspected
+		await t.send(KEY.tab); // back to the list
+		await t.send(KEY.down);
+		await t.send("c");
+		await t.send("draft for lay");
+		await t.send(KEY.esc);
+		await t.send(KEY.up);
+		await t.send(KEY.down);
+		await t.send("c");
+		await t.waitFor("draft for lay█");
+		await t.send(KEY.esc);
+
+		await t.send("l");
+		await t.send("docs");
+		await t.waitFor("Enter adds “docs”");
+		await t.send(KEY.enter);
+		await t.waitFor("Added label docs to lay.");
+		expect(w.kata.read().writes).toContainEqual(["label", "add", "lay", "docs"]);
+
+		// publication: the shown rev goes stale under the open editor, the save is refused and the draft stays
+		await t.send(KEY.up);
+		await t.send(KEY.up);
+		await t.waitFor(() => chosen(t).includes("Window restoration"));
+		await t.send(KEY.tab); // into the inspector: ← back to its Issue tab, then Tab back to the list
+		await t.send(LEFT);
+		await t.send(KEY.tab);
+		await t.waitFor("Merge each issue into main"); // its publication summary
+		await t.send("p");
+		await t.waitFor("Publication of win");
+		await t.send(KEY.down);
+		await t.send(RIGHT);
+		await t.waitFor("‹ merge ›");
+		w.kata.change((s) => { const i = s.issues.find((x) => x.short_id === "win"); i.metadata = { ...i.metadata, "publication.publish": "merge-request" }; });
+		await t.send(KEY.enter);
+		await t.waitFor("changed since it was shown");
+		expect(t.screen()).toContain("‹ merge ›"); // the draft is kept
+		shot(t, "wide-publication-stale");
+		expect(w.kata.read().writes.filter((x) => x[0] === "meta")).toEqual([]);
+		await t.send(KEY.esc);
+
+		// Graph: Release preparation already waits for Keyboard navigation, so the reverse link would close a cycle
+		await t.send("v");
+		await t.send(LEFT);
+		await t.send(KEY.enter);
+		await t.waitFor("▌Graph");
+		await downTo(t, "Release preparation");
+		await t.send("L");
+		await downTo(t, "Keyboard navigation", KEY.up);
+		await t.send(KEY.enter);
+		await t.waitFor("Add dependency");
+		await t.waitFor("That would make a cycle");
+		shot(t, "wide-graph-link");
+		await t.send(KEY.enter);
+		await t.settle(300);
+		expect(w.kata.read().writes.filter((x) => x[0] === "edit")).toEqual([]);
+		await t.send(KEY.esc);
+		await t.send("v");
+		await t.send(RIGHT);
+		await t.send(KEY.enter); // Tree again
+
+		// the issue a dialog is open on leaves the list: the dialog closes, its draft stays
+		await t.send("/");
+		await t.send("launch performance");
+		await t.send(KEY.enter);
+		await t.waitFor(() => chosen(t).includes("Check launch performance"));
+		await t.send("c");
+		await t.send("halfway");
+		await w.drop("perf");
+		await t.waitFor("perf is no longer in the list: its dialog closed; your draft is kept.");
+		shot(t, "wide-disappeared");
+		await t.send("/");
+		await t.send(KEY.esc); // clears the search
+		await t.send("v");
+		await t.send(RIGHT);
+		await t.send(RIGHT);
+		await t.send(KEY.enter);
+		await t.waitFor("▌Board");
+		await t.waitFor(/In progress · 3/); // lanes side by side
+		await t.send(RIGHT); // to the next lane
+		shot(t, "wide-board");
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
+
+	test("narrow: the inspector is a page, the Board stacks, the Graph is an outline; long titles end with …", async () => {
+		const w = await world(), t = await w.open(80, 24);
+		await t.waitFor("Window restoration");
+		await downTo(t, "Retain split ratios");
+		expect(chosen(t)).toMatch(/Retain split ratios across d.*… +Held back/); // a 300-character title, end-cut
+		shot(t, "narrow-tree");
+		await t.send(KEY.enter);
+		await t.waitFor("Inspector · Esc returns to the list");
+		await t.waitFor("Retain split ratios across display changes, Retain split ratios"); // the inspector wraps it whole
+		shot(t, "narrow-inspector");
+		await t.send(KEY.esc);
+		await t.send("v");
+		await t.send(RIGHT);
+		await t.send(RIGHT);
+		await t.send(KEY.enter);
+		await t.waitFor("▌Board");
+		await t.waitFor(/In progress · \d/);
+		shot(t, "narrow-board");
+		await t.send("v");
+		await t.send(RIGHT);
+		await t.send(KEY.enter);
+		await t.waitFor("▌Graph");
+		await t.waitFor("└──▶");
+		shot(t, "narrow-graph");
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(w.kata.read().writes).toEqual([]);
+	}, 60_000);
+});

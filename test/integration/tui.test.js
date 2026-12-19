@@ -53,8 +53,8 @@ async function world() {
 	return { env, acts, open, down: () => stop(), replace: async () => { await stop(); stop = await serve("bbbbbbbb-0000-4000-8000-000000000002"); } };
 }
 const restored = (t) => expect(t.modes()).toEqual({ buffer: "normal", mouse: "none", bracketedPaste: false, cursorHidden: false, cooked: true });
-// The focused region's selected row, its first words (a focused region's title is marked ▌ too, and isn't a row).
-const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Issues|Inspector|Projects|Needs you)/.test(l))?.split("▌")[1]?.slice(0, 28).trim() ?? "";
+// The focused region's selected row, its first words without the Tree's fold glyph (a focused region's title is marked ▌ too, and isn't a row).
+const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector|Projects|Needs you)/.test(l))?.split("▌")[1]?.replace(/^[\s▾▸◫]+/, "").slice(0, 28).trim() ?? "";
 
 describe("roundhouse dashboard and project in a terminal", () => {
 	test("Dashboard → Project → Back keeps the selection; resize, the floor and the keys; q quits and stops nothing", async () => {
@@ -107,12 +107,12 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		expect(t.screen()).not.toContain("Inspector");
 		await t.send(KEY.down);
 		await t.send(KEY.down);
-		await t.waitFor(() => chosen(t) === "Session layout");
+		await t.waitFor(() => chosen(t) === "Session layout 0/2"); // a parent's closed/total follows its title
 		await t.send(KEY.enter);
 		await t.waitFor("Inspector · Esc returns to the list");
 		await t.send(KEY.esc);
 		await t.waitFor((s) => !s.includes("Inspector"));
-		expect(chosen(t)).toBe("Session layout");
+		expect(chosen(t)).toBe("Session layout 0/2");
 		await t.send(KEY.esc, 300);
 		expect(t.screen()).toContain("Project · ballast"); // launched directly: nothing to go back to
 		t.kill("SIGTERM");

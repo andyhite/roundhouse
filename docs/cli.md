@@ -359,15 +359,21 @@ The registered projects, by checkout identity (`.roundhouse/state.json`, see [Id
 
 ### `roundhouse dashboard` and `roundhouse project`
 
-The terminal views (OpenTUI, loaded by these two commands alone): `dashboard` lists every registered project with its loop, slots, Ready and Needs you counts and whether its view is stale, beside the Needs you rows; Enter opens the selected project (or a need's project, at its issue) as its Project view, and Esc comes back to the Dashboard as it was left: the same row selected, the same region focused. `project [<project>]` (`<project>` as in [`projects`](#roundhouse-projects); without one, the registered project of the checkout it runs in) opens that Project view alone: its issues beside an inspector of the selected one, which at a narrow width opens as a page of its own (Enter; Esc returns to the same issue). Esc never leaves a Project launched directly.
+The terminal views (OpenTUI, loaded by these two commands alone): `dashboard` lists every registered project with its loop, slots, Ready and Needs you counts and whether its view is stale, beside the Needs you rows; Enter opens the selected project (or a need's project, at its issue) as its Project view, and Esc comes back to the Dashboard as it was left: the same row selected, the same region focused. `project [<project>]` (`<project>` as in [`projects`](#roundhouse-projects); without one, the registered project of the checkout it runs in) opens that Project view alone. Esc never leaves a Project launched directly.
+
+The Project view browses the issues as a Tree, List, Board or Graph (View options: Group by, Sort by, Closed issues collapsed, shown or hidden) with a search, kept while the view is open. Tree and List sit beside the inspector from 100 columns; narrower, and in Board and Graph, Enter opens the inspector as a page (Esc returns to the same issue). The Board stacks its lanes below 100 columns; the Graph draws one level of dependencies (arrows from prerequisite to dependent, dashed through a child) from 100×35, else lists each issue with what it blocks under it. The inspector's Issue, Comments and History tabs read `roundhouse issue <id> --json` and its findings (Criteria open in place on their findings by round, commit and evaluator attempt, stale ones marked). Its edits run the same commands as the Tern block, in the project's checkout, each refused as the command refuses it with the dialog and its draft kept: `issue <id> comment` (a draft per issue, kept until it posts), `label add|rm`, `blocked-by add|rm` (a cycle, a parent and its own child, a closed end or a duplicate is refused before it is sent) and `publication --rev` (refused when the publication changed since it was shown). A dialog whose issue leaves the list closes and says so; its draft stays.
 
 | Key | Does |
 |---|---|
-| `↑` `↓` (`j` `k`), PgUp PgDn, Home End | Move the selection; in the inspector, scroll it. |
+| `↑` `↓` (`j` `k`), PgUp PgDn, Home End | Move the selection; in the inspector, its items (comments, criteria, attempts) or scroll it. |
 | Tab, Shift-Tab | The next or previous region. The focused region's selected row is marked `▌`, a selected row elsewhere `▏`. |
-| Enter, Esc | Open; back. |
+| Enter, Esc | Open; back. Enter on a criterion opens its findings; on a `+ Show N closed` row, shows them. |
+| `/`, `v` | Search the issues (Esc clears it); View options. |
+| `←` `→` | Tree: fold, unfold (← on a child: its parent). Board: the next lane. Graph: up a level, into a parent. Inspector: its tabs. |
+| `c`, `r`, `l`, `p` | Comment on the selected issue; reply to the selected comment; its labels; its publication. |
+| `L`, `d` | Graph: link two issues (L on the prerequisite, Enter on the dependent; Tab in the dialog reverses it); remove a dependency. |
 | `?` | Show or hide the keys. |
-| `q`, Ctrl-C | Quit. Loops and sessions keep running: the views send no action. |
+| `q`, Ctrl-C | Quit (in a text field, `q` types). Loops and sessions keep running: the views send no loop action. |
 
 Both follow the daemon's shared views (as `projects status --watch` does) and say when what they show may be stale: the daemon is down (they reconnect), was replaced (read afresh), the project's read is stale or its checkout missing, or it is no longer registered. Below 80×24 they show only that they need at least 80×24, and come back on the next resize; widths of 120 columns and more, 100 to 119, and less than 100 lay out differently. Refusals print one line on the normal screen, before anything is drawn: no terminal on stdin or stdout (exit 2; scripts use `projects status --json`), a usage error or the old `project candidates|prepare|check-move|setup` spelling (exit 2), a project that isn't registered or a name two projects share (exit 1), no daemon that answers (exit 1), and no OpenTUI library for this platform (exit 2: every other command works without it). Ctrl-C, `q`, SIGINT, SIGTERM and SIGHUP restore the terminal (main screen, cursor, cooked mode) before exiting; an error does too, then prints it (exit 1).
 

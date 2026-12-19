@@ -1,0 +1,139 @@
+// What the Project inspector reads and edits, by running the same CLI the Tern block does (`roundhouse issue …`, see
+// src/issues/issue.ts) in the project's checkout, through an injected RunCommand. Nothing here is OpenTUI.
+// - A read's JSON is narrowed (outside data is unknown until proven): an answer of the wrong shape is an error result,
+//   never a cast. Detail is `issue <id> --json`, Findings `issue <id> findings --json`.
+// - An error's text is what the CLI said on stderr (a refusal's sentence), trimmed, else `exit N`.
+import type { RunCommand } from "../../src/runtime/command.ts";
+import { isRecord } from "../../src/runtime/files.ts";
+
+export type Result = { ok: true; message: string } | { ok: false; error: string };
+type Read<K extends string, T> = { ok: true } & { [P in K]: T } | { ok: false; error: string };
+
+export interface Rel { id: string; title: string | null; open: boolean }
+// A child as the Issues list draws a status from it (src/issues/issue.ts childOf).
+export interface Child { id: string; title: string | null; closed: boolean; note: string | null; ticket: string | null; activity: string | null; attention: boolean; blockers: number }
+export interface Criterion { id: string; title: string | null; state: string; label: string }
+export interface Comment { ref: string | null; author: string | null; at: string | null; body: string; reply: { ref: string | null; kind: string; author: string | null; body: string } | null }
+// cost, ran and model are null when not recorded: never 0.
+export interface Attempt { run: string | null; label: string; outcome: string; running: boolean; ran: number | null; cost: number | null; model: string | null; message: string | null }
+export interface History { attempts: Attempt[]; ran: number; cost: number | null; unknownCost: number }
+export interface PubEditor { id: string; title: string; parent: boolean; rev: string; own: Record<string, unknown>; inherit: Record<string, unknown>; unfinished: string | null }
+export interface Publication { error: string | null; source: string | null; path: string | null; line: string | null; problem: string | null; locked: string | null; editor: PubEditor | null }
+export interface Detail {
+	id: string; title: string | null; owner: string | null; priority: string | null; labels: string[]; branch: string | null;
+	attention: { state: string; message: string | null } | null; closed: { at: string | null; reason: string | null } | null;
+	parent: { id: string; title: string | null } | null; children: Child[]; criteria: Criterion[]; blockedBy: Rel[]; blocks: Rel[];
+	body: string; comments: Comment[]; history: History | null; publication: Publication | null;
+}
+export interface Round { round: number; attempt: string; commit: string; result: "passed" | "failed"; reason: string; evidence: string[]; at: string; stale: boolean }
+export interface Owner { id: string; kind: "criterion" | "issue"; state: string; error: string | null; rounds: Round[] }
+export interface Findings { issue: string; owners: Owner[] }
+
+const str = (v: unknown): v is string => typeof v === "string";
+const nstr = (v: unknown): string | null => (str(v) ? v : null);
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+// Every element through f, or null when one is malformed (null in the list is never skipped).
+function each<T>(v: unknown, f: (x: Record<string, unknown>) => T | null): T[] | null {
+	if (!Array.isArray(v)) return null;
+	const out: T[] = [];
+	for (const x of v) { const r = isRecord(x) ? f(x) : null; if (r === null) return null; out.push(r); }
+	return out;
+}
+const rel = (x: Record<string, unknown>): Rel | null => (str(x.id) && typeof x.open === "boolean" ? { id: x.id, title: nstr(x.title), open: x.open } : null);
+const child = (x: Record<string, unknown>): Child | null => !str(x.id) ? null : {
+	id: x.id, title: nstr(x.title), closed: x.closed === true, note: nstr(x.note), ticket: nstr(x.ticket),
+	activity: isRecord(x.activity) ? nstr(x.activity.label) : null, attention: x.attention !== undefined && x.attention !== null, blockers: num(x.blockers) ?? 0 };
+const criterion = (x: Record<string, unknown>): Criterion | null => (str(x.id) && str(x.state) && str(x.label) ? { id: x.id, title: nstr(x.title), state: x.state, label: x.label } : null);
+const comment = (x: Record<string, unknown>): Comment | null => {
+	if (!str(x.body)) return null;
+	const r = x.reply, reply = isRecord(r) ? { ref: nstr(r.ref), kind: nstr(r.kind) ?? "reply", author: nstr(r.author), body: nstr(r.body) ?? "" } : null;
+	return r !== null && r !== undefined && !reply ? null : { ref: nstr(x.ref), author: nstr(x.author), at: nstr(x.at), body: x.body, reply };
+};
+const attempt = (x: Record<string, unknown>): Attempt | null => (str(x.label) && str(x.outcome) && typeof x.running === "boolean"
+	? { run: nstr(x.run), label: x.label, outcome: x.outcome, running: x.running, ran: num(x.ran), cost: num(x.cost), model: nstr(x.model), message: nstr(x.message) } : null);
+function history(v: unknown): History | null | undefined {
+	if (v === null) return null;
+	if (!isRecord(v)) return undefined;
+	const attempts = each(v.attempts, attempt);
+	return attempts ? { attempts, ran: num(v.ran) ?? 0, cost: num(v.cost), unknownCost: num(v.unknownCost) ?? 0 } : undefined;
+}
+function editor(v: unknown): PubEditor | null | undefined {
+	if (v === null) return null;
+	if (!isRecord(v)) return undefined;
+	return str(v.id) && str(v.title) && str(v.rev) && isRecord(v.own) && isRecord(v.inherit)
+		? { id: v.id, title: v.title, parent: v.parent === true, rev: v.rev, own: v.own, inherit: v.inherit, unfinished: nstr(v.unfinished) } : undefined;
+}
+function publication(v: unknown): Publication | null | undefined {
+	if (v === null) return null;
+	if (!isRecord(v)) return undefined;
+	const blank = { source: null, path: null, line: null, problem: null, locked: null, editor: null };
+	if (str(v.error)) return { ...blank, error: v.error };
+	const e = editor(v.editor ?? null);
+	return e === undefined ? undefined : { error: null, source: nstr(v.source), path: nstr(v.path), line: nstr(v.line), problem: nstr(v.problem), locked: nstr(v.locked), editor: e };
+}
+
+export function detailOf(v: unknown): Detail | null {
+	if (!isRecord(v) || !str(v.id) || !str(v.body) || !Array.isArray(v.labels) || !v.labels.every(str)) return null;
+	const children = each(v.children, child), criteria = each(v.criteria, criterion), blockedBy = each(v.blockedBy, rel), blocks = each(v.blocks, rel), comments = each(v.comments, comment);
+	const h = history(v.history ?? null), p = publication(v.publication ?? null);
+	const parent = v.parent === null || v.parent === undefined ? null : isRecord(v.parent) && str(v.parent.id) ? { id: v.parent.id, title: nstr(v.parent.title) } : undefined;
+	const a = v.attention, attention = a === null || a === undefined ? null : isRecord(a) && str(a.state) ? { state: a.state, message: nstr(a.message) } : undefined;
+	const c = v.closed, closed = c === null || c === undefined ? null : isRecord(c) ? { at: nstr(c.at), reason: nstr(c.reason) } : undefined;
+	if (!children || !criteria || !blockedBy || !blocks || !comments || h === undefined || p === undefined || parent === undefined || attention === undefined || closed === undefined) return null;
+	const priority = typeof v.priority === "number" ? `p${v.priority}` : nstr(v.priority);
+	return { id: v.id, title: nstr(v.title), owner: nstr(v.owner), priority, labels: v.labels, branch: nstr(v.branch), attention, closed, parent, children, criteria, blockedBy, blocks,
+		body: v.body, comments, history: h, publication: p };
+}
+
+const round = (x: Record<string, unknown>): Round | null => {
+	if (!Number.isSafeInteger(x.round) || !str(x.attempt) || !str(x.commit) || !(x.result === "passed" || x.result === "failed") || !str(x.reason) || !str(x.at) || typeof x.stale !== "boolean") return null;
+	const evidence = each(x.evidence, (r) => (r.kind === "command" && str(r.command) && num(r.exit) !== null ? `${r.command} (exit ${r.exit})` : r.kind === "attachment" && str(r.name) ? r.name : null));
+	return evidence ? { round: x.round as number, attempt: x.attempt, commit: x.commit, result: x.result, reason: x.reason, evidence, at: x.at, stale: x.stale } : null;
+};
+const owner = (x: Record<string, unknown>): Owner | null => {
+	const rounds = each(x.rounds, round);
+	return str(x.id) && (x.kind === "criterion" || x.kind === "issue") && str(x.state) && rounds ? { id: x.id, kind: x.kind, state: x.state, error: nstr(x.error), rounds } : null;
+};
+export function findingsOf(v: unknown): Findings | null {
+	if (!isRecord(v) || !str(v.issue)) return null;
+	const owners = each(v.owners, owner);
+	return owners ? { issue: v.issue, owners } : null;
+}
+
+export interface Ops {
+	detail(id: string): Promise<Read<"detail", Detail>>;
+	findings(id: string): Promise<Read<"findings", Findings>>;
+	labels(): Promise<Read<"labels", string[]>>;
+	comment(id: string, text: string, reply: string | null): Promise<Result>;
+	label(id: string, op: "add" | "rm", name: string): Promise<Result>;
+	link(op: "add" | "rm", blocker: string, dependent: string): Promise<Result>;
+	// values as the CLI flags take them (autoMerge "true"/"false"), "inherit" to unset
+	publication(id: string, rev: string, changes: Partial<Record<"integration" | "publish" | "autoMerge" | "branch", string>>): Promise<Result>;
+}
+
+const FLAGS = { integration: "--integration", publish: "--publish", autoMerge: "--auto-merge", branch: "--branch" } as const;
+
+export function issueOps({ run, cwd, env, bin }: { run: RunCommand; cwd: string; env: NodeJS.ProcessEnv; bin: string }): Ops {
+	const go = async (args: string[]): Promise<{ ok: true; out: string } | { ok: false; error: string }> => {
+		const r = await run([bin, "issue", ...args], { cwd, env });
+		return r.code === 0 ? { ok: true, out: r.out.trim() } : { ok: false, error: r.err.trim() || `exit ${r.code}` };
+	};
+	const json = async <T>(args: string[], narrow: (v: unknown) => T | null): Promise<{ ok: true; value: T } | { ok: false; error: string }> => {
+		const r = await go(args);
+		if (!r.ok) return r;
+		let v: unknown;
+		try { v = JSON.parse(r.out); } catch { return { ok: false, error: `roundhouse issue ${args.join(" ")} answered something that isn't JSON` }; }
+		const value = narrow(v);
+		return value === null ? { ok: false, error: `roundhouse issue ${args.join(" ")} answered something unexpected` } : { ok: true, value };
+	};
+	const done = async (args: string[]): Promise<Result> => { const r = await go(args); return r.ok ? { ok: true, message: r.out } : r; };
+	return {
+		detail: async (id) => { const r = await json([id, "--json"], detailOf); return r.ok ? { ok: true, detail: r.value } : r; },
+		findings: async (id) => { const r = await json([id, "findings", "--json"], findingsOf); return r.ok ? { ok: true, findings: r.value } : r; },
+		labels: async () => { const r = await json(["--labels"], (v) => (Array.isArray(v) && v.every(str) ? v : null)); return r.ok ? { ok: true, labels: r.value } : r; },
+		comment: (id, text, reply) => done([id, "comment", "-m", text, ...(reply ? ["--reply", reply] : [])]),
+		label: (id, op, name) => done([id, "label", op, name]),
+		link: (op, blocker, dependent) => done([dependent, "blocked-by", op, blocker]),
+		publication: (id, rev, changes) => done([id, "publication", "--rev", rev, ...Object.entries(FLAGS).flatMap(([k, flag]) => { const v = changes[k as keyof typeof FLAGS]; return v === undefined ? [] : [flag, v]; })]),
+	};
+}
