@@ -69,9 +69,9 @@ export const KEYS = [
 ];
 
 export interface App { done: Promise<number>; quit: (code: number, message?: string) => void; redraw: () => void }
-// One issue's reads for the inspector, kept until its row's updated time moves or an edit to it succeeds. held: refused
-// before it ran (checkoutFor), so it is tried again on the next draw.
-interface Got { updated: string | undefined; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null; held: boolean }
+// One issue's reads for the inspector, kept until its row's updated time moves, its checkout path changes or an edit to it
+// succeeds. path: the checkout they ran in. held: refused before it ran (checkoutFor), so it is tried again on the next draw.
+interface Got { updated: string | undefined; path: string | null; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null; held: boolean }
 type Row = ShellIssues["rows"][number];
 // What the issue list draws now: lines (Tree, List, narrow Board, Graph outline), the wide Board's lanes, or the Graph's drawing.
 type ListModel =
@@ -151,17 +151,20 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	const modelKeys = (m: ListModel): string[] => m.kind === "lines" ? m.lines.flatMap((l) => ("key" in l ? [l.key] : []))
 		: m.kind === "board" ? m.lanes.flatMap((l) => l.cards) : m.level.cards.map((c) => c.key);
 	const gotKey = (pid: string, issue: string) => `${pid}\t${issue}`;
-	// Reads an issue for the inspector when it has none, the row's updated time moved since, or the last try was refused.
+	// Reads an issue for the inspector when it has none, the row's updated time moved since, the checkout moved (a read
+	// the command refused at the old path is read afresh at the new one) or the last try was refused before it ran.
 	function want(pid: string, issue: string, row: Row | null) {
-		const k = gotKey(pid, issue), have = got.get(k);
-		if (have && have.updated === row?.updated && !have.held) return;
-		const at = checkoutFor(feeds.get(pid), viewOf(pid));
-		const entry: Got = { updated: row?.updated, detail: have?.detail ?? null, detailError: null, findings: have?.findings ?? null, findingsError: null, held: "why" in at };
+		const k = gotKey(pid, issue), have = got.get(k), at = checkoutFor(feeds.get(pid), viewOf(pid));
+		const same = !("path" in at) || have?.path === at.path;
+		if (have && have.updated === row?.updated && !have.held && same) return;
+		const keep = same ? have : undefined; // what another checkout answered isn't this one's
+		const entry: Got = { updated: row?.updated, path: "path" in at ? at.path : have?.path ?? null, detail: keep?.detail ?? null, detailError: null, findings: keep?.findings ?? null, findingsError: null, held: "why" in at };
 		got.set(k, entry);
 		if ("why" in at) { entry.detailError = at.why; return; }
 		const ops = opsFor(at);
-		void ops.detail(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.detail = x.detail; else entry.detailError = x.error; redraw(); });
-		void ops.findings(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.findings = x.findings; else entry.findingsError = x.error; redraw(); });
+		// a refusal drops what an earlier read kept, so the inspector says why instead of showing it as current
+		void ops.detail(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.detail = x.detail; else { entry.detail = null; entry.detailError = x.error; } redraw(); });
+		void ops.findings(issue).then((x) => { if (got.get(k) !== entry) return; if (x.ok) entry.findings = x.findings; else { entry.findings = null; entry.findingsError = x.error; } redraw(); });
 	}
 	function inspectorBlocks(page: ProjectPage, iv: ShellIssues | null, issue: string | null): Block[] {
 		if (!iv || !issue) return [];

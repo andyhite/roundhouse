@@ -417,6 +417,33 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(await t.exited).toBe(0);
 	}, 60_000);
 
+	test("reads the command refused at a swapped path are read afresh once the project is relocated, with no edit to the issue", async () => {
+		const w = await world(), t = await w.open(140, 42);
+		await t.waitFor("Window restoration");
+		// another project now sits where ballast's view says its checkout is, before any issue is read
+		const other = join(w.home, "other");
+		mkdirSync(other);
+		await w.repoOf(other, OTHER);
+		await w.member({ path: other });
+		const before = t.line(" issues");
+		await w.drop("chk"); // an issue leaving in the next read shows the view has the new path
+		await t.waitFor(() => t.line(" issues") !== before);
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		await t.waitFor("again. Nothing was read or changed."); // the CLI's refusal, wrapped in the inspector
+		expect(t.screen()).toContain(`/other is project ${OTHER.slice(0, 14)}`);
+		expect(t.screen()).not.toContain("Which window wins?");
+		// ballast's checkout moved; only the registry changes: the issue is neither posted to nor edited
+		const moved = join(w.home, "ballast-moved");
+		renameSync(w.repo, moved);
+		await w.member({ path: moved });
+		await t.waitFor("Which window wins?"); // read afresh at the new path
+		expect(t.screen()).not.toContain("Nothing was read or changed.");
+		expect(w.kata.read().writes).toEqual([]);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
+
 	test("Queue, Runs and Needs you: each dialog runs the real command on what it showed, and a refusal keeps it and its draft", async () => {
 		const w = await world({ work: true }), t = await w.open(140, 42);
 		await t.waitFor("3 of 3 regular slots busy · 1 manual worker"); // the Run's session is counted apart from the regular slots
