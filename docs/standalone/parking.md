@@ -122,3 +122,15 @@ the CLI.
   as shown above.
 - Ask Tern for items 1 to 5. Then rerun `test/integration/park-probe.js`, and gate parked workers on every `GAP` line
   turning `PASS`.
+
+## S09: the Tern host on a real Tern
+
+`bun test/integration/host-probe.js [--keep]` (about 30 s) drives `src/integrations/tern-host.ts` itself on an isolated
+daemon, as the loop does: launch, label, peek, transcript, steer, a question and its native answer, a park by hand and
+the `roundhouse://focus` reveal, a closed window, a missing window key, a dead pane, a stopped daemon and a restart
+through this checkout's reopen filter. It links this checkout and `test/tern/park-probe` into that daemon only.
+
+- `TERN_WINDOW_KEY` and `TERN_PANE` only pick a default window: a key no window has falls back to the first window's
+  sessions. Only `--window KEY` refuses ("no window has key K"), so the host names its key on every call.
+- What only a window does needs a window that draws. With the screen locked, a window takes in none of the daemon's
+  sessions, and the probe reports those cases N/A.
