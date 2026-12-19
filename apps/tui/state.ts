@@ -16,11 +16,19 @@
 // the Nav, across selection changes, pages, dialogs closed and refusals, until a post of that very revision succeeds.
 // Each submission has its own number: its answer acts only on the dialog still waiting on that number, never on one
 // opened since.
+// The session overlay (nav.session) sits over either page: one agent session of a project, opened with i on a session
+// (a Dashboard session row, a Project's issue with a running session, a History attempt) or with w on the next one
+// waiting on you. It shows the session's details, its transcript, and its own actions, each offered only when `agent
+// show` gives a command for it (./agents.ts): a steer (its draft kept per attempt until a post of that revision
+// succeeds) bound to the generation shown, a permission bound to the exact request and generation shown, a reveal. Its
+// edits settle through settledAgent like a dialog's; none is a Kata answer.
 import { browse0, groupsFor, LAYOUTS, SORTS, CLOSED, type Browse, type ViewOpts } from "./browser.ts";
 import { SORTS as COLUMNS, addDialog, findDialog, scrolled, type Dialog as DashDialog, type Op, type Sheet, type Sort } from "./dashboard.ts";
 import { TABS, type PubField, type Tab } from "./inspector.ts";
 import { oneLine } from "./text.ts";
 import type { RunOp } from "./ops.ts";
+import type { ApprovalScope } from "../../src/integrations/omp-rpc.ts";
+import { permitChoices, type AgentInfo, type SessionRef } from "./agents.ts";
 
 export type Region = "projects" | "needs" | "activity" | "issues" | "queue" | "detail";
 export type Dest = "issues" | "queue" | "needs"; // a Project page's lists, each its own region
@@ -53,7 +61,16 @@ export type Page = DashboardPage | ProjectPage;
 export interface Draft { text: string; reply: string | null; rev: number }
 // dialog: the Dashboard's one dialog (./dashboard.ts: a project's actions, All loops, Add, Set up, Find)
 // seq: the last number handed to a submission or a draft change. pages never empty.
-export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draft>; dialog: DashDialog | null; seq: number }
+// session: the session overlay (see above), over whichever page is on top
+export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draft>; dialog: DashDialog | null; seq: number; session: Overlay | null }
+// The session overlay. busy: its running edit's number; error: why the last was refused (the draft kept); note: what
+// the last one did. A steer keeps the generation it was opened on, a permission the request and generation shown.
+export type Overlay = SessionRef & { busy: number | null; error: string | null; note: string | null } & (
+	| { mode: "details" }
+	| { mode: "transcript" }
+	| { mode: "steer"; generation: string | null; focus: "text" | "send" | "cancel" }
+	| { mode: "permit"; request: string; title: string | null; generation: string | null; choices: ApprovalScope[]; pick: number });
+export const overlay = (s: SessionRef): Overlay => ({ ...s, mode: "details", busy: null, error: null, note: null });
 
 // S04's width classes, recomputed on every resize, and the floor below which no layout is drawn.
 export type Width = "wide" | "mid" | "narrow";
@@ -66,11 +83,12 @@ export const project = (id: string, issue: string | null = null): ProjectPage =>
 	kind: "project", id, inspector: false, dest: "issues", region: "issues", sel: issue ? { issues: { key: issue, at: 0 } } : {},
 	browse: browse0(), find: false, tab: "issue", expanded: [], linking: null, dialog: null, notice: null,
 });
-export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null, seq: 0 });
+export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null, seq: 0, session: null });
 export const top = (nav: Nav): Page => nav.pages[nav.pages.length - 1];
 export const draftKey = (projectId: string, issue: string) => `${projectId}\t${issue}`;
 export const draftOf = (nav: Nav, projectId: string, issue: string): Draft => nav.drafts[draftKey(projectId, issue)] ?? { text: "", reply: null, rev: 0 };
 export const needDraft = (need: string) => `need:${need}`; // an answer's draft, keyed by its request beside the issues' own
+export const steerDraft = (attempt: string) => `steer:${attempt}`; // a steer's draft, keyed by its attempt
 
 // The regions a page shows at a width, in Tab order. A Project's Tree and List, its Queue and its Needs you sit beside
 // the inspector from 100 columns; narrower, and in Board and Graph (which take the whole width), the list shows alone
@@ -135,6 +153,8 @@ export interface Ctx {
 	move?: (key: string, delta: number) => Op | string; // reorder a project row: the op, or why not
 	finds?: (text: string) => { id: string; issue: string | null }[]; // Find's results, in order: what each opens
 	sheet?: (d: DashDialog) => Sheet; // how the open Dashboard dialog is laid out on the screen now
+	session?: () => SessionRef | { why: string }; // the session i opens here (the selected row's, issue's or attempt's), or why none
+	agent?: (project: string, attempt: string) => AgentInfo | null; // its `agent show` as last read, null until read
 }
 // An edit the app runs for a Project page (./ops.ts), whose answer it hands back to settled() with its submission's
 // number (sent); rev: the draft revision it sends, the only one its success clears.
@@ -148,7 +168,13 @@ export type Edit =
 	| { kind: "boost"; sent: number; project: string; mode: "batch" | "keep"; expect: string; plan: string; owner: string; to: number }
 	| { kind: "reply"; sent: number; project: string; need: string; issue: string; text: string; hold: string | null; rev: number }
 	| { kind: "approve"; sent: number; project: string; need: string; issue: string; digest: string | null; reject: string | null; rev: number };
-export type Effect = Edit | { kind: "labels"; project: string };
+// An edit of the session overlay, settled by settledAgent.
+export type AgentEdit =
+	| { kind: "steer"; sent: number; project: string; attempt: string; issue: string; generation: string | null; text: string; rev: number }
+	| { kind: "permit"; sent: number; project: string; attempt: string; issue: string; request: string; choice: ApprovalScope; generation: string | null }
+	| { kind: "reveal"; sent: number; project: string; attempt: string; issue: string };
+// nextAgent: go to the next session waiting on you (the app lists them: `agent list --waiting`, ./agents.ts nextWaiting)
+export type Effect = Edit | AgentEdit | { kind: "labels"; project: string } | { kind: "nextAgent" };
 // quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an edit to
 // run; op: a loop action to send (./actions.ts); notice: a line to show.
 export type Scroll = { lines: number } | { pages: number } | "start" | "end";
@@ -206,15 +232,111 @@ function inDialog(nav: Nav, d: DashDialog, key: Key, ctx: Ctx): Outcome {
 	return text !== null ? { nav: set({ ...d, text: d.text + oneLine(text), at: 0 }) } : { nav };
 }
 
+// The session overlay's keys (all but Ctrl-C). Details: t transcript, s steer, p permit or deny, o reveal, w the next
+// waiting session, Esc closes; each action only where `agent show` gives it a command (else why, nothing sent). The
+// transcript scrolls (End follows its end again); Esc returns to the details. Steer and permit are dialogs of their own:
+// Esc returns to the details, the draft kept.
+function inSession(nav: Nav, o: Overlay, key: Key, ctx: Ctx): Outcome {
+	const set = (x: Overlay | null): Nav => ({ ...nav, session: x });
+	const base = { project: o.project, attempt: o.attempt, issue: o.issue, busy: null, error: null, note: null };
+	const details = (x: Partial<Overlay> = {}): Outcome => ({ nav: set({ ...base, ...x, mode: "details" }) });
+	if (o.busy !== null) return key.name === "escape" ? { nav: set(null) } : { nav };
+	const a = ctx.agent?.(o.project, o.attempt) ?? null, s = key.sequence, step = MOVES[key.name], sent = nav.seq + 1;
+	const busy = (effect: AgentEdit): Outcome => ({ nav: { ...set({ ...o, busy: sent, error: null, note: null }), seq: sent }, effect });
+	const why = (x: { command: string | null; why: string | null } | undefined) => (a ? x?.why ?? "" : "Its details are still being read: try again in a moment.");
+	switch (o.mode) {
+		case "details": {
+			if (key.name === "escape") return { nav: set(null) };
+			if (step !== undefined) return { nav, scroll: scrollOf(step) };
+			if (s === "w") return { nav, effect: { kind: "nextAgent" } };
+			if (s === "t") return { nav: set({ ...base, mode: "transcript" }), scroll: "end" };
+			if (s === "s") {
+				const x = a?.actions.steer;
+				return a && x?.command ? { nav: set({ ...base, mode: "steer", generation: a.generation, focus: "text" }) } : details({ error: `Steer: ${why(x)}` });
+			}
+			if (s === "p") {
+				const x = a?.actions.permission, r = a?.requests?.[0];
+				if (!a || !x?.command) return details({ error: `Permit or deny: ${why(x)}` });
+				if (!r) return details({ error: "Permit or deny: its request isn't named yet: try again once its details are read again." });
+				const choices = permitChoices(r);
+				if (!choices.length) return details({ error: `Permit or deny: request ${r.id}'s options aren't a form whose scope is known, so none is chosen for it.` });
+				return { nav: set({ ...base, mode: "permit", request: r.id, title: r.title, generation: a.generation, choices, pick: 0 }) };
+			}
+			if (s === "o") {
+				const x = a?.actions.reveal;
+				return a && x?.command ? busy({ kind: "reveal", sent, project: o.project, attempt: o.attempt, issue: o.issue }) : details({ error: `Reveal: ${why(x)}` });
+			}
+			return { nav };
+		}
+		case "transcript":
+			if (key.name === "escape") return details();
+			return step !== undefined ? { nav, scroll: scrollOf(step) } : { nav };
+		case "steer": {
+			if (key.name === "escape") return details();
+			const dk = draftKey(o.project, steerDraft(o.attempt)), draft = draftOf(nav, o.project, steerDraft(o.attempt));
+			if (key.name === "tab") return { nav: set({ ...o, focus: cycle(["text", "send", "cancel"] as const, o.focus, key.shift ? -1 : 1) }) };
+			if (o.focus === "text") {
+				const text = typed(key);
+				const edit = (t: string): Outcome => ({ nav: { ...set({ ...o, error: null }), seq: sent, drafts: { ...nav.drafts, [dk]: { ...draft, text: t, rev: sent } } } });
+				if (key.name === "return") return edit(`${draft.text}\n`);
+				if (key.name === "backspace") return edit(chopped(draft.text));
+				return text !== null ? edit(draft.text + text.replace(/\r\n?/g, "\n")) : { nav };
+			}
+			if (key.name !== "return") return { nav };
+			if (o.focus === "cancel") return details();
+			if (!draft.text.trim()) return { nav: set({ ...o, error: "Write something first: an empty message isn't sent." }) };
+			// a question or approval opened since: refused here too, the draft kept (the command refuses it as well)
+			const x = a?.actions.steer;
+			if (!x?.command) return { nav: set({ ...o, error: `${why(x)} Nothing was sent; your draft is kept.` }) };
+			return busy({ kind: "steer", sent, project: o.project, attempt: o.attempt, issue: o.issue, generation: o.generation, text: draft.text, rev: draft.rev });
+		}
+		case "permit": {
+			if (key.name === "escape") return details();
+			if (key.name === "tab" || key.name === "down" || key.name === "up" || key.name === "left" || key.name === "right") {
+				const by = key.name === "up" || key.name === "left" || key.shift ? -1 : 1;
+				return { nav: set({ ...o, pick: (o.pick + by + o.choices.length) % o.choices.length }) };
+			}
+			const choice = o.choices[o.pick];
+			if (key.name !== "return" || !choice) return { nav };
+			return busy({ kind: "permit", sent, project: o.project, attempt: o.attempt, issue: o.issue, request: o.request, choice, generation: o.generation });
+		}
+	}
+}
+
+// An overlay edit's answer goes to the overlay waiting on its submission: done returns it to the details with what it
+// did, a refusal keeps it (and a steer's draft) with why. A steer's draft goes only if it is still the revision sent.
+// With that overlay gone, the answer is a notice naming the edit.
+export function settledAgent(nav: Nav, e: AgentEdit, result: { ok: true; message: string } | { ok: false; error: string }): { nav: Nav; notice?: string } {
+	let drafts = nav.drafts;
+	const dk = e.kind === "steer" ? draftKey(e.project, steerDraft(e.attempt)) : null;
+	if (dk && result.ok && e.kind === "steer" && drafts[dk]?.rev === e.rev) {
+		const { [dk]: _gone, ...rest } = drafts;
+		drafts = rest;
+	}
+	const o = nav.session;
+	if (o?.busy !== e.sent) {
+		const what = e.kind === "steer" ? `Steering ${e.issue}'s agent` : e.kind === "permit" ? `Deciding ${e.issue}'s request ${e.request}` : `Revealing ${e.issue}'s session`;
+		return { nav: { ...nav, drafts }, notice: result.ok ? result.message : `${what} failed: ${result.error}${dk && drafts[dk] ? " (your draft is kept)" : ""}` };
+	}
+	if (result.ok) return { nav: { ...nav, drafts, session: { project: o.project, attempt: o.attempt, issue: o.issue, mode: "details", busy: null, error: null, note: result.message } } };
+	return { nav: { ...nav, drafts, session: { ...o, busy: null, error: result.error } } };
+}
+
 export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	const page = top(nav), region = focus(page, ctx.width);
 	const put = (p: Page): Nav => ({ ...nav, pages: [...nav.pages.slice(0, -1), p] });
 	if (key.ctrl && key.name === "c") return { nav, quit: true };
+	if (nav.session) return inSession(nav, nav.session, key, ctx);
 	if (nav.dialog) return inDialog(nav, nav.dialog, key, ctx);
 	if (page.kind === "project" && ctx.project && (page.dialog || page.find)) return projectModal(nav, page, key, ctx.project, put);
 	if (key.name === "q") return { nav, quit: true };
 	if (key.sequence === "?") return { nav: { ...nav, help: !nav.help } };
 	if (nav.help) return { nav: key.name === "escape" ? { ...nav, help: false } : nav };
+	if (key.sequence === "i" && ctx.session) {
+		const s = ctx.session();
+		return "why" in s ? { nav, notice: s.why } : { nav: { ...nav, session: overlay(s) } };
+	}
+	if (key.sequence === "w") return { nav, effect: { kind: "nextAgent" } };
 	if (page.kind === "project" && ctx.project) {
 		const out = projectKey(nav, { ...page, notice: null }, region, key, ctx, ctx.project, put);
 		if (out) return out;

@@ -1,0 +1,121 @@
+// The session overlay without a terminal (apps/tui/agents.ts, state.ts's overlay keys and settledAgent, ops.ts's agent
+// commands): each action is offered only where `agent show` gives it a command, a steer keeps the generation it was
+// opened on and its draft through a refusal, a permission carries the exact request and generation shown, a transcript
+// read starts at the last cursor, and the next waiting agent is the one after the session shown.
+import { describe, expect, test } from "bun:test";
+import { agentOf, nextWaiting, permitChoices } from "../../../apps/tui/agents.ts";
+import { issueOps } from "../../../apps/tui/ops.ts";
+import { dashboard, draftOf, press, settledAgent, start, steerDraft } from "../../../apps/tui/state.ts";
+
+const P = "11111111-1111-4111-8111-111111111111";
+const OPTIONS = ["Approve", "Approve bash for this session", "Deny"];
+const act = (command) => ({ command });
+const no = (why, unsupported) => ({ why, ...(unsupported ? { unsupported } : {}) });
+// agent show --json as src/integrations/agent-command.ts answers it
+const shown = (over = {}) => ({
+	attempt: "r1", issue: "a1", title: "a1 title", role: "generator", run: "running", host: "headless", instance: "local", handle: "tok",
+	state: "working", since: null, tool: null, cost: 0.5, generation: "g1", question: null, permission: false, transcript: "/s/x.jsonl", handoff: null,
+	actions: { transcript: act("roundhouse agent transcript r1 --follow"), steer: act("roundhouse agent steer r1 --generation g1 -m <text>"), answer: no("it isn't asking a question"),
+		permission: no("no permission is pending"), reveal: no("a headless session has no native view: read its transcript", true) },
+	...over,
+});
+const ctx = (agent) => ({ width: "wide", keys: () => [], open: () => null, session: () => ({ project: P, attempt: "r1", issue: "a1" }), agent: () => (agent ? agentOf(agent) : null) });
+const keys = (nav, list, c) => list.reduce((n, k) => press(n, typeof k === "string" ? (k.length === 1 ? { name: k, sequence: k } : { name: k }) : k, c).nav, nav);
+
+describe("the session overlay's actions", () => {
+	test("i opens the details; Esc closes; an action with no command says why and sends nothing", () => {
+		const c = ctx(shown({ state: "waiting_input", question: "c1", actions: { ...shown().actions, steer: no("it is asking a question: answer it, a message isn't an answer") } }));
+		let nav = keys(start(dashboard()), ["i"], c);
+		expect(nav.session).toMatchObject({ project: P, attempt: "r1", mode: "details" });
+		const out = press(nav, { name: "s", sequence: "s" }, c);
+		expect([out.effect, out.nav.session.mode, out.nav.session.error]).toEqual([undefined, "details", "Steer: it is asking a question: answer it, a message isn't an answer"]);
+		const reveal = press(nav, { name: "o", sequence: "o" }, c);
+		expect([reveal.effect, reveal.nav.session.error]).toEqual([undefined, "Reveal: a headless session has no native view: read its transcript"]);
+		nav = keys(nav, ["escape"], c);
+		expect(nav.session).toBeNull();
+		// i where no session is selected says why, opening nothing
+		expect(press(start(dashboard()), { name: "i", sequence: "i" }, { ...c, session: () => ({ why: "Select a session first." }) })).toMatchObject({ notice: "Select a session first.", nav: { session: null } });
+	});
+
+	test("a steer is bound to the generation it opened on, keeps its draft through a refusal, and is refused here once a question opens", () => {
+		let c = ctx(shown());
+		let nav = keys(start(dashboard()), ["i", "s", "h", "i", "tab"], c);
+		expect(nav.session).toMatchObject({ mode: "steer", generation: "g1", focus: "send" });
+		// relaunched since (the overlay re-read g2): the steer still carries g1, so the command refuses it
+		c = ctx(shown({ generation: "g2" }));
+		const out = press(nav, { name: "return" }, c);
+		expect(out.effect).toMatchObject({ kind: "steer", project: P, attempt: "r1", generation: "g1", text: "hi" });
+		const refused = settledAgent(out.nav, out.effect, { ok: false, error: "a1's omp was relaunched (generation g2 now, not g1): look at it again. Nothing was sent." });
+		expect(refused.nav.session).toMatchObject({ mode: "steer", busy: null, error: "a1's omp was relaunched (generation g2 now, not g1): look at it again. Nothing was sent." });
+		expect(draftOf(refused.nav, P, steerDraft("r1")).text).toBe("hi");
+		// a question opened since: Send is refused before anything is sent, the draft kept
+		const asked = ctx(shown({ question: "c1", actions: { ...shown().actions, steer: no("it is asking a question: answer it, a message isn't an answer") } }));
+		const held = press(refused.nav, { name: "return" }, asked);
+		expect([held.effect, held.nav.session.error]).toEqual([undefined, "it is asking a question: answer it, a message isn't an answer Nothing was sent; your draft is kept."]);
+		// sent: the draft goes, the overlay returns to the details saying so
+		nav = press(refused.nav, { name: "return" }, ctx(shown())).nav;
+		const done = settledAgent(nav, { ...out.effect, sent: nav.session.busy, rev: draftOf(nav, P, steerDraft("r1")).rev }, { ok: true, message: "Sent to a1's agent." });
+		expect([done.nav.session.mode, done.nav.session.note, draftOf(done.nav, P, steerDraft("r1")).text]).toEqual(["details", "Sent to a1's agent.", ""]);
+	});
+
+	test("a permission is sent against the request and generation shown, with only the choices its form offers", () => {
+		const waiting = shown({ state: "waiting_approval", permission: true, requests: [{ id: "p1", title: "Allow tool: bash", options: OPTIONS }],
+			actions: { ...shown().actions, steer: no("a permission is pending: decide it first"), permission: act("roundhouse agent permission r1 --request p1 --generation g1 --allow-once|--allow-session|--deny") } });
+		const c = ctx(waiting);
+		let nav = keys(start(dashboard()), ["i", "p"], c);
+		expect(nav.session).toMatchObject({ mode: "permit", request: "p1", generation: "g1", choices: ["allow-once", "allow-session", "deny"] });
+		nav = keys(nav, ["down", "down"], c);
+		expect(press(nav, { name: "return" }, c).effect).toMatchObject({ kind: "permit", request: "p1", choice: "deny", generation: "g1" });
+		// a Tern session's approvals are decided in its tab: unsupported, nothing sent
+		const tern = ctx(shown({ host: "tern", actions: { ...shown().actions, permission: no("its tool approvals are decided in its Tern tab (roundhouse agent open)", true) } }));
+		expect(press(keys(start(dashboard()), ["i"], tern), { name: "p", sequence: "p" }, tern).nav.session.error).toBe("Permit or deny: its tool approvals are decided in its Tern tab (roundhouse agent open)");
+		// options in no known form: nothing is chosen for it
+		expect(permitChoices({ id: "p2", title: null, options: ["Approve Once", "Always Approve"] })).toEqual([]);
+		expect(permitChoices({ id: "p3", title: null, options: ["Deny", "Approve"] })).toEqual(["allow-once", "deny"]);
+	});
+
+	test("the next waiting agent is the one after the session shown, wrapping; none says so", () => {
+		const a = { project: "p", attempt: "r1", issue: "a1" }, b = { project: "p", attempt: "r2", issue: "a2" }, c = { project: "q", attempt: "r1", issue: "b1" };
+		expect(nextWaiting([], null)).toBeNull();
+		expect(nextWaiting([a, b, c], null)).toEqual(a);
+		expect(nextWaiting([a, b, c], a)).toEqual(b);
+		expect(nextWaiting([a, b, c], { project: "q", attempt: "r1" })).toEqual(a); // same attempt id, another project's: told apart
+		expect(nextWaiting([b], b)).toEqual(b);
+		expect(press(start(dashboard()), { name: "w", sequence: "w" }, ctx(null)).effect).toEqual({ kind: "nextAgent" });
+	});
+
+	test("agent show's answer is narrowed: a malformed one is refused, never cast", () => {
+		expect(agentOf(shown())).toMatchObject({ attempt: "r1", host: "headless", transcript: true, actions: { reveal: { command: null, unsupported: true } } });
+		expect(agentOf({ ...shown(), actions: { ...shown().actions, steer: 3 } })).toBeNull();
+		expect(agentOf({ ...shown(), requests: [{ title: "no id" }] })).toBeNull();
+	});
+});
+
+describe("the agent commands the overlay runs", () => {
+	const fake = (answer) => {
+		const calls = [];
+		return { calls, ops: issueOps({ run: async (cmd) => { calls.push(cmd.slice(1)); return { code: 0, signal: null, out: "", err: "", timedOut: false, ...answer(cmd) }; }, cwd: "/p", project: P, env: {}, roundhouse: ["rh"] }) };
+	};
+
+	test("each is bound to the project's checkout and carries what was shown", async () => {
+		const { calls, ops } = fake(() => ({ out: "Sent." }));
+		await ops.agentSteer("r1", "g1", "run the tests");
+		await ops.agentPermit("r1", "p1", "allow-session", "g1");
+		await ops.agentOpen("r1");
+		expect(calls).toEqual([
+			["agent", "steer", "r1", "--generation", "g1", "--checkout", P, "-m", "run the tests"],
+			["agent", "permission", "r1", "--request", "p1", "--allow-session", "--generation", "g1", "--checkout", P],
+			["agent", "open", "r1", "--checkout", P],
+		]);
+	});
+
+	test("a transcript read starts at the cursor given and ends at the last one, so nothing is read twice", async () => {
+		const line = (cursor, text) => JSON.stringify({ cursor, at: "2026-01-01T00:00:01.000Z", kind: "assistant", text });
+		const { calls, ops } = fake(() => ({ out: `${line(40, "one")}\n${line(90, "two")}\n`, err: "--from 120 continues after this.\n" }));
+		const r = await ops.agentTranscript("r1", 10);
+		expect(calls[0]).toEqual(["agent", "transcript", "r1", "--from", "10", "--json", "--checkout", P]);
+		expect(r).toEqual({ ok: true, transcript: { lines: ["00:00:01 agent: one", "00:00:01 agent: two"], next: 120 } });
+		const refused = await fake(() => ({ code: 1, err: "a1's agent has no transcript yet.\n" })).ops.agentTranscript("r1", 0);
+		expect(refused).toEqual({ ok: false, error: "a1's agent has no transcript yet." });
+	});
+});

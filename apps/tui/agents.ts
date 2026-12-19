@@ -1,0 +1,108 @@
+// One agent session as the terminal views show it (no OpenTUI): what `roundhouse agent show <attempt> --json` answers
+// (src/integrations/agent-command.ts Agent), narrowed; its transcript entries (`agent transcript --json`) as lines; the
+// session overlay's details; and which session the next-waiting key goes to. Every action the overlay offers is the one
+// `agent show` gives a command for, sent through that CLI (./ops.ts), which checks it again: nothing is decided here
+// that the command doesn't decide too. Agent and transcript text is untrusted: it is drawn as text.
+import { isRecord } from "../../src/runtime/files.ts";
+import { approvalScopes, type ApprovalScope } from "../../src/integrations/omp-rpc.ts";
+import type { Attempt } from "./ops.ts";
+
+// command: what runs it now; else why not, and unsupported when its host never can.
+export interface AgentAction { command: string | null; why: string | null; unsupported: boolean }
+export const ACTIONS = ["transcript", "steer", "answer", "permission", "reveal"] as const;
+export type ActionName = (typeof ACTIONS)[number];
+export interface AgentRequest { id: string; title: string | null; options: string[] }
+export interface AgentHandoff { message: string | null; blocker: string | null; status: string | null; commit: string | null }
+export interface AgentInfo {
+	attempt: string; issue: string; title: string; role: string; run: string; host: string; instance: string | null;
+	state: string | null; since: string | null; tool: string | null; cost: number | null; generation: string | null;
+	question: string | null; permission: boolean; requests: AgentRequest[] | null; transcript: boolean;
+	handoff: AgentHandoff | null; actions: Record<ActionName, AgentAction>;
+}
+
+const str = (v: unknown): v is string => typeof v === "string";
+const nstr = (v: unknown): string | null => (str(v) ? v : null);
+const action = (v: unknown): AgentAction | null => !isRecord(v) ? null
+	: str(v.command) ? { command: v.command, why: null, unsupported: false }
+	: str(v.why) ? { command: null, why: v.why, unsupported: v.unsupported === true } : null;
+const request = (v: unknown): AgentRequest | null => (isRecord(v) && str(v.id) ? { id: v.id, title: nstr(v.title), options: Array.isArray(v.options) ? v.options.filter(str) : [] } : null);
+
+// One `agent show --json` (or `agent list --json` element), or null when it isn't one.
+export function agentOf(v: unknown): AgentInfo | null {
+	if (!isRecord(v) || !str(v.attempt) || !str(v.issue) || !str(v.role) || !str(v.run) || !str(v.host) || !isRecord(v.actions)) return null;
+	const acts = v.actions, [transcript, steer, answer, permission, reveal] = ACTIONS.map((k) => action(acts[k]));
+	if (!transcript || !steer || !answer || !permission || !reveal) return null;
+	let requests: AgentRequest[] | null = null;
+	if (Array.isArray(v.requests)) {
+		requests = [];
+		for (const x of v.requests) { const r = request(x); if (!r) return null; requests.push(r); }
+	}
+	const h = isRecord(v.handoff) ? v.handoff : null;
+	return {
+		attempt: v.attempt, issue: v.issue, title: nstr(v.title) ?? "", role: v.role, run: v.run, host: v.host, instance: nstr(v.instance),
+		state: nstr(v.state), since: nstr(v.since), tool: nstr(v.tool), cost: typeof v.cost === "number" && Number.isFinite(v.cost) ? v.cost : null,
+		generation: nstr(v.generation), question: nstr(v.question), permission: v.permission === true, requests, transcript: str(v.transcript),
+		handoff: h && { message: nstr(h.message), blocker: nstr(h.blocker), status: nstr(h.status), commit: nstr(h.commit) },
+		actions: { transcript, steer, answer, permission, reveal },
+	};
+}
+
+// A transcript line from `agent transcript --json` ({ cursor, at, kind, … }): its cursor and the text drawn, or null.
+export function transcriptLine(v: unknown): { cursor: number; text: string } | null {
+	if (!isRecord(v) || typeof v.cursor !== "number" || !Number.isSafeInteger(v.cursor)) return null;
+	const at = str(v.at) ? `${v.at.slice(11, 19)} ` : "";
+	const text = v.kind === "tool" && str(v.name) ? `${at}→ ${v.name}${str(v.target) && v.target ? ` ${v.target}` : ""}`
+		: v.kind === "result" ? `${at}← ${nstr(v.name) ?? "tool"} ${v.ok === true ? "ok" : `failed: ${nstr(v.note) ?? ""}`}`
+		: (v.kind === "user" || v.kind === "assistant") && str(v.text) ? `${at}${v.kind === "user" ? "user" : "agent"}: ${v.text.trimEnd()}`
+		: null;
+	return text === null ? null : { cursor: v.cursor, text };
+}
+
+// The choices a permission may send for the request shown (omp's own form, src/integrations/omp-rpc.ts approvalScopes),
+// in the order the CLI takes them; [] when its options aren't that form, so nothing is chosen for it.
+export function permitChoices(r: AgentRequest): ApprovalScope[] {
+	const offered = approvalScopes(r.options);
+	return offered ? (["allow-once", "allow-session", "deny"] as const).filter((c) => offered.has(c)) : [];
+}
+export const CHOICE_LABEL: Record<ApprovalScope, string> = { "allow-once": "Allow once", "allow-session": "Allow for this session", deny: "Deny" };
+
+const money = (n: number) => `$${n.toFixed(2)}`;
+// The overlay's details: the session, what it waits on, its recorded handoff, the issue's attempts (history: the
+// issue's `issue <id> --json` history, null until read) and each action, its key and command, or why not.
+export function detailLines(a: AgentInfo, history: Attempt[] | null): { text: string; style?: "head" | "muted" | "warn" | "ok" }[] {
+	const ended = a.run === "done";
+	const out: { text: string; style?: "head" | "muted" | "warn" | "ok" }[] = [
+		{ text: `${a.issue}${a.title ? ` · ${a.title}` : ""}`, style: "head" },
+		{ text: [a.role, `attempt ${a.attempt}`, `host ${a.host}${a.instance ? ` (${a.instance})` : ""}`].join(" · ") },
+		{ text: [ended ? "ended" : `state ${a.state ?? "unknown"}${a.since ? ` since ${a.since}` : ""}`, a.tool && `tool ${a.tool}`,
+			a.generation && `generation ${a.generation}`, a.cost === null ? "cost unknown" : money(a.cost)].filter(Boolean).join(" · ") },
+	];
+	if (a.question) out.push({ text: `It asks you a question (${a.question}): answer it from Needs you; a steer isn't an answer.`, style: "warn" });
+	if (a.permission) out.push({ text: a.requests?.length ? `It waits for a tool approval: ${a.requests.map((r) => `${r.id}${r.title ? ` (${r.title.split("\n").join(" · ")})` : ""}`).join(", ")}` : "It waits for a tool approval.", style: "warn" });
+	if (a.handoff) {
+		const h = a.handoff;
+		out.push({ text: "Handoff (recorded)", style: "head" });
+		out.push({ text: [h.message ?? "no message", h.status && `status ${h.status}`, h.commit && `commit ${h.commit.slice(0, 12)}`].filter(Boolean).join(" · ") });
+		if (h.blocker) out.push({ text: `blocker: ${h.blocker}`, style: "warn" });
+	}
+	out.push({ text: `History of ${a.issue}`, style: "head" });
+	if (!history) out.push({ text: "Reading…", style: "muted" });
+	else if (!history.length) out.push({ text: "No attempt recorded yet.", style: "muted" });
+	else for (const h of history) out.push({ text: `${h.run === a.attempt ? "▸ " : "  "}${[h.label, h.outcome, h.running ? "running" : null, h.cost === null ? "cost unknown" : money(h.cost)].filter(Boolean).join(" · ")}`, ...(h.run === a.attempt ? {} : { style: "muted" as const }) });
+	out.push({ text: "Actions", style: "head" });
+	const keyOf: Record<ActionName, string> = { transcript: "t Transcript", steer: "s Steer", answer: "  Answer", permission: "p Permit or deny", reveal: "o Reveal" };
+	for (const k of ACTIONS) {
+		const x = a.actions[k];
+		out.push(x.command ? { text: `${keyOf[k]}: ${x.command}` } : { text: `${keyOf[k]}: ${x.unsupported ? "unsupported" : "unavailable"}: ${x.why ?? ""}`, style: "muted" });
+	}
+	return out;
+}
+
+export interface SessionRef { project: string; attempt: string; issue: string }
+// The next waiting session after current (in the order listed, wrapping), or null when none waits. current itself
+// when it is the only one.
+export function nextWaiting(waiting: SessionRef[], current: { project: string; attempt: string } | null): SessionRef | null {
+	if (!waiting.length) return null;
+	const at = current ? waiting.findIndex((w) => w.project === current.project && w.attempt === current.attempt) : -1;
+	return waiting[(at + 1) % waiting.length] ?? null;
+}

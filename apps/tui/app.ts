@@ -17,6 +17,10 @@
 // The Dashboard's dialogs send their loop actions (./actions.ts) through the daemon, and their outcome shows here as a
 // notice line and in every open client as the views change: no other notifier (no desktop notification, no terminal bell).
 // Nothing is sent by quitting: loops, Runs and sessions keep running.
+// The session overlay (state.ts nav.session) reads its session through `roundhouse agent show` (again every 2 s while it
+// runs) and the issue's history, and its transcript through `agent transcript --from <cursor>` (every second while it
+// runs and the transcript shows; a finished one once, to its end), in the session's project checkout, bound to the
+// project's id like every other command. Its steer, permission and reveal are those commands too.
 import { BoxRenderable, MarkdownRenderable, ScrollBoxRenderable, SyntaxStyle, TextRenderable, type CliRenderer, type KeyEvent, type Renderable } from "@opentui/core";
 import type { Connection } from "../../src/daemon/client.ts";
 import { short } from "../../src/runtime/time.ts";
@@ -24,14 +28,15 @@ import type { ShellIssues } from "../../src/tower/issues.ts";
 import type { ShellNeeds } from "../../src/tower/needs.ts";
 import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
+import { detailLines, nextWaiting, CHOICE_LABEL, type AgentInfo, type SessionRef } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
 import { activityRows, allDialog, cellsOf, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
-import { checkoutFor, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
+import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
 import {
-	beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, needDraft, press, reconcile, selected, selectedKey, settled, top, widthOf,
-	type Ctx, type Effect, type Nav, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
+	beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, widthOf,
+	type AgentEdit, type Ctx, type Effect, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
 import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
@@ -64,6 +69,7 @@ export const KEYS = [
 	["1 2 3", "Project: the Issues, the Queue (Runs, boost) or Needs you"],
 	["R  b  a", "the issue's Run (start or control); the capacity boost; answer a request"],
 	["L  d", "Graph: link two issues; remove a dependency"],
+	["i  w", "a session's details, transcript, steer, permit, reveal; the next agent waiting on you"],
 	["?", "show or hide these keys"],
 	["q  Ctrl-C", "quit: loops and sessions keep running"],
 ];
@@ -102,6 +108,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (finished) return;
 		finished = true;
 		for (const f of feeds.values()) f.stop();
+		clearInterval(tick);
 		r.destroy();
 		void r.closed.then(() => { if (message) process.stderr.write(`${message}\n`); resolve(code); });
 	};
@@ -135,6 +142,74 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	const dash = (): (Page & { kind: "dashboard" }) | null => { const p = nav.pages[0]; return p?.kind === "dashboard" ? p : null; };
 	const tableRows = () => { const d = dash(); return d ? rowsOf(views(), d.sort, d.folded) : []; };
 	const viewOf = (id: string): ProjectView | null => feeds.get(id)?.state?.projects.find((p) => p.id === id) ?? null;
+
+	// ── the session overlay's reads ──────────────────────────────────────────────────────────────────────────
+	// Any project's checkout: its own page's feed when one follows it, else the Dashboard's.
+	const atOf = (pid: string) => checkoutFor(feeds.get(pid) ?? feeds.get("dashboard"), viewOf(pid) ?? views().find((v) => v.id === pid) ?? null);
+	const sessionKey = (o: { project: string; attempt: string }) => `${o.project}\t${o.attempt}`;
+	// A session's last `agent show` (info) or why it couldn't be read, when, and the issue's attempts (history).
+	const agents = new Map<string, { info: AgentInfo | null; error: string | null; at: number; reading: boolean; history: Attempt[] | null }>();
+	// A transcript read so far: its lines, the cursor the next read starts at, and done once a finished one was read to its end.
+	const transcripts = new Map<string, { lines: string[]; next: number; reading: boolean; error: string | null; done: boolean }>();
+	let follows = true; // the transcript keeps to its end (End again after scrolling up)
+	function readAgent(o: SessionRef) {
+		const k = sessionKey(o), have = agents.get(k), at = atOf(o.project);
+		if (have?.reading || (have && (have.info?.run === "done" || Date.now() - have.at < 2_000))) return;
+		const entry = { info: have?.info ?? null, error: null as string | null, at: Date.now(), reading: true, history: have?.history ?? null };
+		agents.set(k, entry);
+		if ("why" in at) { entry.error = at.why; entry.reading = false; return; }
+		const ops = opsFor(at);
+		void ops.agentShow(o.attempt).then((x) => { entry.reading = false; entry.at = Date.now(); if (x.ok) entry.info = x.agent; else entry.error = x.error; redraw(); });
+		if (!entry.history) void ops.detail(o.issue).then((x) => { if (x.ok) { entry.history = x.detail.history?.attempts ?? []; redraw(); } });
+	}
+	// shortcut: keeps the last 2000 lines (older ones stay in the CLI's transcript), raise it if sessions need more on screen
+	function readTranscript(o: SessionRef) {
+		const k = sessionKey(o), t = transcripts.get(k) ?? { lines: [], next: 0, reading: false, error: null, done: false }, at = atOf(o.project);
+		transcripts.set(k, t);
+		if (t.reading || t.done) return;
+		if ("why" in at) { t.error = at.why; return; }
+		const ended = agents.get(k)?.info?.run === "done"; // read once more after it ended: that read reaches its end
+		t.reading = true;
+		void opsFor(at).agentTranscript(o.attempt, t.next).then((x) => {
+			t.reading = false;
+			if (x.ok) { t.lines = [...t.lines, ...x.transcript.lines].slice(-2_000); t.next = x.transcript.next; t.error = null; t.done = ended; }
+			else t.error = x.error;
+			redraw();
+		});
+	}
+	const tick = setInterval(guard(() => {
+		const o = nav.session;
+		if (!o) return;
+		readAgent(o);
+		if (o.mode === "transcript") readTranscript(o);
+	}), 1_000);
+	// w: the sessions waiting on you (this Project's, or every project's on the Dashboard), the next after the one shown.
+	function nextAgent() {
+		const page = top(nav), at0 = moved;
+		const pids = page.kind === "project" ? [page.id] : views().filter((v) => v.summary?.sessions.length).map((v) => v.id);
+		notice = "Looking for an agent waiting on you…";
+		void Promise.all(pids.map(async (pid) => {
+			const at = atOf(pid);
+			if ("why" in at) return [];
+			const x = await opsFor(at).agentWaiting();
+			return x.ok ? x.agents.map((a) => ({ project: pid, a })) : [];
+		})).then((lists) => guard(() => {
+			const all = lists.flat(), pick = nextWaiting(all.map(({ project, a }) => ({ project, attempt: a.attempt, issue: a.issue })), nav.session);
+			const a = pick && all.find((x) => x.project === pick.project && x.a.attempt === pick.attempt)?.a;
+			if (!pick || !a) notice = page.kind === "project" ? "No agent of this project is waiting on you." : "No agent is waiting on you.";
+			else {
+				// what it waits on, in the list's words; a key pressed since keeps its place, so this only says it
+				const what = `${a.issue}'s ${a.role} ${a.question ? `asks you a question (${a.question})` : "waits for a tool approval"}${all.length > 1 ? ` · ${all.length} waiting` : ""}`;
+				if (moved !== at0) notice = `Waiting on you: ${what}. Press w again to go to it.`;
+				else {
+					agents.set(sessionKey(pick), { info: a, error: null, at: 0, reading: false, history: agents.get(sessionKey(pick))?.history ?? null }); // shown now, read whole (its requests) at once
+					nav = { ...nav, session: overlay(pick) };
+					notice = `Next waiting agent: ${what}.`;
+				}
+			}
+			draw();
+		})());
+	}
 
 	// ── the Project page's model ─────────────────────────────────────────────────────────────────────────────
 	const rowOf = (iv: ShellIssues, issue: string): Row | null => iv.rows.find((x) => x.issue === issue) ?? null;
@@ -211,6 +286,25 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		return { pc, keys: (region) => (region === page.dest ? keys : region === "detail" ? detailKeys() : []) };
 	}
 	const dashView = (key: string) => views().find((v) => v.id === key.split("\t")[0]) ?? null;
+	// What i opens: the Dashboard's selected session row; on a Project, the History attempt selected in its inspector,
+	// else the selected issue's running session.
+	function sessionHere(width: Width): SessionRef | { why: string } {
+		const page = top(nav);
+		if (page.kind === "dashboard") {
+			const keys = tableRows().flatMap((x) => (x.key === null ? [] : [x.key])), k = selectedKey(page, focus(page, width), keys);
+			const x = focus(page, width) === "projects" ? tableRows().find((t) => t.key === k) : undefined;
+			return x?.kind === "session" && x.s.id.startsWith("run ") ? { project: x.v.id, attempt: x.s.id.slice(4), issue: x.s.issue } : { why: "Select a session (the rows under a project) first: i shows its details." };
+		}
+		const { issue, iv } = shown(page, width);
+		if (!issue) return { why: "Select an issue first: i shows its running session, or a History attempt's." };
+		if (focus(page, width) === "detail" && page.tab === "history") {
+			const sel = selectedKey(page, "detail", items(inspectorBlocks(page, iv, issue)));
+			const run = sel?.startsWith("attempt:") ? sel.slice(8) : null;
+			if (run && got.get(gotKey(page.id, issue))?.detail?.history?.attempts.some((a) => a.run === run)) return { project: page.id, attempt: run, issue };
+		}
+		const s = viewOf(page.id)?.summary?.sessions.find((x) => x.issue === issue && x.id.startsWith("run "));
+		return s ? { project: page.id, attempt: s.id.slice(4), issue } : { why: `No session of ${issue} is running: its History tab lists the earlier ones (select one, then i).` };
+	}
 	const ctx = (width: Width): Ctx => {
 		const page = top(nav), p = page.kind === "project" ? projectCtx(page, width) : null;
 		return {
@@ -232,12 +326,16 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			},
 			finds: (q) => found(views(), q).map(({ v, f }) => ({ id: v.id, issue: f.kind === "session" || f.kind === "issue" ? f.issue ?? null : null })),
 			sheet,
+			session: () => sessionHere(width),
+			agent: (pid, attempt) => agents.get(sessionKey({ project: pid, attempt }))?.info ?? null,
 			...(p ? { project: p.pc } : {}),
 		};
 	};
 
 	// ── edits ────────────────────────────────────────────────────────────────────────────────────────────────
 	function run(e: Effect) {
+		if (e.kind === "nextAgent") { nextAgent(); return; }
+		if (e.kind === "steer" || e.kind === "permit" || e.kind === "reveal") { runAgent(e); return; }
 		const at = checkoutFor(feeds.get(e.project), viewOf(e.project)), ops = "why" in at ? null : opsFor(at);
 		if (e.kind === "labels") { void ops?.labels().then((x) => { if (x.ok) { labelsOf.set(e.project, x.labels); redraw(); } }); return; }
 		const answer = (res: Result) => guard(() => {
@@ -261,6 +359,23 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			if (!Object.keys(changes).length) { answer({ ok: true, message: "Nothing to save: the choices are as they were." }); return; }
 			void ops.publication(e.issue, e.rev, changes).then(answer);
 		}
+	}
+	// A session overlay's edit, in its project's checkout; a done steer or permission reads the session again at once.
+	function runAgent(e: AgentEdit) {
+		const at = atOf(e.project);
+		const answer = (res: Result) => guard(() => {
+			const out = settledAgent(nav, e, res);
+			nav = out.nav;
+			if (out.notice) notice = out.notice;
+			const k = agents.get(sessionKey(e));
+			if (k) k.at = 0;
+			draw();
+		})();
+		if ("why" in at) { answer({ ok: false, error: at.why }); return; }
+		const ops = opsFor(at);
+		if (e.kind === "steer") void ops.agentSteer(e.attempt, e.generation, e.text).then(answer);
+		else if (e.kind === "permit") void ops.agentPermit(e.attempt, e.request, e.choice, e.generation).then(answer);
+		else void ops.agentOpen(e.attempt).then(answer);
 	}
 
 	// Sends op; its outcome is a notice or a dialog. Offline, nothing is sent: what a dialog showed can't be checked. A
@@ -711,20 +826,91 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		return sheet;
 	}
 
+	// The session overlay (state.ts Overlay), nearly the whole screen: details or the transcript scroll (the viewport the
+	// scroll keys move; the transcript keeps to its end while follows), a steer's field or a permission's choices.
+	function sessionBox(o: Overlay): { box: BoxRenderable; after: () => void } {
+		readAgent(o);
+		if (o.mode === "transcript") readTranscript(o);
+		const w = Math.min(100, r.width - 4), iw = w - 4, g = agents.get(sessionKey(o)), a = g?.info ?? null;
+		const head = { details: "Session", transcript: "Transcript", steer: "Steer", permit: "Permit or deny" }[o.mode];
+		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: 1, width: w, height: r.height - (notice ? 3 : 2), border: true, borderColor: C.accent,
+			backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${fit(`${head} · ${o.issue} · ${o.attempt}`, w - 6)} ` });
+		const add = (s: string, x: Record<string, unknown> = {}) => sheet.add(wrapped(freeText(s), x));
+		let after = () => {};
+		if (o.mode === "details" || o.mode === "transcript") {
+			const sc = scroller();
+			const put = (s: string, x: Record<string, unknown> = {}) => sc.add(wrapped(freeText(s), x));
+			if (o.mode === "details") {
+				if (!a) put(g?.error ?? "Reading…", g?.error ? { fg: C.warn } : { fg: C.muted });
+				else {
+					if (g?.error) put(`The last read failed (${g.error}); showing the one before.`, { fg: C.warn });
+					for (const l of detailLines(a, g?.history ?? null)) put(l.text, l.style === "head" ? { attributes: 1, marginTop: 1 } : tone(l.style));
+				}
+			} else {
+				const t = transcripts.get(sessionKey(o));
+				if (!t?.lines.length) put(t?.error ?? (t?.done ? "Nothing in its transcript yet." : "Reading…"), t?.error ? { fg: C.warn } : { fg: C.muted });
+				for (const l of t?.lines ?? []) put(l);
+				if (t?.lines.length && t.error) put(t.error, { fg: C.warn });
+			}
+			sheet.add(sc);
+			if (o.mode === "transcript") {
+				const t = transcripts.get(sessionKey(o));
+				add(a?.run === "done" ? (t?.done ? "Ended: read to its end." : "Ended: reading to its end…") : follows ? "Following: new lines appear at the end." : "Scrolled up: End follows the end again.", { fg: C.muted });
+			}
+			const key = `session\t${sessionKey(o)}\t${o.mode}`, prior = keep?.key === key ? keep : null, me = { box: sc, key, laid: false };
+			viewport = me;
+			if (!prior) pend = [];
+			after = () => {
+				if (prior) sc.scrollTo(prior.top);
+				keep = { key, top: prior?.top ?? 0, sel: null };
+				sc.afterLayout(() => {
+					if (viewport !== me) return;
+					me.laid = true;
+					for (const s of pend) scrollBox(sc, s);
+					pend = [];
+					if (o.mode === "transcript" && follows) sc.scrollTo(Infinity);
+					if (keep?.key === key) keep.top = sc.scrollTop;
+				});
+			};
+		} else if (o.mode === "steer") {
+			const dr = draftOf(nav, o.project, steerDraft(o.attempt));
+			add(`A message to ${o.issue}'s agent, for the run of its omp shown (generation ${o.generation ?? "unknown"}): a relaunched omp refuses it and nothing is sent. It isn't an answer: a question is answered from Needs you.`, { fg: C.muted });
+			if (a && !a.actions.steer.command) add(`Steer is unavailable now: ${a.actions.steer.why ?? ""}`, { fg: C.warn });
+			const field = box({ border: true, borderColor: o.focus === "text" ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1, marginTop: 1 });
+			field.add(wrapped(`${freeText(dr.text)}${o.focus === "text" ? "█" : ""}`));
+			sheet.add(field);
+			sheet.add(text(`${o.focus === "send" ? "▌[ Send ]" : " [ Send ]"}  ${o.focus === "cancel" ? "▌[ Cancel ]" : " [ Cancel ]"}`, { marginTop: 1 }));
+		} else {
+			add(`Request ${o.request}${o.title ? `: ${o.title}` : ""}`, { attributes: 1 });
+			add(`Decided for generation ${o.generation ?? "unknown"} of its omp: a relaunch, or this request decided or gone since, is refused and nothing is sent.`, { fg: C.muted });
+			if (a?.requests && !a.requests.some((x) => x.id === o.request)) add("This request isn't pending now: Esc, then p again.", { fg: C.warn });
+			o.choices.forEach((c, i) => sheet.add(text(`${i === o.pick ? "▌" : " "}[ ${CHOICE_LABEL[c]} ]`, { marginTop: i ? 0 : 1, ...(i === o.pick ? { bg: C.sel } : {}) })));
+		}
+		if (o.busy !== null) add("Working…", { fg: C.accent, marginTop: 1 });
+		if (o.note) add(o.note, { fg: C.ok });
+		if (o.error) add(o.error, { fg: C.warn });
+		const hint = o.mode === "details" ? "t transcript · s steer · p permit or deny · o reveal · w next waiting · ↑↓ scroll · Esc closes"
+			: o.mode === "transcript" ? "↑↓ PgUp PgDn Home scroll · End follows · Esc details"
+			: o.mode === "steer" ? "Enter new line · Tab buttons · Esc keeps the draft" : "↑↓ choose · Enter sends · Esc details";
+		sheet.add(text(fit(hint, iw), { fg: C.muted }));
+		return { box: sheet, after };
+	}
+
 	function footer(page: Page, width: Width): string {
-		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · a actions · A all loops · Space fold · s sort · / find · n add · ? keys · q quit";
+		if (nav.session) return "Esc closes the session · w next waiting agent";
+		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · i session · w waiting agent · a actions · A all loops · Space fold · s sort · / find · n add · ? keys · q quit";
 		const back = nav.pages.length > 1 ? " · Esc back" : "";
 		if (page.dialog) return "Esc closes the dialog";
 		if (page.find) return "type to search · Enter list · Esc clear";
 		const f = focus(page, width);
 		if (f === "detail") return page.dest === "needs" ? `↑↓ scroll · a or Enter answers${beside(page, width) ? " · Tab region" : " · Esc list"} · 1 2 3 lists · ? keys`
-			: `↑↓ items · ←→ tabs · R Run · c comment · r reply · l labels · p publication${beside(page, width) ? "" : " · Esc list"} · ? keys`;
+			: `↑↓ items · ←→ tabs · i session · R Run · c comment · r reply · l labels · p publication${beside(page, width) ? "" : " · Esc list"} · ? keys`;
 		const tabs = `1 2 3 lists${beside(page, width) ? " · Tab region" : ""}${back} · ? keys · q quit`;
 		if (page.dest === "queue") return `↑↓ move · Enter inspect · R Run · b boost · ${tabs}`;
 		if (page.dest === "needs") return `↑↓ move · a answer · Enter details · ${tabs}`;
 		const layout = page.browse.opts.layout;
 		const own = layout === "graph" ? "→ into · ← up · L link · d unlink" : layout === "tree" ? "←→ fold" : layout === "board" && width !== "narrow" ? "←→ lanes" : "";
-		return `↑↓ move · Enter inspect · R Run · ${own ? `${own} · ` : ""}/ search · v view · ${tabs}`;
+		return `↑↓ move · Enter inspect · i session · R Run · ${own ? `${own} · ` : ""}/ search · v view · ${tabs}`;
 	}
 
 	function draw() {
@@ -746,7 +932,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (notice) root.add(text(` ${fit(notice, r.width - 2)}`, { fg: C.accent }));
 		root.add(text(` ${fit(footer(page, width), r.width - 2)}`, { fg: C.muted }));
 		const after = page.kind === "dashboard" ? dashboardBody(page, body, inner, width) : projectBody(page, body, inner, width);
-		const dlg = nav.dialog ? dashDialogBox(nav.dialog) : page.kind === "project" ? dialogBox(page) : null;
+		const ov = nav.session ? sessionBox(nav.session) : null;
+		const dlg = ov ? ov.box : nav.dialog ? dashDialogBox(nav.dialog) : page.kind === "project" ? dialogBox(page) : null;
 		if (dlg) root.add(dlg);
 		if (nav.help) {
 			const w = Math.min(76, r.width - 4), h = Math.min(KEYS.length + 4, r.height - 2);
@@ -757,6 +944,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		}
 		r.root.add(root);
 		after();
+		ov?.after();
 	}
 
 	// Below the floor only the notice is drawn, so no key or paste may reach `press`: an invisible Enter would run an
@@ -774,7 +962,9 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			if (viewport.laid) scrollBox(viewport.box, s);
 			else pend.push(s);
 		}
-		if (out.nav.dialog !== nav.dialog || out.nav.pages.length !== nav.pages.length || out.nav.help !== nav.help) moved++;
+		// the transcript follows its end until scrolled up, and again from End
+		if (s && out.nav.session?.mode === "transcript") follows = s === "end" || (s !== "start" && ("lines" in s ? s.lines > 0 : s.pages > 0) && follows);
+		if (out.nav.dialog !== nav.dialog || out.nav.pages.length !== nav.pages.length || out.nav.help !== nav.help || !out.nav.session !== !nav.session) moved++;
 		nav = out.nav;
 		if (out.effect) run(out.effect);
 		if (out.notice) notice = out.notice;

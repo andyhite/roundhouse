@@ -3,7 +3,8 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { main } from "../../../src/integrations/agent-command.ts";
 import { identify } from "../../support/identity.js";
 import { ternHostWorld } from "../../support/tern-host-world.js";
@@ -306,5 +307,39 @@ test("open routes to the run's saved window key and daemon, and focuses only a t
 		w.rec("r3", "a3", { tab: "103" });
 		expect(await open()).toEqual({ code: 1, out: [], err: ["a3's agent's run is from before launch tokens, so nothing can show tab 103 is still its session. Nothing was shown: look for it in Tern yourself."] });
 		expect(focused()).toEqual([]);
+	} finally { w.done(); }
+});
+
+test("--checkout is refused for another project id before anything is read or sent, and accepted for this one", async () => {
+	const w = world();
+	try {
+		w.report(w.r1, working);
+		const id = basename(w.state), other = randomUUID();
+		const refused = await w.result(["steer", "r1", "-m", "x", "--checkout", other]);
+		expect(refused).toEqual({ code: 1, out: [], err: [`${w.dir} is project ${id} now, not ${other}: its checkout moved or was replaced. Nothing was read or sent.`] });
+		expect(w.lines(w.r1)).toEqual([]);
+		expect((await w.result(["list", "--json", "--checkout", id])).code).toBe(0);
+		expect((await w.result(["list", "--checkout", "nope"])).code).toBe(2);
+	} finally { w.done(); }
+});
+
+test("a finished attempt is shown and its transcript read from its log line; nothing can be sent to it", async () => {
+	const w = world();
+	try {
+		const dir = join(w.sessions, "--x--");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "2026-01-01T00-00-00-000Z_sess-9.jsonl");
+		writeFileSync(file, `${JSON.stringify({ type: "message", timestamp: "2026-01-01T10:00:00.000Z", message: { role: "assistant", content: "All done." } })}\n`);
+		writeFileSync(join(w.state, "log.jsonl"), `${JSON.stringify({ runId: "r7", id: "a7", title: "t7", role: "generator", host: "headless", omp: { session: "sess-9", cost: 1.5 }, handoff: { message: "shipped", blocker: null, status: "review", commit: "abc" } })}\n`);
+		const shown = JSON.parse((await w.result(["show", "r7", "--json"])).out[0]);
+		expect(shown).toMatchObject({ attempt: "r7", issue: "a7", run: "done", host: "headless", cost: 1.5, transcript: file, handoff: { message: "shipped", blocker: null, status: "review", commit: "abc" } });
+		expect(shown.actions.steer).toEqual({ why: "its session has ended" });
+		expect(shown.actions.transcript).toEqual({ command: "roundhouse agent transcript r7" });
+		const read = await w.result(["transcript", "r7", "--follow"]);
+		expect(read.out).toEqual(["10:00:00 agent: All done."]);
+		const cursor = Number(/--from (\d+)/.exec(read.err[0])[1]);
+		expect(cursor).toBe(readFileSync(file).length);
+		expect((await w.result(["transcript", "r7", "--from", String(cursor)])).out).toEqual([]);
+		expect(await w.result(["steer", "r7", "-m", "x"])).toEqual({ code: 1, out: [], err: ["a7's agent's session has ended; nothing was sent."] });
 	} finally { w.done(); }
 });

@@ -1,6 +1,6 @@
 # Standalone parity matrix
 
-The “today” columns describe the [S01 baseline](README.md#cutover-baseline). Proposed commands are design targets, not installed features. Both OpenTUI views exist (S19: `roundhouse dashboard`, `roundhouse project [name]`, with navigation and stale banners). The Dashboard operates (S20: section 1's table, folds, sort, session rows, rails, footer, Find, actions menu, launch preview, Retry, reorder, add, remove, Set up and All loops, through the daemon); the Project view's issue browser and inspector (S21: layouts, search, View options, comments, labels, dependencies and publication) and its Queue, Runs, capacity boost and Needs you answers (S22) run the Tern block's commands; the other operations (S23) are still targets. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
+The “today” columns describe the [S01 baseline](README.md#cutover-baseline). Proposed commands are design targets, not installed features. Both OpenTUI views exist (S19: `roundhouse dashboard`, `roundhouse project [name]`, with navigation and stale banners). The Dashboard operates (S20: section 1's table, folds, sort, session rows, rails, footer, Find, actions menu, launch preview, Retry, reorder, add, remove, Set up and All loops, through the daemon); the Project view's issue browser and inspector (S21: layouts, search, View options, comments, labels, dependencies and publication) and its Queue, Runs, capacity boost and Needs you answers (S22) run the Tern block's commands; both views' session details, transcript, steer, permission, reveal and next waiting agent (S23c: `i`, `w`) run `roundhouse agent` with `--checkout`; the other operations (S23) are still targets. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
 
 **Rule:** every operational action has a CLI path. Clients use the same daemon. Native layout and focus are [Tern extras](#native-only-tern-extras).
 
@@ -50,7 +50,7 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Discuss / Dojo | None (Tern-only: sends through Tern's agents API) | None | Native-only |
 | Project settings page | `roundhouse config view <dir> --json`; `config set\|unset --project` | None | Settings page: categories, filter, drafts, Reset |
 | Configured automation: add, edit, run now, remove | `config set tasks.<name>.*`; `roundhouse task run <name> [--force]` | None | Existing Tasks settings section, not an Issue's implementation steps |
-| Per-session details (host, cost, history) | `history --json`; `status --json`; `agent show <attempt> [--json]` (S16) | None | Details dialog; reveal only on capable hosts |
+| Per-session details (host, cost, history) | `history --json`; `status --json`; `agent show <attempt> [--json] [--checkout <uuid>]` (S16; a finished attempt from the log, with its recorded handoff) | None | Details dialog (`i`): host, state, generation, cost, handoff, the issue's attempts, each action's command or why; reveal only on capable hosts |
 
 ## 3. Settings
 

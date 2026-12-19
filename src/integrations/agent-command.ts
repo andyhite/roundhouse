@@ -20,31 +20,34 @@
 // rechecks both, and the request, as it writes (headless/delivery.ts). main(deps) returns the exit code: 0 done (a
 // permission: written to omp's input, which hasn't confirmed it), 1 refused, stale, unavailable or unsupported (why on
 // stderr, nothing sent), 2 usage, 3 a permission whose delivery is unknown (never sent again).
+// Every subcommand takes --checkout <uuid>: refused (1, before anything is read) when this checkout's project id differs.
+// An attempt whose run record is gone is read from its log line (show, transcript); nothing is sent to it.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { isObject } from "../config/load.ts";
 import { tellSteer } from "../loop/inbox.ts";
 import { interactionRefusal } from "../loop/interaction.ts";
-import { loadRecords, type RunRecord } from "../loop/records.ts";
+import { logRecords } from "../loop/budget.ts";
+import { loadRecords, type HandoffRecord, type LogRecord, type RunRecord } from "../loop/records.ts";
 import { messageOf, type CliDeps } from "../projects/setup.ts";
 import { runCommand } from "../runtime/command.ts";
-import { checkoutOf, projectState } from "../runtime/project-state.ts";
+import { checkoutOf, isUuid, projectState } from "../runtime/project-state.ts";
 import { readReported } from "../status/reported.ts";
 import { request as ownerRequest } from "./headless/client.ts";
 import { readRecord, workerDir } from "./headless/worker.ts";
 import { ompMarks } from "./omp-harness.ts";
 import { ompSessionsDir } from "./omp.ts";
 import { approvalScopes, type ApprovalScope } from "./omp-rpc.ts";
-import { ompTranscript, transcriptEntries, type TranscriptEntry } from "./omp-usage.ts";
+import { ompSessionFile, ompTranscript, transcriptEntries, type TranscriptEntry } from "./omp-usage.ts";
 import { identifies, inspected, reachesTarget } from "./tern-host.ts";
 
 const USAGE = [
-	"usage: roundhouse agent list [--waiting] [--json]",
-	"       roundhouse agent show <attempt> [--json]",
-	"       roundhouse agent transcript <attempt> [--follow] [--from N] [--json]",
-	"       roundhouse agent steer <attempt> [--generation G] [-m <text>]",
-	"       roundhouse agent permission <attempt> --request <id> --allow-once|--allow-session|--deny [--generation G]",
-	"       roundhouse agent open <attempt>",
+	"usage: roundhouse agent list [--waiting] [--json] [--checkout <uuid>]",
+	"       roundhouse agent show <attempt> [--json] [--checkout <uuid>]",
+	"       roundhouse agent transcript <attempt> [--follow] [--from N] [--json] [--checkout <uuid>]",
+	"       roundhouse agent steer <attempt> [--generation G] [-m <text>] [--checkout <uuid>]",
+	"       roundhouse agent permission <attempt> --request <id> --allow-once|--allow-session|--deny [--generation G] [--checkout <uuid>]",
+	"       roundhouse agent open <attempt> [--checkout <uuid>]",
 ].join("\n");
 const WAIT = 10_000, POLL = 200, FOLLOW = 500;
 
@@ -65,10 +68,13 @@ export interface Agent {
 	state: string | null; since: string | null; tool: string | null; cost: number | null; generation: string | null;
 	question: string | null; permission: boolean; requests?: PermissionRequest[];
 	transcript: string | null;
+	handoff: { message: string | null; blocker: string | null; status: string | null; commit: string | null } | null; // null until finalize records it
 	actions: { transcript: Action; steer: Action; answer: Action; permission: Action; reveal: Action };
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+const handoffOf = (h: Partial<HandoffRecord> | undefined): Agent["handoff"] =>
+	h ? { message: str(h.message), blocker: str(h.blocker), status: str(h.status), commit: str(h.commit) } : null;
 const hostOf = (rec: RunRecord): string => rec.attempt?.host ?? "tern"; // a record from before attempts ran in a Tern tab
 const inboxOf = (rec: RunRecord): string | null => (rec.inboxFile && existsSync(rec.inboxFile) ? rec.inboxFile : null);
 
@@ -87,6 +93,7 @@ export function agentOf(rec: RunRecord, sessions: string, requests?: PermissionR
 		state: rep?.state ?? null, since: rep?.since ?? null, tool: rep?.tool?.name ?? null, cost: rep?.cost ?? null, generation,
 		question, permission, ...(requests && { requests }),
 		transcript,
+		handoff: handoffOf(rec.handoff),
 		actions: {
 			transcript: transcript ? { command: `roundhouse agent transcript ${id} --follow` } : { why: "it has no transcript yet" },
 			steer: !inbox ? ended : !rep ? { why: "it hasn't reported its state yet" }
@@ -121,6 +128,23 @@ async function pendingRequests(rec: RunRecord, stateDir: string, request: typeof
 	} catch { return null; }
 }
 
+// An attempt whose run record is gone: what its log line kept. Nothing live is known, so no action but the transcript.
+function finishedAgent(l: LogRecord, attempt: string, transcript: string | null): Agent {
+	const ended = { why: "its session has ended" }, host = l.host ?? "unknown";
+	return {
+		attempt, issue: l.id ?? "", title: l.title ?? "", role: l.role ?? "", run: "done",
+		host, instance: null, handle: null, state: null, since: null, tool: null,
+		cost: typeof l.omp?.cost === "number" ? l.omp.cost : null, generation: null,
+		question: null, permission: false, transcript, handoff: handoffOf(l.handoff),
+		actions: {
+			transcript: transcript ? { command: `roundhouse agent transcript ${attempt}` } : { why: "it has no transcript" },
+			steer: ended, answer: ended,
+			permission: host === "headless" ? ended : { why: "its tool approvals are decided in its Tern tab (roundhouse agent open)", unsupported: true },
+			reveal: host === "tern" ? ended : { why: "a headless session has no native view: read its transcript", unsupported: true },
+		},
+	};
+}
+
 function agentText(a: Agent): string[] {
 	const line = (...parts: (string | null | false)[]) => parts.filter(Boolean).join(" · ");
 	return [
@@ -128,6 +152,7 @@ function agentText(a: Agent): string[] {
 		`  ${line(a.role, `run ${a.run}`, `host ${a.host}${a.instance ? ` (${a.instance})` : ""}`, a.handle && `handle ${a.handle}`)}`,
 		`  ${line(`state ${a.state ?? "unknown"}${a.since ? ` since ${a.since}` : ""}`, a.tool && `tool ${a.tool}`, a.cost !== null && `$${a.cost.toFixed(2)}`, a.generation && `generation ${a.generation}`)}`,
 		...(a.question ? [`  question ${a.question}`] : []),
+		...(a.handoff?.message ? [`  handoff: ${a.handoff.message}${a.handoff.blocker ? ` · blocker ${a.handoff.blocker}` : ""}`] : []),
 		...(a.permission ? [`  permission pending${a.requests ? "" : " (its request isn't named here)"}`] : []),
 		...(a.requests ?? []).map((r) => `  request ${r.id}${r.title ? `: ${r.title.split("\n").join(" · ")}` : ""}${r.options.length ? ` [${r.options.join(" | ")}]` : ""}`),
 		...Object.entries(a.actions).map(([k, v]) => `  ${k}: ${"command" in v ? v.command : `${v.unsupported ? "unsupported" : "unavailable"}: ${v.why}`}`),
@@ -147,12 +172,12 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	if (sub === "--help" || sub === "-h") { stdout(USAGE); return 0; }
 	// flags: the ones each subcommand takes, with or without a value
 	const takes: Record<string, { flags: string[]; values: string[]; attempt: boolean }> = {
-		list: { flags: ["--waiting", "--json"], values: [], attempt: false },
-		show: { flags: ["--json"], values: [], attempt: true },
-		transcript: { flags: ["--follow", "--json"], values: ["--from"], attempt: true },
-		steer: { flags: [], values: ["--generation", "-m"], attempt: true },
-		permission: { flags: ["--allow-once", "--allow-session", "--deny"], values: ["--request", "--generation"], attempt: true },
-		open: { flags: [], values: [], attempt: true },
+		list: { flags: ["--waiting", "--json"], values: ["--checkout"], attempt: false },
+		show: { flags: ["--json"], values: ["--checkout"], attempt: true },
+		transcript: { flags: ["--follow", "--json"], values: ["--from", "--checkout"], attempt: true },
+		steer: { flags: [], values: ["--generation", "-m", "--checkout"], attempt: true },
+		permission: { flags: ["--allow-once", "--allow-session", "--deny"], values: ["--request", "--generation", "--checkout"], attempt: true },
+		open: { flags: [], values: ["--checkout"], attempt: true },
 	};
 	const spec = sub === undefined ? undefined : takes[sub];
 	if (!spec) return bad();
@@ -166,12 +191,14 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		else return bad();
 	}
 	if (spec.attempt && !attempt) return bad();
-	const json = flags.has("--json"), generation = values.get("--generation") ?? null;
+	const json = flags.has("--json"), generation = values.get("--generation") ?? null, wanted = values.get("--checkout") ?? null;
+	if (wanted !== null && !isUuid(wanted)) return bad("--checkout takes the checkout's uuid, a lowercase UUID.");
 
 	const checkout = await checkoutOf(run, cwd, env);
 	if (!checkout) { stderr("roundhouse agent runs inside a git repository."); return 1; }
 	const s = await projectState(checkout, { env, run });
 	if (!s.ok) { stderr(`${s.why}. ${s.next}`); return 1; }
+	if (wanted !== null && s.id !== wanted) { stderr(`${s.root} is project ${s.id} now, not ${wanted}: its checkout moved or was replaced. Nothing was read or sent.`); return 1; }
 	const sessions = ompSessionsDir(env);
 	const records = () => loadRecords(join(s.dir, "runs")).records;
 
@@ -185,15 +212,22 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	}
 
 	const rec = records().find((r) => r.runId === attempt);
-	if (!rec) { stderr(`No session ${attempt} in this project: roundhouse agent list names them.`); return 1; }
-	const who = `${rec.id}'s agent`;
-	const current = str(readReported(rec.stateFile)?.generation);
+	// A finished attempt has no run record: its log line, and its omp transcript found by session id, are all that is left.
+	const fin = rec ? undefined : logRecords(join(s.dir, "log.jsonl")).findLast((r) => r.runId === attempt);
+	if (!rec && !fin) { stderr(`No session ${attempt} in this project: roundhouse agent list names them.`); return 1; }
+	const issue = rec?.id ?? fin?.id ?? "";
+	const who = `${issue}'s agent`;
+	const finFile = fin?.omp?.session ? ompSessionFile(fin.omp.session, sessions) : null;
+	const current = rec ? str(readReported(rec.stateFile)?.generation) : null;
 	const relaunched = generation !== null && generation !== current
-		? `${rec.id}'s omp ${current ? `was relaunched (generation ${current} now, not ${generation})` : "doesn't report its generation"}: look at it again. Nothing was sent.` : null;
+		? `${issue}'s omp ${current ? `was relaunched (generation ${current} now, not ${generation})` : "doesn't report its generation"}: look at it again. Nothing was sent.` : null;
 
 	if (sub === "show") {
-		const live = hostOf(rec) === "headless" && rec.state !== "done" ? await pendingRequests(rec, s.dir, request) : null;
-		const a = agentOf(rec, sessions, live?.requests);
+		let a: Agent;
+		if (rec) {
+			const live = hostOf(rec) === "headless" && rec.state !== "done" ? await pendingRequests(rec, s.dir, request) : null;
+			a = agentOf(rec, sessions, live?.requests);
+		} else a = finishedAgent(fin ?? {}, attempt ?? "", finFile);
 		if (json) stdout(JSON.stringify(a)); else for (const l of agentText(a)) stdout(l);
 		return 0;
 	}
@@ -234,7 +268,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		try {
 			let seen = false;
 			while (true) {
-				const r = records().find((x) => x.runId === attempt), file = r ? ompTranscript(r, sessions) : null;
+				const r = records().find((x) => x.runId === attempt), file = r ? ompTranscript(r, sessions) : finFile;
 				if (file) {
 					seen = true;
 					if (!(await drain(file))) { stderr(`${offset} isn't the end of a line in ${who}'s transcript: resume from a cursor it printed. Nothing was printed.`); return 1; }
@@ -248,6 +282,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		} finally { unhook(); }
 	}
 
+	if (!rec) { stderr(`${who}'s session has ended; nothing was sent.`); return 1; }
 	if (sub === "steer") {
 		let text = values.get("-m") ?? null;
 		if (text === null && stdin.isTTY) return bad();

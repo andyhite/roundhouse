@@ -3,6 +3,10 @@
 // you `run --issue|--epic`, `--run <id>`, `--boost`, `reply` and `approve`, each carrying the token its dialog was opened
 // on (a Run's revision and the loop's owner, the boost's plan, a question's hold, a proposal's digest), so the command's
 // own check refuses what changed since it was shown. Nothing here is OpenTUI.
+// - A session's details, transcript, steer, permission, reveal and the waiting list are `roundhouse agent …`
+//   (src/integrations/agent-command.ts): a steer carries the generation shown, a permission the request and generation
+//   shown, so a relaunched omp or a request decided since is refused by the command, nothing sent. A transcript is read
+//   from a cursor (--from) the last read ended at, so nothing is shown twice.
 // - Every command carries the project's id (`issue --project <id>`, the others `--checkout <id>`): the CLI refuses, nothing
 //   read, written or claimed, unless the checkout it runs in is that project now, so a path another project took since the
 //   view was read never gets its reads, edits, Runs or decisions.
@@ -19,6 +23,8 @@ import { join } from "node:path";
 import type { RunCommand, SpawnFn } from "../../src/runtime/command.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { ProjectView } from "../../src/views/model.ts";
+import type { ApprovalScope } from "../../src/integrations/omp-rpc.ts";
+import { agentOf, transcriptLine, type AgentInfo } from "./agents.ts";
 import type { Feed } from "./feeds.ts";
 
 export type Result = { ok: true; message: string } | { ok: false; error: string };
@@ -159,6 +165,13 @@ export interface Ops {
 	boost(mode: "batch" | "keep", expect: string, plan: string, owner: string, keep: { project: string; to: number } | null): Promise<Result>;
 	reply(id: string, text: string, hold: string | null): Promise<Result>;
 	approve(id: string, digest: string | null, reject: string | null): Promise<Result>;
+	agentShow(attempt: string): Promise<Read<"agent", AgentInfo>>;
+	agentWaiting(): Promise<Read<"agents", AgentInfo[]>>;
+	// the lines after byte from, and the cursor the next read starts at
+	agentTranscript(attempt: string, from: number): Promise<Read<"transcript", { lines: string[]; next: number }>>;
+	agentSteer(attempt: string, generation: string | null, text: string): Promise<Result>;
+	agentPermit(attempt: string, request: string, choice: ApprovalScope, generation: string | null): Promise<Result>;
+	agentOpen(attempt: string): Promise<Result>;
 }
 
 // Where a project's issue commands may run now: the checkout its view names and the id the CLI must find there, or why
@@ -212,5 +225,42 @@ export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDe
 		},
 		reply: (id, text, hold) => cli(["reply", id, ...(hold ? ["--hold", hold] : []), "--checkout", project, "-m", text], 30_000),
 		approve: (id, digest, reject) => cli(["approve", id, ...(reject !== null ? ["--reject", "-m", reject] : []), ...(digest ? ["--patch", digest] : []), "--checkout", project], 60_000),
+		agentShow: async (attempt) => {
+			const r = await cli(["agent", "show", attempt, "--json", "--checkout", project], 15_000);
+			if (!r.ok) return r;
+			let v: unknown;
+			try { v = JSON.parse(r.message); } catch { v = null; }
+			const agent = agentOf(v);
+			return agent ? { ok: true, agent } : { ok: false, error: "roundhouse agent show answered something unexpected" };
+		},
+		agentWaiting: async () => {
+			const r = await cli(["agent", "list", "--waiting", "--json", "--checkout", project], 15_000);
+			if (!r.ok) return r;
+			let v: unknown;
+			try { v = JSON.parse(r.message); } catch { v = null; }
+			const agents = Array.isArray(v) ? v.map(agentOf) : null;
+			return agents && agents.every((a) => a !== null) ? { ok: true, agents: agents.filter((a) => a !== null) } : { ok: false, error: "roundhouse agent list answered something unexpected" };
+		},
+		// the cursor after the last line read, else the one the command ends with on stderr (lines it shows nothing for)
+		agentTranscript: async (attempt, from) => {
+			const r = await run([...roundhouse, "agent", "transcript", attempt, "--from", String(from), "--json", "--checkout", project], { cwd, env, timeout: 15_000 });
+			if (r.code !== 0) return { ok: false, error: r.err.trim() || r.out.trim() || `exit ${r.code}` };
+			const lines: string[] = [];
+			let next = from;
+			for (const l of r.out.split("\n")) {
+				if (!l.trim()) continue;
+				let v: unknown;
+				try { v = JSON.parse(l); } catch { v = null; }
+				const t = transcriptLine(v);
+				if (!t) return { ok: false, error: "roundhouse agent transcript answered something unexpected" };
+				lines.push(t.text);
+				next = t.cursor;
+			}
+			const end = /--from (\d+) continues/.exec(r.err)?.[1];
+			return { ok: true, transcript: { lines, next: end === undefined ? next : Math.max(next, Number(end)) } };
+		},
+		agentSteer: (attempt, generation, text) => cli(["agent", "steer", attempt, ...(generation ? ["--generation", generation] : []), "--checkout", project, "-m", text], 30_000),
+		agentPermit: (attempt, request, choice, generation) => cli(["agent", "permission", attempt, "--request", request, `--${choice}`, ...(generation ? ["--generation", generation] : []), "--checkout", project], 30_000),
+		agentOpen: (attempt) => cli(["agent", "open", attempt, "--checkout", project], 30_000),
 	};
 }

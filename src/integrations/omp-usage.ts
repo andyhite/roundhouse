@@ -87,6 +87,14 @@ export function ompTranscript(rec: UsageRecord, sessions = ompSessionsDir()): st
 	return file.endsWith(".jsonl") && file.startsWith(sessions + sep) ? file : null;
 }
 
+// A finished run's transcript: the one file `<sessions>/<encoded cwd>/<timestamp>_<session>.jsonl`; null when none or several.
+// Relies on omp's file naming, which nothing here controls.
+export function ompSessionFile(session: string, sessions = ompSessionsDir()): string | null {
+	if (!/^[A-Za-z0-9-]+$/.test(session)) return null;
+	const found = [...new Bun.Glob(`*/*_${session}.jsonl`).scanSync({ cwd: sessions, absolute: true })];
+	return found.length === 1 ? found[0] : null;
+}
+
 // What one transcript line shows `roundhouse agent transcript`: a person's or the agent's words (text in full, a
 // thinking block left out), a tool call (its name and target: never a command's text or a tool's data) or a tool's
 // result (ok, or its note); none for the rest (the session header, model changes, …).

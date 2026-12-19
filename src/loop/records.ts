@@ -57,6 +57,7 @@ export interface LogRecord {
 	handoff?: Partial<HandoffRecord>;
 	notes?: string[];
 	wt?: string;
+	host?: string; // where the attempt ran (tern or headless), for `roundhouse agent show` after the run record is gone
 	omp?: OmpUsage | null;
 	interrupted?: boolean;
 }
