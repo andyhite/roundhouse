@@ -9,6 +9,10 @@
 //                                             its omp transcript from byte N (a line boundary); --follow keeps on until the
 //                                             session ends. The cursor after each line (--json) and at the end (stderr)
 //                                             resumes a follow with nothing printed twice.
+//   agent question <attempt> --ask <id> [--generation G] [--json]
+//                                             the words and choices of the live question <id> (src/integrations/omp-ask.ts),
+//                                             read only while the session asks that very question (an approval is never
+//                                             one), from that ask tool call alone; a form it can't read says so
 //   agent steer <attempt> [--generation G] [-m <text>]
 //                                             a message to the agent, refused while a question or a permission is open
 //   agent permission <attempt> --request <id> --allow-once|--allow-session|--deny [--generation G]
@@ -39,12 +43,14 @@ import { ompMarks } from "./omp-harness.ts";
 import { ompSessionsDir } from "./omp.ts";
 import { approvalScopes, type ApprovalScope } from "./omp-rpc.ts";
 import { ompSessionFile, ompTranscript, transcriptEntries, type TranscriptEntry } from "./omp-usage.ts";
+import { askInTranscript, askLines } from "./omp-ask.ts";
 import { identifies, inspected, reachesTarget } from "./tern-host.ts";
 
 const USAGE = [
 	"usage: roundhouse agent list [--waiting] [--json] [--checkout <uuid>]",
 	"       roundhouse agent show <attempt> [--json] [--checkout <uuid>]",
 	"       roundhouse agent transcript <attempt> [--follow] [--from N] [--json] [--checkout <uuid>]",
+	"       roundhouse agent question <attempt> --ask <id> [--generation G] [--json] [--checkout <uuid>]",
 	"       roundhouse agent steer <attempt> [--generation G] [-m <text>] [--checkout <uuid>]",
 	"       roundhouse agent permission <attempt> --request <id> --allow-once|--allow-session|--deny [--generation G] [--checkout <uuid>]",
 	"       roundhouse agent open <attempt> [--checkout <uuid>]",
@@ -175,6 +181,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		list: { flags: ["--waiting", "--json"], values: ["--checkout"], attempt: false },
 		show: { flags: ["--json"], values: ["--checkout"], attempt: true },
 		transcript: { flags: ["--follow", "--json"], values: ["--from", "--checkout"], attempt: true },
+		question: { flags: ["--json"], values: ["--ask", "--generation", "--checkout"], attempt: true },
 		steer: { flags: [], values: ["--generation", "-m", "--checkout"], attempt: true },
 		permission: { flags: ["--allow-once", "--allow-session", "--deny"], values: ["--request", "--generation", "--checkout"], attempt: true },
 		open: { flags: [], values: ["--checkout"], attempt: true },
@@ -283,6 +290,34 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	}
 
 	if (!rec) { stderr(`${who}'s session has ended; nothing was sent.`); return 1; }
+	if (sub === "question") {
+		const ask = values.get("--ask");
+		if (!ask) return bad("Name the question (--ask): agent show names the one open.");
+		// why the session's state doesn't let ask be read now, or null; checked again after the read, which takes a moment
+		const refused = () => {
+			const rep = readReported(rec.stateFile), open = rep?.state === "waiting_input" && isObject(rep.ask) ? str(rep.ask.id) : null, now = str(rep?.generation);
+			if (rec.state === "done") return `${who}'s session has ended.`;
+			if (generation !== null && generation !== now) return `${issue}'s omp ${now ? `was relaunched (generation ${now} now, not ${generation})` : "doesn't report its generation"}: its questions are a new run's.`;
+			if (rep?.state === "waiting_approval") return `${who} is waiting for a tool approval, not a question: an approval isn't shown as one (${hostOf(rec) === "headless" ? `roundhouse agent show ${rec.runId}` : `decide it in its tab: roundhouse agent open ${rec.runId}`}).`;
+			if (!open) return `${who} isn't asking anything now.`;
+			return open === ask ? null : `${who} asks something else now (question ${open}): read that one instead.`;
+		};
+		let why = refused();
+		if (why) { stderr(`${why} Nothing was read.`); return 1; }
+		const file = ompTranscript(rec, sessions);
+		const form = file ? askInTranscript(file, ask) : null;
+		if (!form) { stderr(`${who}'s question ${ask} isn't in ${file ? "its transcript yet" : "a transcript roundhouse can read"}, so its words can't be shown: ${hostOf(rec) === "tern" ? `read it in its tab (roundhouse agent open ${rec.runId})` : "try again in a moment"}.`); return 1; }
+		why = refused();
+		if (why) { stderr(`${why} What was read isn't shown.`); return 1; }
+		const g = str(readReported(rec.stateFile)?.generation);
+		if (json) stdout(JSON.stringify({ attempt: rec.runId, issue, ask, generation: g, parts: form.parts, why: form.parts ? null : form.why }));
+		else {
+			if (form.parts) for (const l of askLines(form.parts)) stdout(l.text);
+			else stdout(`${who}'s question can't be shown here: ${form.why}. Read it in its ${hostOf(rec) === "tern" ? `tab (roundhouse agent open ${rec.runId})` : `transcript (roundhouse agent transcript ${rec.runId})`}.`);
+			stdout(`Answer it: roundhouse answer ${rec.runId} --ask ${ask}${g ? ` --generation ${g}` : ""} -m <text>`);
+		}
+		return 0;
+	}
 	if (sub === "steer") {
 		let text = values.get("-m") ?? null;
 		if (text === null && stdin.isTTY) return bad();

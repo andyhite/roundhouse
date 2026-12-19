@@ -87,7 +87,16 @@ describe("Needs you", () => {
 		expect(needLines(needs(), asking).at(-1)).toEqual({ key: "live r5", text: "Agent question · Link the article · generator", muted: false });
 		expect(liveNow(asking, "live r5")).toEqual({ run: "r5", ask: "ask-1", generation: "g1", issue: "w2" });
 		expect([liveNow(asking, "ask d#q1"), liveNow(asking, "live r6"), liveNow(undefined, "live r5")]).toEqual([null, null, null]);
-		expect(needBlocks(needs(), "live r5", asking).map((b) => b.text)).toEqual(expect.arrayContaining(["Agent question · w2 · generator · asked 2m ago", "roundhouse agent transcript r5"]));
+		expect(needBlocks(needs(), "live r5", asking).map((b) => b.text)).toEqual(expect.arrayContaining(["Agent question · w2 · generator · asked 2m ago", "Reading its question…"]));
+	});
+
+	test("a live question's own words and choices, read for the ask shown; why not, and where to read it, when they can't be shown", () => {
+		const seen = [];
+		const shown = needBlocks(needs(), "live r5", asking, Date.now(), (a) => { seen.push(a.ask); return { lines: [{ text: "Pick one", head: true }, { text: "○ Single-use tokens (preselected)", head: false }] }; });
+		expect(seen).toEqual(["ask-1"]);
+		expect(shown.slice(2, 5)).toEqual([{ kind: "text", text: "Question", style: "head" }, { kind: "text", text: "Pick one", style: "head" }, { kind: "text", text: "○ Single-use tokens (preselected)" }]);
+		const why = needBlocks(needs(), "live r5", asking, Date.now(), () => ({ lines: null, why: "its ask is in a form roundhouse can't read" }));
+		expect(why.map((b) => b.text)).toEqual(expect.arrayContaining(["Its question can't be shown here: its ask is in a form roundhouse can't read", "Its transcript has it: roundhouse agent transcript r5"]));
 	});
 
 	test("the guided commands a row offers: Unblock with agent on a question a reply answers, Plan with agent on a mirror, Walk me through all from any row", () => {

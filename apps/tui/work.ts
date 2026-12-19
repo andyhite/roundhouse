@@ -6,7 +6,8 @@
 // - runNow and needNow: what the R key and the answer dialog act on, read from the same offers, owner token and answer
 //   controls the block uses, never decided again here: the command each control runs checks it once more.
 // - needLines and needBlocks: the project's requests waiting on you, and one request whole (its question, options or patch),
-//   then its sessions' live questions (the view's asking: key `live <run>`), which a Kata reply never answers.
+//   then its sessions' live questions (the view's asking: key `live <run>`), which a Kata reply never answers, with the
+//   question's own words and choices read on demand (questionLines: `roundhouse agent question`, never in the view).
 // - liveNow and guideNow: what the answer dialog sends a live question against (the ask shown, the omp run it is bound to),
 //   and the guided commands a request offers (Unblock with agent, Walk me through all, Plan with agent).
 // Text from issues and agents is untrusted: it is drawn as text, a question's body only as inert Markdown.
@@ -18,6 +19,7 @@ import { isRecord } from "../../src/runtime/files.ts";
 import type { Block } from "./inspector.ts";
 import type { Guide, LiveNow, NeedNow, RunNow } from "./state.ts";
 import type { Launched, Result } from "./ops.ts";
+import type { QuestionRead } from "./agents.ts";
 
 export interface QLine { key: string | null; issue: string | null; text: string; style?: "head" | "muted" | "warn" }
 const HELD: Record<string, string> = { collision: "Collision", blocker: "Blocked", schedule: "Scheduled", someday: "Someday", intake: "Intake", you: "Needs you", source: "Ticket" };
@@ -113,13 +115,20 @@ export const needLines = (nv: ShellNeeds | null | undefined, asking: LiveAsk[] =
 	...asking.map((a) => ({ key: liveKey(a.run), text: `Agent question · ${a.title}${a.role ? ` · ${a.role}` : ""}`, muted: false })),
 ];
 
-export function needBlocks(nv: ShellNeeds | null | undefined, id: string, asking: LiveAsk[] = [], now = Date.now()): Block[] {
+// A live question's words and choices as lines (q null: still being read), or why they can't be shown and where to read them.
+export function questionLines(q: QuestionRead | null, run: string): { text: string; style?: "head" | "muted" | "warn" }[] {
+	if (!q) return [{ text: "Reading its question…", style: "muted" }];
+	if (q.lines) return q.lines.map((l) => (l.head ? { text: l.text, style: "head" } : { text: l.text }));
+	return [{ text: `Its question can't be shown here: ${q.why}`, style: "warn" }, { text: `Its transcript has it: roundhouse agent transcript ${run}`, style: "muted" }];
+}
+
+// question: the live question's words (app.ts reads them for the ask shown), null while being read
+export function needBlocks(nv: ShellNeeds | null | undefined, id: string, asking: LiveAsk[] = [], now = Date.now(), question: (a: LiveAsk) => QuestionRead | null = () => null): Block[] {
 	const live = liveOf(asking, id);
 	if (live) {
 		const since = Date.parse(live.since ?? ""), asked = Number.isFinite(since) ? ago(now, since) : "";
 		return [text(["Agent question", live.issue, live.role, asked && `asked ${asked}`].filter(Boolean).join(" · "), "muted"), text(live.title, "title"),
-			text("Its agent is asking a question in its session now. omp's state names the question, not its words: read them in its transcript"),
-			text(`roundhouse agent transcript ${live.run}`, "muted"),
+			text("Question", "head"), ...questionLines(question(live), live.run).map((l) => text(l.text, l.style)),
 			text("a answers it: your answer goes to this very question. If the agent asks something else first, nothing is sent and your draft is kept.", "muted")];
 	}
 	const r = nv?.rows.find((x) => x.id === id), t = nv?.targets[id];

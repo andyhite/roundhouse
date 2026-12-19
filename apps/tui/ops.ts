@@ -26,7 +26,7 @@ import type { RunCommand, SpawnFn } from "../../src/runtime/command.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { ProjectView } from "../../src/views/model.ts";
 import type { ApprovalScope } from "../../src/integrations/omp-rpc.ts";
-import { agentOf, transcriptLine, type AgentInfo } from "./agents.ts";
+import { agentOf, questionOf, transcriptLine, type AgentInfo, type QuestionRead } from "./agents.ts";
 import type { Feed } from "./feeds.ts";
 
 export type Result = { ok: true; message: string } | { ok: false; error: string };
@@ -180,6 +180,8 @@ export interface Ops {
 	agentWaiting(): Promise<Read<"agents", AgentInfo[]>>;
 	// the lines after byte from, and the cursor the next read starts at
 	agentTranscript(attempt: string, from: number): Promise<Read<"transcript", { lines: string[]; next: number }>>;
+	// the words and choices of live question ask, read only while the session still asks it in that run of its omp
+	agentQuestion(attempt: string, ask: string, generation: string | null): Promise<Read<"question", QuestionRead>>;
 	agentSteer(attempt: string, generation: string, text: string): Promise<Result>;
 	agentPermit(attempt: string, request: string, choice: ApprovalScope, generation: string): Promise<Result>;
 	agentOpen(attempt: string): Promise<Result>;
@@ -273,6 +275,14 @@ export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDe
 			}
 			const end = /--from (\d+) continues/.exec(r.err)?.[1];
 			return { ok: true, transcript: { lines, next: end === undefined ? next : Math.max(next, Number(end)) } };
+		},
+		agentQuestion: async (attempt, ask, generation) => {
+			const r = await cli(["agent", "question", attempt, "--ask", ask, ...(generation ? ["--generation", generation] : []), "--json", "--checkout", project], 15_000);
+			if (!r.ok) return r;
+			let v: unknown;
+			try { v = JSON.parse(r.message); } catch { v = null; }
+			const question = questionOf(v);
+			return question ? { ok: true, question } : { ok: false, error: "roundhouse agent question answered something unexpected" };
 		},
 		agentSteer: (attempt, generation, text) => cli(["agent", "steer", attempt, "--generation", generation, "--checkout", project, "-m", text], 30_000),
 		agentPermit: (attempt, request, choice, generation) => cli(["agent", "permission", attempt, "--request", request, `--${choice}`, "--generation", generation, "--checkout", project], 30_000),

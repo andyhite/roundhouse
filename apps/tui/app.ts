@@ -33,7 +33,7 @@ import type { ShellIssues } from "../../src/tower/issues.ts";
 import type { ShellNeeds } from "../../src/tower/needs.ts";
 import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
-import { detailLines, nextWaiting, transcriptFollow, CHOICE_LABEL, type AgentInfo, type SessionRef, type TranscriptFollow } from "./agents.ts";
+import { detailLines, nextWaiting, transcriptFollow, CHOICE_LABEL, type AgentInfo, type QuestionRead, type SessionRef, type TranscriptFollow } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
 import { activityRows, allDialog, cellsOf, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
@@ -44,7 +44,7 @@ import {
 	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
-import { guideNow, liveKey, liveNow, needBlocks, needLines, needNow, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
+import { guideNow, liveKey, liveNow, needBlocks, needLines, needNow, questionLines, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
 import type { LiveAsk } from "../../src/views/model.ts";
 
 // Moves a laid-out inspector box as the key asked; the native box bounds it to its content.
@@ -177,6 +177,19 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			() => agents.get(k)?.info?.run === "done", redraw); // read once more after it ended: that read reaches its end
 		transcripts.set(k, f);
 		return f;
+	}
+	// A live question's words (`agent question`), per project, session, ask and omp run, so a replaced or relaunched ask is
+	// a new read and never shows the last one's; read once, a refusal again on a draw 3 s later.
+	// shortcut: entries are never dropped (a handful of asks per session); prune by age if a session ever asks hundreds
+	const questions = new Map<string, { shown: QuestionRead | null; at: number; reading: boolean }>();
+	function questionOf(project: string, a: { run: string; ask: string; generation: string | null }): QuestionRead | null {
+		const k = [project, a.run, a.ask, a.generation ?? ""].join("\t"), have = questions.get(k);
+		if (have && (have.reading || have.shown?.lines || Date.now() - have.at < 3_000)) return have.shown;
+		const entry = { shown: have?.shown ?? null, at: Date.now(), reading: true }, at = atOf(project);
+		questions.set(k, entry);
+		if ("why" in at) { entry.reading = false; entry.shown = { lines: null, why: at.why }; return entry.shown; }
+		void opsFor(at).agentQuestion(a.run, a.ask, a.generation).then((x) => { entry.reading = false; entry.at = Date.now(); entry.shown = x.ok ? x.question : { lines: null, why: x.error }; redraw(); });
+		return entry.shown;
 	}
 	const tick = setInterval(guard(() => {
 		const o = nav.session;
@@ -635,7 +648,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		parent.add(d);
 		if (asks ? !sh.need : !iv || !issue) { d.add(text(asks ? "No request selected." : "No issue selected.", { fg: C.muted })); return () => {}; }
 		if (!asks && iv && issue) want(page.id, issue, rowOf(iv, issue));
-		const bs = asks ? needBlocks(sh.nv, sh.need ?? "", sh.asking) : inspectorBlocks(page, iv, issue), keys = items(bs), at = selected(page, "detail", keys);
+		const bs = asks ? needBlocks(sh.nv, sh.need ?? "", sh.asking, Date.now(), (a) => questionOf(page.id, a)) : inspectorBlocks(page, iv, issue), keys = items(bs), at = selected(page, "detail", keys);
 		let chosen: Renderable | null = null, i = -1;
 		for (const b of bs) {
 			if (b.kind === "markdown") { d.add(new MarkdownRenderable(r, { content: freeText(b.text), syntaxStyle: syntax, fg: C.fg, conceal: true, flexShrink: 0, tableOptions: { style: "grid", wrapMode: "word" } })); continue; }
@@ -715,7 +728,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		const button = (label: string, on: boolean, o: Record<string, unknown> = {}) => out.push(text(`${on ? "▌" : " "}[ ${label} ]`, { ...o, ...(on ? { bg: C.sel } : {}) }));
 		const add = (s: string, o: Record<string, unknown> = {}) => out.push(wrapped(s, o));
 		const field = (label: string, value: string, on: boolean) => out.push(text(`${on ? "▌" : " "}${fit(label, 14, true)} ${fit(value, iw - 16)}`, on ? { bg: C.sel } : {}));
-		let head = "";
+		let head = "", extra = 0; // extra: rows a wrapped line takes beyond its first
 		switch (d.kind) {
 			case "view": {
 				head = "View options";
@@ -853,7 +866,18 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				add(fit(name(d.issue), iw), { fg: C.muted });
 				if (!l) add("Its agent no longer asks anything.", { fg: C.warn });
 				else if (l.ask !== d.ask || l.generation !== d.generation) add("Its agent asks something else now: Enter reads it again before anything is sent.", { fg: C.warn });
-				add(`Its question (ask ${d.ask}) is in its session: roundhouse agent transcript ${d.run}`, { fg: C.muted });
+				else {
+					// the question above the field, as much as fits; the request pane beside Needs you scrolls through all of it
+					const q = questionLines(questionOf(page.id, l), l.run);
+					let room = Math.max(3, r.height - 18);
+					for (const [n, x] of q.entries()) {
+						const rows = Math.ceil(Math.max(1, x.text.length) / iw);
+						if (rows > room) { add(`… ${q.length - n} more line${q.length - n === 1 ? "" : "s"} of its question: Esc, then read it whole in the request pane.`, { fg: C.muted }); break; }
+						room -= rows;
+						extra += rows - 1;
+						add(freeText(x.text), x.style === "head" ? { attributes: 1 } : tone(x.style));
+					}
+				}
 				const fieldBox = box({ border: true, borderColor: d.focus === 0 ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1, title: " Your answer " });
 				fieldBox.add(wrapped(`${freeText(dr.text)}${d.focus === 0 ? "█" : ""}`));
 				out.push(fieldBox);
@@ -865,7 +889,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		}
 		if (d.busy !== null) add("Working…", { fg: C.accent, marginTop: 1 });
 		if (d.error) add(d.error, { fg: C.warn, marginTop: 1 });
-		const h = Math.min(out.length + 6 + (d.kind === "comment" || d.kind === "answer" || d.kind === "live" ? 4 : 0), r.height - 2);
+		const h = Math.min(out.length + extra + 6 + (d.kind === "comment" || d.kind === "answer" || d.kind === "live" ? 4 : 0), r.height - 2);
 		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.max(1, Math.floor((r.height - h) / 2)), width: w, maxHeight: r.height - 2,
 			border: true, borderColor: C.accent, backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${head} ` });
 		for (const x of out) sheet.add(x);

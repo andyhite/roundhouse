@@ -7,6 +7,7 @@
 // untrusted: it is drawn as text.
 import { isRecord } from "../../src/runtime/files.ts";
 import { approvalScopes, type ApprovalScope } from "../../src/integrations/omp-rpc.ts";
+import { askLines, type AskOption, type AskPart } from "../../src/integrations/omp-ask.ts";
 import type { Attempt } from "./ops.ts";
 
 // command: what runs it now; else why not, and unsupported when its host never can.
@@ -61,6 +62,26 @@ export function transcriptLine(v: unknown): { cursor: number; text: string } | n
 		: (v.kind === "user" || v.kind === "assistant") && str(v.text) ? `${at}${v.kind === "user" ? "user" : "agent"}: ${v.text.trimEnd()}`
 		: null;
 	return text === null ? null : { cursor: v.cursor, text };
+}
+
+// A live question as the views draw it: its lines (askLines), or why its words can't be shown (its form unreadable, or
+// the read refused: answered, replaced, an approval instead).
+export type QuestionRead = { lines: { text: string; head: boolean }[] } | { lines: null; why: string };
+const optionOf = (o: unknown): AskOption | null => (isRecord(o) && str(o.label) ? { label: o.label, checked: o.checked === true } : null);
+const partOf = (p: unknown): AskPart | null => {
+	if (!isRecord(p)) return null;
+	if (p.kind === "text" && str(p.text)) return { kind: "text", text: p.text, head: p.head === true };
+	if (p.kind === "field" && str(p.label)) return { kind: "field", label: p.label };
+	if (p.kind === "card" && str(p.text) && str(p.yes) && str(p.no)) return { kind: "card", text: p.text, yes: p.yes, no: p.no };
+	const options = p.kind === "choice" && Array.isArray(p.options) ? p.options.map(optionOf) : null;
+	return options && options.every((o) => o !== null) ? { kind: "choice", name: nstr(p.name) ?? "", multiple: p.multiple === true, options } : null;
+};
+// One `agent question --json`, or null when it isn't one.
+export function questionOf(v: unknown): QuestionRead | null {
+	if (!isRecord(v)) return null;
+	if (v.parts === null) return str(v.why) ? { lines: null, why: v.why } : null;
+	const parts = Array.isArray(v.parts) ? v.parts.map(partOf) : null;
+	return parts && parts.every((p) => p !== null) ? { lines: askLines(parts) } : null;
 }
 
 // The choices a permission may send for the request shown (omp's own form, src/integrations/omp-rpc.ts approvalScopes),

@@ -69,7 +69,7 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 |---|---|---|---|
 | List sessions, state, cost | `status --json`; `history --json`; `costs --json` | None | Dashboard session list; Project History |
 | Session handoff | `handoff <run-id> --json` with stdin outside managed OMP; native tool inside | Preserve shared validation and managed-shell refusal | Display the recorded result; never act as the agent |
-| Live or historical session | Native OMP pane, session metadata | `agent list`, `agent transcript <attempt> [--follow]`, `agent open <attempt>` on supported hosts | Read transcript; reveal native session where available |
+| Live or historical session | Native OMP pane, session metadata | `agent list`, `agent transcript <attempt> [--follow]`, `agent question <attempt> --ask <id>`, `agent open <attempt>` on supported hosts | Read transcript; show a live question's words and choices as inert text; reveal native session where available |
 | Steer, permit or deny | Native OMP interactions | `agent steer <attempt> -m <text>`; `agent permission <attempt> --request <id> --allow-once\|--deny` | Separate actions scoped to capability and exact request, never ordinary answers |
 | Next waiting agent | Tern focus API | Filter `agent list` by waiting state | Jump to waiting session, distinct from Kata decisions |
 | Check times, doctor, cleanup, evidence prune | `checks`, `doctor`, `cleanup`, `evidence prune` | None | Dashboard extras only if the backlog adds them |

@@ -176,6 +176,17 @@ describe("the agent commands the overlay runs", () => {
 		const refused = await fake(() => ({ code: 1, err: "a1's agent has no transcript yet.\n" })).ops.agentTranscript("r1", 0);
 		expect(refused).toEqual({ ok: false, error: "a1's agent has no transcript yet." });
 	});
+
+	test("a question read is bound to the ask and omp run shown; only a well-formed answer is drawn", async () => {
+		const parts = [{ kind: "text", text: "Which?", head: false }, { kind: "choice", name: "w", multiple: true, options: [{ label: "A", checked: true }] }, { kind: "card", text: "Ship?", yes: "Fix", no: "Ignore" }];
+		const { calls, ops } = fake(() => ({ out: JSON.stringify({ ask: "c1", parts, why: null }) }));
+		expect(await ops.agentQuestion("r1", "c1", "g1")).toEqual({ ok: true, question: { lines: [{ text: "Which?", head: false }, { text: "Choose any of:", head: false }, { text: "□ A (preselected)", head: false }, { text: "? Ship? (Fix or Ignore)", head: false }] } });
+		expect(calls[0]).toEqual(["agent", "question", "r1", "--ask", "c1", "--generation", "g1", "--json", "--checkout", P]);
+		expect(await fake(() => ({ out: JSON.stringify({ parts: null, why: "its ask is in a form roundhouse can't read" }) })).ops.agentQuestion("r1", "c1", null)).toEqual({ ok: true, question: { lines: null, why: "its ask is in a form roundhouse can't read" } });
+		const odd = { ok: false, error: "roundhouse agent question answered something unexpected" };
+		expect(await fake(() => ({ out: JSON.stringify({ parts: [{ kind: "html", html: "<b>x</b>" }] }) })).ops.agentQuestion("r1", "c1", null)).toEqual(odd);
+		expect(await fake(() => ({ code: 1, err: "a1's agent asks something else now (question c2): read that one instead. Nothing was read.\n" })).ops.agentQuestion("r1", "c1", null)).toEqual({ ok: false, error: "a1's agent asks something else now (question c2): read that one instead. Nothing was read." });
+	});
 });
 
 // The overlay's wiring (apps/tui/app.ts): every result redraws, every draw calls open(), the 1s timer calls tick().

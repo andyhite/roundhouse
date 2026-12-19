@@ -224,6 +224,47 @@ test("transcript: entries by line; --from resumes a reconnecting follow with not
 	} finally { w.done(); }
 });
 
+test("question: an ask-only frame's words and long options, bound to the very ask and generation; an approval, a replaced or stale ask is refused unread", async () => {
+	const w = world();
+	try {
+		const file = join(w.sessions, "s-r1.jsonl");
+		const msg = (role, content) => appendFileSync(file, `${JSON.stringify({ type: "message", timestamp: "2026-01-01T10:00:00.000Z", message: { role, content } })}\n`);
+		writeFileSync(file, `${JSON.stringify({ type: "session", id: "s-r1" })}\n`);
+		writeFileSync(w.r1.ompFile, JSON.stringify({ id: "s-r1", file }));
+		const long = "Keep the branch open and wait for the next release ".repeat(8).trim();
+		msg("assistant", [{ type: "toolCall", id: "t0", name: "bash", arguments: { command: "echo SECRET" } }]);
+		// the frame holds the ask alone: no text before it says what it asks
+		msg("assistant", [{ type: "toolCall", id: "c1", name: "ask", arguments: { i: "Asking", html: `<form><p>Which way?</p><label><input type="radio" name="w" value="a" checked> Upgrade now</label><label><input type="radio" name="w" value="b"> ${long}</label></form>` } }]);
+		w.report(w.r1, asking);
+		expect(await w.result(["question", "r1", "--ask", "c1"])).toEqual({ code: 0, err: [], out: ["Which way?", "Choose one of:", "○ Upgrade now (preselected)", `○ ${long}`, "Answer it: roundhouse answer r1 --ask c1 --generation g1 -m <text>"] });
+		const j = JSON.parse((await w.result(["question", "r1", "--ask", "c1", "--generation", "g1", "--json"])).out[0]);
+		expect(j).toEqual({ attempt: "r1", issue: "a1", ask: "c1", generation: "g1", why: null, parts: [
+			{ kind: "text", text: "Which way?", head: false },
+			{ kind: "choice", name: "w", multiple: false, options: [{ label: "Upgrade now", checked: true }, { label: long, checked: false }] }] });
+		expect(JSON.stringify(j)).not.toContain("SECRET");
+		const refused = async (argv, why) => { expect(await w.result(argv)).toEqual({ code: 1, out: [], err: [why] }); };
+		// replaced: it asks c2 now; stale: its omp was relaunched; an approval is never shown as a question
+		w.report(w.r1, { ...asking, ask: { id: "c2" } });
+		await refused(["question", "r1", "--ask", "c1"], "a1's agent asks something else now (question c2): read that one instead. Nothing was read.");
+		await refused(["question", "r1", "--ask", "c2"], "a1's agent's question c2 isn't in its transcript yet, so its words can't be shown: read it in its tab (roundhouse agent open r1).");
+		w.report(w.r1, { ...asking, generation: "g2" });
+		await refused(["question", "r1", "--ask", "c1", "--generation", "g1"], "a1's omp was relaunched (generation g2 now, not g1): its questions are a new run's. Nothing was read.");
+		w.report(w.r1, approving);
+		await refused(["question", "r1", "--ask", "c1"], "a1's agent is waiting for a tool approval, not a question: an approval isn't shown as one (decide it in its tab: roundhouse agent open r1). Nothing was read.");
+		w.report(w.r1, working);
+		await refused(["question", "r1", "--ask", "c1"], "a1's agent isn't asking anything now. Nothing was read.");
+		await refused(["question", "r1", "--ask", "t0"], "a1's agent isn't asking anything now. Nothing was read.");
+		// a tool call that isn't an ask is never read as one, even under the open ask's id
+		w.report(w.r1, { ...asking, ask: { id: "t0" } });
+		await refused(["question", "r1", "--ask", "t0"], "a1's agent's question t0 isn't in its transcript yet, so its words can't be shown: read it in its tab (roundhouse agent open r1).");
+		// a form it can't read is said so, with where to read it
+		msg("assistant", [{ type: "toolCall", id: "c3", name: "ask", arguments: { prompt: "?" } }]);
+		w.report(w.r1, { ...asking, ask: { id: "c3" } });
+		expect((await w.result(["question", "r1", "--ask", "c3"])).out[0]).toBe("a1's agent's question can't be shown here: its ask is in a form roundhouse can't read. Read it in its tab (roundhouse agent open r1).");
+		expect((await w.result(["question", "r1"])).code).toBe(2);
+	} finally { w.done(); }
+});
+
 test("open shows a Tern session's own tab in its loop's window; a parked block, a closed window, another program or a headless session is reported, nothing focused", async () => {
 	const w = world();
 	try {

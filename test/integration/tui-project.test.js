@@ -32,6 +32,7 @@ afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = 
 // stopped: the status read says no loop runs either.
 // guided (with work): appr is a tracker ticket's mirror waiting on you (Plan with agent), w2's session (run r5) asks a live
 // omp question (ask-1 of omp run g1; w.ask(id) asks another, in its state file now and in the view's next read: w.reread()),
+// its transcript holding each ask's form (ask-1 alone in its frame, with a long option; ask-2 another question),
 // and a fake omp on PATH prints its argv and the terminal's mode, then reads a line from the terminal: "fail" exits 1, EOF
 // exits 3, anything else 0. A responder stands in for r5's omp: every answer in its inbox gets an ok receipt.
 // installed: run the view as an installed release (src/release/install.ts's layout) under a root whose path has spaces,
@@ -94,7 +95,13 @@ async function world({ work = false, stopped = false, installed = null, guided =
 	const reported = () => ({ state: "waiting_input", since: new Date(NOW - 2 * 60_000).toISOString(), ask: { id: live.ask, since: new Date(NOW - 2 * 60_000).toISOString() }, generation: "g1" });
 	if (guided) {
 		mkdirSync(runs, { recursive: true });
-		writeFileSync(join(runs, "r5.json"), JSON.stringify({ runId: "r5", id: "w2", role: "generator", title: "w2", state: "running", start: NOW - 60_000, stateFile, inboxFile: inbox }));
+		const sessions = join(home, ".omp/agent/sessions/ballast"), transcript = join(sessions, "s-r5.jsonl"), ompFile = join(runs, "r5.omp.json");
+		mkdirSync(sessions, { recursive: true });
+		const ask = (id, html) => JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id, name: "ask", arguments: { i: "Asking", html } }] } });
+		writeFileSync(transcript, `${[ask("ask-1", `<form><p>Which token scheme?</p><label><input type="radio" name="t" value="a" checked> Single-use tokens</label><label><input type="radio" name="t" value="b"> ${LONG_OPTION}</label><script>alert(1)</script></form>`),
+			ask("ask-2", "<form><p>Rotate the keys now or later?</p></form>")].join("\n")}\n`);
+		writeFileSync(ompFile, JSON.stringify({ id: "s-r5", file: transcript }));
+		writeFileSync(join(runs, "r5.json"), JSON.stringify({ runId: "r5", id: "w2", role: "generator", title: "w2", state: "running", start: NOW - 60_000, stateFile, inboxFile: inbox, ompFile, ompSession: "s-r5" }));
 		writeFileSync(stateFile, JSON.stringify(reported()));
 		writeFileSync(inbox, "");
 		const acked = new Set(), answers = () => readFileSync(inbox, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).answer).filter(Boolean);
@@ -140,6 +147,8 @@ async function world({ work = false, stopped = false, installed = null, guided =
 }
 
 const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
+// ask-1's second option: long enough to wrap over several lines, its last word the proof it is shown whole
+const LONG_OPTION = `Keep the current session tokens and rotate them only when a person signs out from every device they own, ${"then audit the rotation log once a week ".repeat(4)}zz-option-end`;
 // The focused selection's line, after its mark.
 const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector|Queue|Needs you|Request)/.test(l))?.split("▌")[1] ?? "";
 // ↓ (or ↑) until the focused selection reads text (the Graph's cards are in reading order).
@@ -720,9 +729,15 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor("Needs you 5");
 		await t.send("3");
 		await downTo(t, "Agent question · w2 · generator");
-		await t.waitFor("roundhouse agent transcript r5");
+		await t.waitFor("Which token scheme?"); // its own words: the ask alone in its frame, no text before it
+		await t.waitFor("○ Single-use tokens (preselected)");
+		await t.waitFor("zz-option-end"); // the long option whole, wrapped
+		expect(t.screen()).not.toContain("alert(1)");
+		shot(t, "wide-live-question");
 		await t.send("a");
 		await t.waitFor("Answer w2's agent");
+		await t.waitFor((s) => s.split("Answer w2's agent")[1]?.includes("Which token scheme?")); // the sheet shows the question it answers
+		shot(t, "wide-live-sheet");
 		await t.send("Use single-use tokens");
 		w.ask("ask-2"); // the agent asks something else; the view still shows ask-1
 		await t.send(KEY.tab);
@@ -733,8 +748,11 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		shot(t, "wide-live-refused");
 		await w.reread();
 		await t.waitFor("Its agent asks something else now: Enter reads it again");
+		await t.waitFor("Rotate the keys now or later?"); // the request pane reads the new ask
+		await t.waitFor((s) => !s.includes("Which token scheme?")); // the replaced one is shown nowhere
 		await t.send(KEY.enter);
 		await t.waitFor("Its agent asks something else now than");
+		await t.waitFor((s) => s.split("Answer w2's agent")[1]?.includes("Rotate the keys now or later?")); // the sheet shows the ask the answer goes to
 		expect(w.answers()).toEqual([]);
 		await t.send(KEY.enter);
 		await t.waitFor("Answered w2's agent.");
