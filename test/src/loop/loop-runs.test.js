@@ -201,58 +201,119 @@ async function handVia(fx, loop, args, cliRun) {
 const scopesDir = (fx) => join(statusDir(fx), "scopes");
 const afterScope = (fx) => (cmd) => cmd[0] === "kata" && cmd[1] === "list" && existsSync(scopeFile(statusDir(fx), "g2"));
 
-for (const when of ["before", "after"]) {
-	test(`a live loop that claims a Run's issue ${when} its kata claim, between the Run's save and its second read, runs it once: the start says it was handed over and its models hold through review`, async () => {
-		const fx = await fixture();
-		setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 3 }); });
-		writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // the Run beside g1
-		writeFileSync(fx.f("linger-g1"), "");
-		writeFileSync(fx.f("evaluate-g2"), "close");
-		// The loop's claim of g2 waits ("before") until the start has returned: its record is saved and the Run taken.
-		let atClaim = false, letClaim;
-		const claimGate = new Promise((r) => { letClaim = r; });
-		const run = fx.loopRun;
-		fx.loopRun = async (cmd, opts) => {
-			if (when === "before" && cmd[0] === "kata" && cmd.slice(3, 5).join(" ") === "claim g2") { atClaim = true; await claimGate; } // kata --as <role> claim g2
-			return run(cmd, opts);
-		};
-		const loop = startLoop(fx, ["--slots", "1"]);
-		await waitFor(fx, "g1 in the loop's one slot", () => existsSync(fx.f("omp-g1.started")));
+test("an issue Run is private until its start's last checks pass: an owner round between its save and its second read claims nothing, and the handed Run then runs once, its models holding through review", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 3 }); });
+	writeFileSync(fx.f("judge.answer"), JSON.stringify({ overlap: 0 })); // the Run beside g1
+	writeFileSync(fx.f("linger-g1"), "");
+	writeFileSync(fx.f("evaluate-g2"), "close");
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1 in the loop's one slot", () => existsSync(fx.f("omp-g1.started")));
 
-		let ticked = false, hookError = null;
-		const r = await handVia(fx, loop, ["--issue", "g2", "--generator-model", "good/gen", "--evaluator-model", "good/eval"], async (cmd, opts, run) => {
-			if (!ticked && afterScope(fx)(cmd)) { // the owner's admission tick, between the save and the second read
-				ticked = true;
-				loop.handle.signal("SIGUSR2");
-				// a failed wait would read as a refusal of the start: kept, to fail the test itself
-				await waitFor(fx, `the loop's claim of g2 (${when})`, () => (when === "before" ? atClaim : existsSync(fx.f("omp-g2.started")))).catch((e) => { hookError = e; });
-			}
-			return run(cmd, opts);
-		});
-		letClaim();
-		if (hookError) throw hookError;
-		expect(ticked).toBe(true);
-		expect(r).toMatchObject({ code: 0, out: expect.stringContaining(`Handed to loop ${process.pid}`) });
-		expect(r.err).toBe("");
-		await waitFor(fx, "g2's generator", () => existsSync(fx.f("omp-g2.started")));
-		expect(readFileSync(fx.f("omp-g2.argv"), "utf8")).toContain("--model\ngood/gen\n");
-		const scope = JSON.parse(readFileSync(scopeFile(statusDir(fx), "g2"), "utf8"));
-		expect(scope.models).toEqual({ generator: "good/gen", evaluator: "good/eval" });
-		fx.release("g2");
-		await waitFor(fx, "g2's generator finalized", () => fx.jsonl().filter((x) => x.id === "g2").length === 1);
-		fx.release("g2");
-		await waitFor(fx, "g2's evaluator finalized", () => fx.jsonl().filter((x) => x.id === "g2").length === 2);
-		expect(fx.jsonl().filter((x) => x.id === "g2").map((x) => [x.role, x.model, x.scope])).toEqual([["generator", "good/gen", scope.id], ["evaluator", "good/eval", scope.id]]);
-		expect(claims(fx, "g2")).toBe(2); // one claim per role: exactly one launch of each
-		expect(fx.lines("tern.log").filter((l) => l.startsWith("tern new") && l.includes("g2-")).length).toBe(2);
-		expect(issues(fx).g2).toMatchObject({ status: "closed" });
-		expect(ended(fx)).toMatchObject([{ id: scope.id, issue: "g2", outcome: { status: "closed" } }]);
-		expect(readdirSync(scopesDir(fx)).filter((n) => n !== "ended")).toEqual([]);
-		loop.stop();
-		fx.release("g1");
-		expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
-	}, 90_000);
-}
+	let ticked = false;
+	const r = await handVia(fx, loop, ["--issue", "g2", "--generator-model", "good/gen", "--evaluator-model", "good/eval"], async (cmd, opts, run) => {
+		if (!ticked && afterScope(fx)(cmd)) { // the owner's admission tick, between the save and the second read
+			ticked = true;
+			expect(readScopes(statusDir(fx))).toMatchObject({ scopes: [], starting: [{ issue: "g2" }] });
+			loop.handle.signal("SIGUSR2");
+			await fx.assertQuiet(3, "g2 launched under a starting Run", () => !existsSync(fx.f("omp-g2.started")));
+		}
+		return run(cmd, opts);
+	});
+	expect(ticked).toBe(true);
+	expect(r).toMatchObject({ code: 0, out: expect.stringContaining(`Handed to loop ${process.pid}`) });
+	expect(r.err).toBe("");
+	await waitFor(fx, "g2's generator", () => existsSync(fx.f("omp-g2.started")));
+	expect(readFileSync(fx.f("omp-g2.argv"), "utf8")).toContain("--model\ngood/gen\n");
+	const scope = JSON.parse(readFileSync(scopeFile(statusDir(fx), "g2"), "utf8"));
+	expect(scope.models).toEqual({ generator: "good/gen", evaluator: "good/eval" });
+	fx.release("g2");
+	await waitFor(fx, "g2's generator finalized", () => fx.jsonl().filter((x) => x.id === "g2").length === 1);
+	fx.release("g2");
+	await waitFor(fx, "g2's evaluator finalized", () => fx.jsonl().filter((x) => x.id === "g2").length === 2);
+	expect(fx.jsonl().filter((x) => x.id === "g2").map((x) => [x.role, x.model, x.scope])).toEqual([["generator", "good/gen", scope.id], ["evaluator", "good/eval", scope.id]]);
+	expect(claims(fx, "g2")).toBe(2); // one claim per role: exactly one launch of each
+	expect(fx.lines("tern.log").filter((l) => l.startsWith("tern new") && l.includes("g2-")).length).toBe(2);
+	expect(issues(fx).g2).toMatchObject({ status: "closed" });
+	expect(ended(fx)).toMatchObject([{ id: scope.id, issue: "g2", outcome: { status: "closed" } }]);
+	expect(readdirSync(scopesDir(fx)).filter((n) => n !== "ended")).toEqual([]);
+	loop.stop();
+	fx.release("g1");
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+}, 90_000);
+
+// The reviewed loop replaced while a start reads Kata: owner.json names a new lock generation (its run). Returns the undo.
+const replaceOwner = (fx) => {
+	const f = join(fx.lockDir, "owner.json"), was = readFileSync(f, "utf8");
+	writeFileSync(f, JSON.stringify({ ...JSON.parse(was), run: Number(JSON.parse(was).run) + 1 }));
+	return () => writeFileSync(f, was);
+};
+
+test("a loop replaced or draining while an issue Run's start reads Kata refuses it: the Run is withdrawn, nothing is claimed or launched, and no other loop is named as having it", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.g2 = issue("g2", { priority: 3 }); });
+	writeFileSync(fx.f("linger-g1"), "");
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1 in the loop's one slot", () => existsSync(fx.f("omp-g1.started")));
+	// replaced at the second eligibility read, after the Run was saved
+	let undo = null;
+	const r = await handVia(fx, loop, ["--issue", "g2"], async (cmd, opts, run) => {
+		if (!undo && afterScope(fx)(cmd)) undo = replaceOwner(fx);
+		return run(cmd, opts);
+	});
+	undo();
+	expect(r).toMatchObject({ code: 1, out: "", err: expect.stringContaining(`No Run started: the repo's loop changed while the Run was being started (loop ${process.pid} then, loop ${process.pid} now): start it again.`) });
+	expect(readdirSync(scopesDir(fx))).toEqual([]);
+	// replaced at the first read (kata ready), before anything was saved
+	undo = null;
+	const early = await handVia(fx, loop, ["--issue", "g2"], async (cmd, opts, run) => {
+		if (!undo && cmd[0] === "kata" && cmd[1] === "ready") undo = replaceOwner(fx);
+		return run(cmd, opts);
+	});
+	undo();
+	expect(early).toMatchObject({ code: 1, out: "", err: expect.stringContaining("changed while the Run was being started") });
+	expect(readdirSync(scopesDir(fx))).toEqual([]);
+	loop.handle.signal("SIGUSR2");
+	await fx.assertQuiet(3, "g2 launched after its Run was withdrawn", () => !existsSync(fx.f("omp-g2.started")));
+	expect(claims(fx, "g2")).toBe(0);
+	// stopped (draining) during the second read: refused the same way
+	let stopped = false;
+	const drained = await handVia(fx, loop, ["--issue", "g2"], async (cmd, opts, run) => {
+		if (!stopped && afterScope(fx)(cmd)) {
+			stopped = true;
+			loop.stop();
+			await waitFor(fx, "the loop to draw draining", () => JSON.parse(readFileSync(join(fx.lockDir, "board.json"), "utf8")).draining === true);
+		}
+		return run(cmd, opts);
+	});
+	expect(drained).toMatchObject({ code: 1, out: "", err: expect.stringContaining(`No Run started: loop ${process.pid} is draining. Start the Run once it has exited.`) });
+	expect(readdirSync(scopesDir(fx))).toEqual([]);
+	fx.release("g1");
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+	expect(claims(fx, "g2")).toBe(0);
+}, 90_000);
+
+test("a loop replaced while an epic Run's start reads its issues refuses it: the Run and every reservation are withdrawn and nothing under it is claimed", async () => {
+	const fx = await fixture();
+	setKata(fx, (s) => { s.issues.w1 = issue("w1", { priority: 3 }); for (const id of ["a1", "a3"]) s.issues[id] = issue(id, { parent: "w1", priority: 3 }); });
+	writeFileSync(fx.f("linger-g1"), "");
+	const loop = startLoop(fx, ["--slots", "1"]);
+	await waitFor(fx, "g1 in the loop's one slot", () => existsSync(fx.f("omp-g1.started")));
+	let undo = null;
+	const r = await handVia(fx, loop, ["--epic", "w1"], async (cmd, opts, run) => {
+		if (!undo && readsW1(fx, cmd)) undo = replaceOwner(fx);
+		return run(cmd, opts);
+	});
+	undo();
+	expect(r).toMatchObject({ code: 1, out: "", err: expect.stringContaining("No Run started: the repo's loop changed while the Run was being started") });
+	expect(readdirSync(scopesDir(fx))).toEqual([]);
+	loop.handle.signal("SIGUSR2");
+	await fx.assertQuiet(3, "a member launched after the Run was withdrawn", () => !["a1", "a3"].some((id) => existsSync(fx.f(`omp-${id}.started`))));
+	expect([claims(fx, "a1"), claims(fx, "a3"), claims(fx, "w1")]).toEqual([0, 0, 0]);
+	loop.stop();
+	fx.release("g1");
+	expect(await exited(fx, loop, "the drained loop to exit")).toBe(0);
+}, 90_000);
 
 test("a Run refused at its second read, with no claim under it, is withdrawn: nothing is claimed or launched and no scope file is left", async () => {
 	const fx = await fixture();

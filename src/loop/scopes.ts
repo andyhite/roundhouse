@@ -15,7 +15,8 @@
 // loop's first claim under it (takeScope), "withdrawn" by a start refused after saving it (dropScope). The first to make
 // it wins, so a refused start never leaves a claim running without its Run, nor drops a Run the loop already holds.
 // An epic Run starts private: its file holds starting { pid (the starting process) } until every issue under it is
-// reserved and its start's checks pass (activateScope). The loop admits, publishes and shows only active Runs, so a
+// reserved and its start's checks pass (activateScope); so does an issue Run its start saves (hold), until its checks and
+// the owner it goes to are read again. The loop admits, publishes and shows only active Runs, so a
 // refused start launches nothing; it keeps a starting Run's members, and withdraws one whose starting process is gone.
 // A capacity boost's batch (roundhouse --boost --batch) starts private the same way, each of its issue Runs holding
 // starting { pid, batch (the batch's id), kept (true once that start keeps the issue's plan: a withdrawal removes it) },
@@ -176,13 +177,15 @@ function linkNew(statusDir: string, file: string, data: object): boolean {
 }
 
 // Saves a new Run for issue, or returns null when the issue already is in one. An epic Run is saved starting (pid's), and
-// so is a batch's issue Run (stage: the batch's id, from batchId) until commitBatch.
-export function createScope(statusDir: string, { kind = "issue", issue, models, plan, workers = 1, batch = false, stage = null }: { kind?: string; issue: string; models: Scope["models"]; plan: ScopePlan; workers?: number | null; batch?: boolean; stage?: string | null }, now = Date.now(), pid = process.pid): Scope | null {
-	const scope: Scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), ...(batch && kind === "issue" ? { batch: true, ...(stage ? { starting: { pid, batch: stage } } : {}) } : {}), at: new Date(now).toISOString() };
+// so is an issue Run saved with hold (its start's checks still to come, until activateScope) and a batch's issue Run
+// (stage: the batch's id, from batchId) until commitBatch.
+export function createScope(statusDir: string, { kind = "issue", issue, models, plan, workers = 1, batch = false, stage = null, hold = false }: { kind?: string; issue: string; models: Scope["models"]; plan: ScopePlan; workers?: number | null; batch?: boolean; stage?: string | null; hold?: boolean }, now = Date.now(), pid = process.pid): Scope | null {
+	const scope: Scope = { id: randomBytes(8).toString("hex"), kind, issue, models, plan, ...(kind === "epic" ? { workers, starting: { pid } } : {}), ...(batch && kind === "issue" ? { batch: true, ...(stage ? { starting: { pid, batch: stage } } : {}) } : hold && kind === "issue" ? { starting: { pid } } : {}), at: new Date(now).toISOString() };
 	return linkNew(statusDir, scopeFile(statusDir, issue), scope) ? scope : null;
 }
 
-// Makes a started epic Run active, for the loop to admit: only its starting process calls it, once all is reserved.
+// Makes a started epic or held issue Run active, for the loop to admit: only its starting process calls it, once all is
+// reserved and checked.
 export function activateScope(statusDir: string, scope: Scope): Omit<Scope, "starting"> {
 	const { starting, ...active } = scope;
 	atomicWrite(scopeFile(statusDir, scope.issue), JSON.stringify(active));

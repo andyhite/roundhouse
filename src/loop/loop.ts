@@ -545,31 +545,40 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (!(await membership(showIssue, issueId)).all.size) return `${issueId} has no issues under it: run it with --issue ${issueId}`;
 		return problemOf(await runPlan());
 	};
-	// Saves the Run (its models and frozen plan) once the issue can run, and for an epic Run reserves every issue under it
-	// (all or none), then checks again: a claim the loop made meanwhile (it saves its run record before it reads the scope
-	// file, src/loop/runs.ts reserve) refuses it. A live loop may also have claimed under an issue Run meanwhile (the issue
-	// is then no longer ready): a refusal withdraws the Run only if the loop hasn't taken it (dropScope), and one the loop
-	// took has started. An epic Run stays private (starting) until both pass, so the loop never claims under one that is
-	// refused: a refusal always withdraws it whole. Returns the scope.
-	async function startRun() {
+	// Saves the Run (its models and frozen plan) once the issue can run, private (starting) so no loop claims under it yet,
+	// and for an epic Run reserves every issue under it (all or none), then checks again: a claim the loop made meanwhile
+	// (it saves its run record before it reads the scope file, src/loop/runs.ts reserve) refuses it. Handed to a running
+	// loop (reviewed: the owner this start was decided under), it then reads that loop again, after every Kata read: a loop
+	// replaced (a new lock generation), gone or draining since refuses it. A refusal withdraws the Run whole, its
+	// reservations too, so nothing of it was ever dispatchable. Only then is it activated, and owner.json read once more:
+	// a loop that replaced the reviewed one in that last instant has the Run withdrawn, or, when it already took it, is
+	// named as the loop that runs it. Returns the scope and the loop it went to (null: this process's own).
+	async function startRun(reviewed: Owner | null): Promise<{ scope: Omit<Scope, "starting">; to: Owner | null }> {
 		const why = await runRefusal().catch((e: unknown) => messageOf(e));
 		if (why) refuse(`No Run started: ${why}.`);
 		const frozen = await freezePlan(statusDir, issueId, config, showIssue, time.now(), (a: string[]) => run(["git", ...a])).catch((e: unknown) => ({ problem: messageOf(e) }));
 		if ("problem" in frozen) return refuse(`No Run started: ${issueId}'s publication can't be planned: ${frozen.problem}.`);
-		const scope = createScope(statusDir, { kind: args.epic ? "epic" : "issue", issue: issueId, models: runModels, plan: frozen.plan, workers: args.workers }, time.now(), pid);
+		const scope = createScope(statusDir, { kind: args.epic ? "epic" : "issue", issue: issueId, models: runModels, plan: frozen.plan, workers: args.workers, hold: true }, time.now(), pid);
 		if (!scope) return refuse(`No Run started: ${heldBy(statusDir, issueId)}.`);
+		const withdrawn = (text: string): never => { dropScope(statusDir, scope); return refuse(`No Run started: ${text}.`); };
 		if (args.epic) {
 			const r = await reserveAll(statusDir, scope, showIssue).catch((e: unknown) => ({ problem: messageOf(e) }));
-			const again = "members" in r ? await runRefusal(scope.id).catch((e: unknown) => messageOf(e)) : null;
-			if (!("members" in r) || again) {
-				dropScope(statusDir, scope);
-				return refuse(`No Run started: ${again || ("problem" in r ? r.problem : `${issueId} overlaps other Runs, so none of its issues was taken: ${"conflicts" in r ? r.conflicts.join(", ") : ""}`)}.`);
-			}
-			return activateScope(statusDir, scope);
+			if (!("members" in r)) withdrawn("problem" in r ? r.problem : `${issueId} overlaps other Runs, so none of its issues was taken: ${"conflicts" in r ? r.conflicts.join(", ") : ""}`);
 		}
 		const again = await runRefusal(scope.id).catch((e: unknown) => messageOf(e));
-		if (again && dropScope(statusDir, scope)) refuse(`No Run started: ${again}.`);
-		return scope;
+		if (again) withdrawn(again);
+		if (!reviewed) return { scope: activateScope(statusDir, scope), to: null };
+		const changed = (now: Owner | null) => ownerToken(now) !== ownerToken(reviewed) || now?.pid !== reviewed.pid;
+		const changedText = (now: Owner | null) => `the repo's loop changed while the Run was being started (loop ${reviewed.pid} then, ${now ? `loop ${now.pid}` : "no loop"} now): start it again`;
+		const now = await liveOwner();
+		if (changed(now)) withdrawn(changedText(now));
+		const board = readJsonSafe(join(lockDir, "board.json"), null);
+		if (isObject(board) && board.draining) withdrawn(`loop ${reviewed.pid} is draining. Start the Run once it has exited`);
+		const active = activateScope(statusDir, scope);
+		const after = ownerOf(readJsonSafe(join(lockDir, "owner.json"), null));
+		if (!changed(after)) return { scope: active, to: reviewed };
+		if (dropScope(statusDir, active)) refuse(`No Run started: ${changedText(after)}.`);
+		return { scope: active, to: after }; // the replacement took it: it runs there, and the start says so
 	}
 	const runLine = (scope: Omit<Scope, "starting">) => `Run ${scope.id} of ${scope.kind === "epic" ? `the issues under ${scope.issue} (${scope.workers} worker${scope.workers === 1 ? "" : "s"})` : scope.issue}: generator on ${scope.models?.generator ?? "the project's model"}, evaluator on ${scope.models?.evaluator ?? "the project's model"}, ${scope.plan.integration} integration, ${scope.plan.root ? `${scope.plan.publish} of ${scope.plan.branch} into main once all are done` : `${scope.plan.publish} into ${scope.plan.base}`}`;
 	// ── a capacity boost (--boost) ──────────────────────────────────────────────────────────────
@@ -622,9 +631,10 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		if (owner) {
 			const board = readJsonSafe(join(lockDir, "board.json"), null);
 			if (isObject(board) && board.draining) refuse(`No Run started: loop ${owner.pid} is draining. Start the Run once it has exited.`);
-			const scope = await startRun();
-			try { signalLoop(statusDir, owner, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop adopts the Run
-			stdout(`${runLine(scope)}. Handed to loop ${owner.pid}: it runs in none of its slots.`);
+			const { scope, to } = await startRun(owner);
+			const loop = to ?? owner; // the loop that has the Run, as startRun read it last
+			try { signalLoop(statusDir, loop, "SIGUSR2", { platform, kill }); } catch {} // gone meanwhile: the next loop adopts the Run
+			stdout(`${runLine(scope)}. Handed to loop ${loop.pid}: it runs in none of its slots.`);
 			quit(0);
 		}
 		// None: this process becomes the repo's loop, its scheduling off. Refused now, it starts nothing.
@@ -793,7 +803,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	const whoami: unknown = JSON.parse(await must(["kata", "whoami", "--json"], as()));
 	const human = isObject(whoami) && typeof whoami.actor === "string" ? whoami.actor : ""; // whose comments are the human's
 	// run --issue with no loop running: its Run is saved now, with the lock held and startup checked, before recovery.
-	if (args.issue) say(runLine(await startRun()));
+	if (args.issue) say(runLine((await startRun(null)).scope));
 	else if (args.runs) for (const s of readScopes(statusDir).scopes) say(runLine(s));
 
 	const records = makeRecords(join(statusDir, "runs"));
