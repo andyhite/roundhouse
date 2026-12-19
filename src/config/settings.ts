@@ -36,6 +36,8 @@
 // task-remove, `run` what it unsets, `confirm` the row it shows once pressed, until a second press removes it).
 // A `then` row is { id, set } (id parts like an argv element's), so the block can edit and write it before the read
 // that draws it.
+// A row whose write is bound to what was reviewed carries its `rev` (config --json's, see src/config/config.ts): a leaf
+// row its key's, a routing row the route's, a task's rows (but Run now) the task's. A write may pass it as --rev.
 
 import type { ConfigReport, ReportKey, TaskReport } from "./config.ts";
 import { isObject } from "./load.ts";
@@ -97,18 +99,18 @@ const ROLE_MODELS = /^model\.(default|generator|evaluator)$/;
 // A page's sections. off: how its Turn off routing removes the route, "unset" or "null" (see the header). A routed page
 // leaves out the role models, which nothing it launches runs.
 function rows(page: string, keys: ReportKey[], row: (k: ReportKey) => Row, off: "unset" | "null"): Section[] {
-	const routed = keys.find((k) => k.key === "route.tiers.light")?.value != null;
+	const light = keys.find((k) => k.key === "route.tiers.light"), routed = light?.value != null, rev = light?.rev;
 	return SECTIONS.map(([id, title, has]) => {
 		// autoMerge only acts on a merge request: with merge as the publish method nothing reads it, so it isn't offered
 		const merging = keys.find((k) => k.key === "publish")?.value !== "merge-request";
 		let list = keys.filter((k) => has(k.key) && !(routed && ROLE_MODELS.test(k.key)) && !(merging && k.key === "autoMerge")).map(row);
-		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", run: off === "null" ? ["config", "set", scope(page), "route", "null"] : ["config", "unset", scope(page), "route"], control: { k: "action", act: "route-off", label: "Turn off" } });
+		if (id === "routing" && routed) list.push({ id: `route-off@${page}`, label: "Turn off routing", hint: "Removes the route: sessions run on the Models section's models.", rev, run: off === "null" ? ["config", "set", scope(page), "route", "null"] : ["config", "unset", scope(page), "route"], control: { k: "action", act: "route-off", label: "Turn off" } });
 		else if (id === "routing") {
 			const tiers = keys.filter((k) => ROUTE_NEEDS.test(k.key));
-			list = tiers.map((k) => ({ id: `${k.key}@${page}`, label: k.label, hint: hint(k), draft: true, control: { k: "text", value: "", mono: true, placeholder: "Not set" } }));
+			list = tiers.map((k) => ({ id: `${k.key}@${page}`, label: k.label, hint: hint(k), draft: true, rev, control: { k: "text", value: "", mono: true, placeholder: "Not set" } }));
 			// the route as JSON, each tier its draft's text, in the order a person reads them
 			const route = ['{"tiers":{', ...tiers.flatMap((k, i) => [`${i ? "," : ""}${JSON.stringify(k.key.replace(ROUTE_NEEDS, ""))}:`, { draft: `${k.key}@${page}`, json: true }]), "}}"];
-			list.push({ id: `route-on@${page}`, label: "Turn on routing", hint: "Writes the three tier models together, as one route.", needs: list.map((r) => r.id), run: ["config", "set", scope(page), "route", route], control: { k: "action", act: "route-on", label: "Turn on" } });
+			list.push({ id: `route-on@${page}`, label: "Turn on routing", hint: "Writes the three tier models together, as one route.", needs: list.map((r) => r.id), rev, run: ["config", "set", scope(page), "route", route], control: { k: "action", act: "route-on", label: "Turn on" } });
 		}
 		return { id: `${id}@${page}`, title, page, rows: list };
 	}).filter((s) => s.rows.length);
@@ -125,10 +127,10 @@ function taskSections(dir: string, keys: ReportKey[], tasks: TaskReport[] | unde
 	] }];
 	const priority = keys.find((x) => x.key === "intake.defaultPriority")?.value ?? 2;
 	for (const t of tasks ?? []) {
-		const n = t.name, task = isObject(t.task) ? t.task : {}, key = `tasks.${n}`, issue = isObject(task.issue) ? task.issue : {};
+		const n = t.name, task = isObject(t.task) ? t.task : {}, key = `tasks.${n}`, issue = isObject(task.issue) ? task.issue : {}, rev = t.rev;
 		const k = (l: string) => { const found = keys.find((x) => x.key === `${key}.${l}`); if (!found) throw new Error(`the report has no ${key}.${l} key`); return found; };
 		const id = (l: string) => `${key}.${l}@${dir}`;
-		const field = (l: string, control: Obj): Row => ({ id: id(l), label: k(l).label, hint: hint(k(l)), ...writes(dir, `${key}.${l}`), ...(k(l).optional && { changed: k(l).projectValue !== undefined, defaultLabel: `Default: ${shown(k(l).default)}` }), control });
+		const field = (l: string, control: Obj): Row => ({ id: id(l), label: k(l).label, hint: hint(k(l)), ...writes(dir, `${key}.${l}`), rev, ...(k(l).optional && { changed: k(l).projectValue !== undefined, defaultLabel: `Default: ${shown(k(l).default)}` }), control });
 		// the argv writing the whole task with drop's keys gone and add's set: a choice's one write
 		const swap = (drop: string[], add: Obj) => ["config", "set", "--project", key, JSON.stringify({ ...Object.fromEntries(Object.entries(task).filter(([x]) => !drop.includes(x))), ...add })];
 		const trigger = "every" in task ? "every" : "at", action = "issue" in task ? "issue" : "command";
@@ -138,12 +140,12 @@ function taskSections(dir: string, keys: ReportKey[], tasks: TaskReport[] | unde
 				hint: t.draft ? `Kept in this clone until it has ${needs.join(" and ") || "what it lacks"}; then it is written to main.` : "Its last run and when it is next due. Run now runs it as the file has it, loop running or not.",
 				...(t.draft ? { disabled: "A draft can't run yet." } : t.running && { disabled: "Running now: the loop's run, or another roundhouse task run." }),
 				control: { k: "action", act: "task-run", label: "Run now" } },
-			{ id: id("trigger"), label: "Trigger", hint: `Every N seconds, or once a day at a local time (${key}.every or ${key}.at).`,
+			{ id: id("trigger"), label: "Trigger", hint: `Every N seconds, or once a day at a local time (${key}.every or ${key}.at).`, rev,
 				swaps: trigger === "every" ? { at: swap(["every"], { at: "09:00" }) } : { every: swap(["at"], { every: 3600 }) },
 				control: { k: "choice", style: "segmented", value: trigger, options: [{ value: "every", label: "Every" }, { value: "at", label: "Daily at" }] } },
 			trigger === "every" ? field("every", { k: "number", value: task.every, min: 60, step: 60, unit: "s" }) : field("at", { k: "text", value: text(task.at), mono: true, placeholder: "HH:MM" }),
 			field("if", { k: "text", value: text(task.if), mono: true, placeholder: "Always runs" }),
-			{ id: id("action"), label: "Action", hint: `Run a command, or file an issue for an agent (${key}.command or ${key}.issue).`,
+			{ id: id("action"), label: "Action", hint: `Run a command, or file an issue for an agent (${key}.command or ${key}.issue).`, rev,
 				swaps: action === "command" ? { issue: swap(["command", "worktree", "timeout"], { issue: { title: `Task ${n}` } }) } : { command: swap(["issue"], t.draft ? {} : { command: "true" }) },
 				then: action === "command" ? { issue: { id: id("issue.title"), set: writes(dir, `${key}.issue.title`).set } } : { command: { id: id("command"), set: writes(dir, `${key}.command`).set } },
 				control: { k: "choice", style: "segmented", value: action, options: [{ value: "command", label: "Command" }, { value: "issue", label: "Issue" }] } },
@@ -157,7 +159,7 @@ function taskSections(dir: string, keys: ReportKey[], tasks: TaskReport[] | unde
 				field("issue.priority", { k: "number", value: issue.priority ?? priority, min: 0, max: 4 }),
 				field("issue.labels", { k: "text", value: text(issue.labels), placeholder: "None (comma-separated)" }),
 			]),
-			{ id: `task-remove.${n}@${dir}`, label: "Remove task", hint: t.draft ? "Drops the draft." : `Removes ${n} from main's .roundhouse/config.json.`, run: ["config", "unset", "--project", key],
+			{ id: `task-remove.${n}@${dir}`, label: "Remove task", hint: t.draft ? "Drops the draft." : `Removes ${n} from main's .roundhouse/config.json.`, rev, run: ["config", "unset", "--project", key],
 				confirm: { label: `Remove ${n}?`, hint: "Press Remove again to remove it; Esc keeps it.", button: "Remove" },
 				control: { k: "action", act: "task-remove", label: "Remove…" } },
 		];
@@ -176,7 +178,7 @@ export function settingsView(user: ConfigReport, projects: ProjectPage[]): Setti
 		sections.push({ id: "applying@global", title: "Applying", page: "global", rows: [{ id: "restart-all@global", label: "Restart all", hint: `Restarts ${running.map((p) => p.name).join(", ")}.`, control: { k: "action", act: "restart-all", label: "Restart all" } }] });
 	}
 	sections.push(...rows("global", user.keys, (k) => ({
-		id: `${k.key}@global`, label: k.label, hint: hint(k), ...writes("global", k.key),
+		id: `${k.key}@global`, label: k.label, hint: hint(k), ...writes("global", k.key), rev: k.rev,
 		changed: k.userValue !== undefined, defaultLabel: `Default: ${shown(k.default)}`,
 		control: control(k, k.userValue, fallback(user.keys, k, k.default)),
 	}), "unset"));
@@ -193,7 +195,7 @@ export function settingsView(user: ConfigReport, projects: ProjectPage[]): Setti
 		}
 		const userRoute = keys.find((k) => k.key === "route.tiers.light")?.userValue != null;
 		sections.push(...rows(p.dir, keys, (k) => ({
-			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k), ...writes(p.dir, k.key),
+			id: `${k.key}@${p.dir}`, label: k.label, hint: hint(k), ...writes(p.dir, k.key), rev: k.rev,
 			changed: k.projectValue !== undefined,
 			defaultLabel: k.user && k.userValue !== undefined ? `Global: ${shown(k.userValue)}` : `Default: ${shown(k.default)}`,
 			control: control(k, k.projectValue, fallback(keys, k, k.user && k.userValue !== undefined ? k.userValue : k.default)),

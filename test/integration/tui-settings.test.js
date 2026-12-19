@@ -228,4 +228,55 @@ describe("roundhouse project: the Settings page", () => {
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 60_000);
+
+	test("a change made elsewhere under a draft or an armed Remove is refused in place, the draft kept, and written once reviewed", async () => {
+		const w = await world();
+		expect((await w.rh(["config", "set", "--project", "tasks.tidy", '{"every":3600,"command":"true"}'])).code).toBe(0);
+		const mine = (await w.config())["limits.rounds"].value + 1;
+		const t = await w.open(160, 42);
+		await t.waitFor("Window restoration");
+		await t.send(",");
+		await t.waitFor("Settings · ballast");
+		await to(t, cat, "Budget and limits");
+		await t.send(KEY.tab);
+		await to(t, row, "Review rounds");
+		await t.send(RIGHT);
+		await t.waitFor(`‹ ${mine} › · edited: Enter saves, r reverts`);
+
+		// another client sets it; once the page has read it, Save is refused with the draft kept
+		expect((await w.rh(["config", "set", "--project", "limits.rounds", "5"])).code).toBe(0);
+		await t.waitFor(() => /^• Review rounds/.test(row(t)), 10_000);
+		await t.send(KEY.enter);
+		await t.waitFor("Review rounds changed since you started here: it is 5 now.");
+		shot(t, "settings-stale-draft");
+		expect(row(t)).toContain(`‹ ${mine} › · edited`);
+		expect(w.file().limits).toEqual({ rounds: 5 });
+		// reviewed: the next Save writes it
+		await t.send(KEY.enter);
+		await t.waitFor(`set limits.rounds to ${mine}, committed to main`);
+		expect(w.file().limits).toEqual({ rounds: mine });
+
+		// Remove armed, then the task replaced under its name: the second press removes nothing
+		await t.send(KEY.tab);
+		await to(t, cat, "tidy");
+		await t.send(KEY.tab);
+		await to(t, row, "Remove task");
+		await t.send(KEY.enter);
+		await t.waitFor("Remove tidy? Enter removes · Esc keeps");
+		expect((await w.rh(["config", "unset", "--project", "tasks.tidy"])).code).toBe(0);
+		expect((await w.rh(["config", "set", "--project", "tasks.tidy", '{"at":"10:00","command":"echo replaced"}'])).code).toBe(0);
+		await t.waitFor("10:00", 10_000);
+		await t.send(KEY.enter);
+		await t.waitFor("Task tidy changed since you started here.");
+		shot(t, "settings-stale-remove");
+		expect(w.file().tasks).toEqual({ tidy: { at: "10:00", command: "echo replaced" } });
+		// asked again on the task shown now, then removed
+		await t.send(KEY.enter);
+		await t.waitFor("Remove tidy? Enter removes · Esc keeps");
+		await t.send(KEY.enter);
+		await t.waitFor("unset tasks.tidy, committed to main");
+		expect(w.file().tasks).toBeUndefined();
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 90_000);
 });

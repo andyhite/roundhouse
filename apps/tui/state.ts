@@ -75,16 +75,18 @@ export interface Open { id: string; goal: Goal | null }
 export type DashboardPage = Common & { kind: "dashboard"; sort: Sort; folded: string[] };
 // The Settings page (./settings.ts): scope "global" (the user config) or a project's id. Its regions are the categories
 // (the view's sections) and the selected one's rows; filter narrows both. editing: the text row taking keys; confirm: the
-// row a second press acts on (Remove task); busy: the row whose write runs and its submission's number; errors: each
-// row's last refusal, shown under it (its draft kept, in Nav.drafts under draftKey(scope, row id)).
+// row a second press acts on (Remove task), confirmRev the rev it showed at the first; busy: the row whose write runs
+// and its submission's number; errors: each row's last refusal, shown under it (its draft kept, in Nav.drafts under
+// draftKey(scope, row id)).
 export interface SettingsPage extends Common {
-	kind: "settings"; scope: string; filter: string; find: boolean; editing: string | null; confirm: string | null;
+	kind: "settings"; scope: string; filter: string; find: boolean; editing: string | null; confirm: string | null; confirmRev: string | null;
 	busy: { row: string; sent: number } | null; errors: Record<string, string>; notice: string | null;
 }
 export type Page = DashboardPage | ProjectPage | SettingsPage;
 // rev is the draft's last change, stamped from seq so it never repeats, even after a cleared draft starts over: a
-// post's answer clears only the revision it sent, never text typed since.
-export interface Draft { text: string; reply: string | null; rev: number }
+// post's answer clears only the revision it sent, never text typed since. base (a Settings draft's): the rev its row
+// showed when it was first edited, what its write is bound to (null: the row wasn't read yet).
+export interface Draft { text: string; reply: string | null; rev: number; base?: string | null }
 // dialog: the Dashboard's one dialog (./dashboard.ts: a project's actions, All loops, Add, Set up, Find)
 // seq: the last number handed to a submission or a draft change. pages never empty.
 // session: the session overlay (see above), over whichever page is on top
@@ -120,7 +122,7 @@ export const project = (id: string, goal: Goal | null = null): ProjectPage => {
 	return { kind: "project", id, inspector: false, dest, goal, region: dest, sel: key === null ? {} : { [dest]: { key, at: -1 } },
 		browse: browse0(), find: false, tab: "issue", expanded: [], linking: null, dialog: null, notice: null };
 };
-export const settings = (scope: string): SettingsPage => ({ kind: "settings", scope, region: "cats", sel: {}, filter: "", find: false, editing: null, confirm: null, busy: null, errors: {}, notice: null });
+export const settings = (scope: string): SettingsPage => ({ kind: "settings", scope, region: "cats", sel: {}, filter: "", find: false, editing: null, confirm: null, confirmRev: null, busy: null, errors: {}, notice: null });
 export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null, seq: 0, session: null });
 export const top = (nav: Nav): Page => nav.pages[nav.pages.length - 1];
 export const draftKey = (projectId: string, issue: string) => `${projectId}\t${issue}`;
@@ -607,6 +609,9 @@ const rowIn = (m: Model | null, id: string) => m?.sections.flatMap((s) => s.rows
 // typing is a draft until Save (Enter or s) writes it; r reverts the draft, x resets (unsets) what this page's file sets.
 // An action row runs its write (Turn on routing, Add task, Run now; Remove asks for a second press); its needs are the
 // draft rows it writes together. A write's refusal stays under its row, the draft kept (settledSetting).
+// Each write is bound (--rev) to what was reviewed: a draft to its row's rev when first edited, Remove to the rev at its
+// first press, Reset and Turn off routing to the rev shown. One that changed before the page read it again is the CLI's
+// refusal; one the page has read since is refused here, the draft kept and rebound, so the next Save writes over it.
 function settingsKey(nav: Nav, page0: SettingsPage, region: Region, key: Key, ctx: Ctx, put: (p: Page) => Nav): Outcome | null {
 	const m = ctx.settings ?? null, text = typed(key), s = key.sequence;
 	// a pending Remove asks again after any other key
@@ -615,16 +620,30 @@ function settingsKey(nav: Nav, page0: SettingsPage, region: Region, key: Key, ct
 	const say = (notice: string): Outcome => ({ nav: put({ ...page, notice }) });
 	const refuse = (row: SRow, why: string): Outcome => ({ nav: put({ ...page, errors: { ...page.errors, [row.id]: why } }) });
 	const edit = (id: string, t: string): Outcome => {
-		const seq = nav.seq + 1, { [id]: _gone, ...errors } = page.errors;
-		return { nav: { ...put({ ...page, errors }), seq, drafts: { ...nav.drafts, [dk(id)]: { text: t, reply: null, rev: seq } } } };
+		const seq = nav.seq + 1, { [id]: _gone, ...errors } = page.errors, base = nav.drafts[dk(id)]?.base ?? rowIn(m, id)?.rev ?? null;
+		return { nav: { ...put({ ...page, errors }), seq, drafts: { ...nav.drafts, [dk(id)]: { text: t, reply: null, rev: seq, base } } } };
 	};
-	const send = (row: SRow, argv: string[], o: { timeout?: number; clears?: string[]; then?: Part | Part[] }): Outcome => {
+	// what changed under a row whose rev moved: a task's rows are bound to the task, routing's to the route
+	const changed = (row: SRow) => {
+		const task = row.id.match(/^(?:tasks|task-remove)\.([^.@]+)/)?.[1];
+		return task ? `Task ${task} changed since you started here.` : /^route[.-]/.test(row.id) ? "The route changed since you started here."
+			: `${row.label} changed since you started here: it is ${valueText(row.control) || "not set"} now.`;
+	};
+	// ids' drafts made on another rev than row's now: refused, each rebound to it (see above)
+	const stale = (row: SRow, ids: string[]): Outcome | null => {
+		const old = ids.filter((id) => { const b = nav.drafts[dk(id)]?.base; return row.rev !== null && b != null && b !== row.rev; });
+		if (!old.length) return null;
+		const drafts = { ...nav.drafts, ...Object.fromEntries(old.flatMap((id) => { const d = nav.drafts[dk(id)]; return d ? [[dk(id), { ...d, base: row.rev }]] : []; })) };
+		return { nav: { ...refuse(row, `${changed(row)} Your draft is kept: save again to write it over that.`).nav, drafts } };
+	};
+	const send = (row: SRow, argv: string[], o: { timeout?: number; clears?: string[]; then?: Part | Part[]; rev?: string | null }): Outcome => {
 		if (page.busy) return say("Wait: the last change is still being written.");
 		const sent = nav.seq + 1, { [row.id]: _gone, ...errors } = page.errors;
 		const drafts = (o.clears ?? []).flatMap((id) => { const d = nav.drafts[dk(id)]; return d ? [{ id, rev: d.rev }] : []; });
 		const then = o.then ? idOf(o.then, (id) => draftText(id) ?? "") : null;
+		const bound = o.rev ? [...argv.slice(0, 2), "--rev", o.rev, ...argv.slice(2)] : argv;
 		return { nav: { ...put({ ...page, busy: { row: row.id, sent }, errors, confirm: null, editing: null }), seq: sent },
-			effect: { kind: "setting", sent, project: page.scope, row: row.id, label: row.label, argv, timeout: o.timeout ?? 30_000, drafts, then } };
+			effect: { kind: "setting", sent, project: page.scope, row: row.id, label: row.label, argv: bound, timeout: o.timeout ?? 30_000, drafts, then } };
 	};
 	const save = (row: SRow): Outcome => {
 		if (row.disabled) return refuse(row, row.disabled);
@@ -633,17 +652,22 @@ function settingsKey(nav: Nav, page0: SettingsPage, region: Region, key: Key, ct
 		if (d === undefined || d === valueText(row.control)) return say(`Nothing to save: ${row.label} is as the file has it.`);
 		const a = row.swaps ? row.swaps[d] ?? null : row.control.k === "choice" && d === "" ? row.unset : row.set;
 		if (!a) return refuse(row, "This value can't be written from here.");
-		return send(row, argvOf(a, (id) => draftText(id) ?? "", d), { clears: [row.id], then: row.swaps ? row.then[d] : undefined });
+		const old = stale(row, [row.id]);
+		if (old) return old;
+		return send(row, argvOf(a, (id) => draftText(id) ?? "", d), { clears: [row.id], then: row.swaps ? row.then[d] : undefined, rev: nav.drafts[dk(row.id)]?.base ?? row.rev });
 	};
 	const act = (row: SRow, act: string): Outcome => {
 		if (row.disabled) return refuse(row, row.disabled);
 		if (act === "restart" || act === "restart-all") return restartOf(nav, ctx, page.scope, (notice) => put({ ...page, notice }));
 		if (act === "task-run" && row.task) return send(row, ["task", "run", row.task], { timeout: row.wait ?? 600_000 });
-		if (row.confirm && page.confirm !== row.id) return { nav: put({ ...page, confirm: row.id }) };
+		if (row.confirm && page.confirm !== row.id) return { nav: put({ ...page, confirm: row.id, confirmRev: row.rev }) };
+		if (row.confirm && page.confirmRev !== row.rev) { page = { ...page, confirm: null }; return refuse(row, `${changed(row)} Press ${row.label} again to apply it to what is there now.`); }
 		const missing = row.needs.filter((id) => !(draftText(id) ?? "").trim());
 		if (missing.length) return refuse(row, `Fill in ${missing.map((id) => rowIn(m, id)?.label ?? id).join(", ")} first.`);
 		if (!row.run) return refuse(row, "This action can't run from here.");
-		return send(row, argvOf(row.run, (id) => draftText(id) ?? ""), { clears: row.needs, then: row.then[""] });
+		const old = stale(row, row.needs);
+		if (old) return old;
+		return send(row, argvOf(row.run, (id) => draftText(id) ?? ""), { clears: row.needs, then: row.then[""], rev: row.confirm ? page.confirmRev : row.rev });
 	};
 
 	if (page.find) { // the filter: every key types, Esc clears it, Enter ↓ or Tab goes back to the rows
@@ -687,7 +711,7 @@ function settingsKey(nav: Nav, page0: SettingsPage, region: Region, key: Key, ct
 	if (s === "x") {
 		if (row.disabled) return refuse(row, row.disabled);
 		if (!row.changed || !row.unset) return say(`Nothing to reset: this page's file doesn't set ${row.label}.`);
-		return send(row, argvOf(row.unset, (id) => draftText(id) ?? ""), { clears: [row.id] });
+		return send(row, argvOf(row.unset, (id) => draftText(id) ?? ""), { clears: [row.id], rev: row.rev });
 	}
 	return null;
 }

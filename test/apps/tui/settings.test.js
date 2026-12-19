@@ -33,6 +33,7 @@ const at = (m, cat, row, nav = start(project(ID))) => {
 	return { ...n, pages: [...n.pages.slice(0, -1), { ...p, region: "rows", sel: { cats: { key: `${cat}@${DIR}`, at: 0 }, rows: { key: `${row}@${DIR}`, at: 0 } } }] };
 };
 const draft = (nav, row) => nav.drafts[draftKey(ID, `${row}@${DIR}`)]?.text;
+const rev = (m, row, page = DIR) => m.sections.flatMap((s) => s.rows).find((r) => r.id === `${row}@${page}`).rev;
 
 describe("the Settings page", () => {
 	test("it opens from the Dashboard (Global) and from a Project (its own); Back returns to the exact page, focus and selection", () => {
@@ -72,7 +73,7 @@ describe("the Settings page", () => {
 		nav = keys(nav, m, ["right", "right"]);
 		expect(draft(nav, "limits.rounds")).toBe(String(was + 2));
 		const out = one(nav, m, "return");
-		expect(out.effect).toMatchObject({ kind: "setting", project: ID, row: `limits.rounds@${DIR}`, argv: ["config", "set", "--project", "--text", "limits.rounds", String(was + 2)] });
+		expect(out.effect).toMatchObject({ kind: "setting", project: ID, row: `limits.rounds@${DIR}`, argv: ["config", "set", "--rev", rev(m, "limits.rounds"), "--project", "--text", "limits.rounds", String(was + 2)] });
 		expect(top(out.nav).busy).toEqual({ row: `limits.rounds@${DIR}`, sent: out.effect.sent });
 		expect(one(out.nav, m, "s").notice).toBeUndefined(); // a second write waits on the first
 		expect(top(one(out.nav, m, "s").nav).notice).toContain("still being written");
@@ -91,7 +92,7 @@ describe("the Settings page", () => {
 		nav = keys(nav, m, ["escape"]);
 		expect([top(nav).editing, draft(nav, "precheck"), top(nav).kind]).toEqual([null, "bun test", "settings"]);
 		const out = one(keys(nav, m, ["return"]), m, "return");
-		expect(out.effect.argv).toEqual(["config", "set", "--project", "--text", "precheck", "bun test"]);
+		expect(out.effect.argv).toEqual(["config", "set", "--rev", rev(m, "precheck"), "--project", "--text", "precheck", "bun test"]);
 		nav = settledSetting(out.nav, out.effect, { ok: true, message: ".roundhouse/config.json: set precheck to \"bun test\", committed to main as abc. It applies at the next loop start." });
 		expect([draft(nav, "precheck"), top(nav).notice]).toEqual([undefined, ".roundhouse/config.json: set precheck to \"bun test\", committed to main as abc. It applies at the next loop start."]);
 	});
@@ -108,7 +109,7 @@ describe("the Settings page", () => {
 	test("Reset unsets what this page's file sets, and says so when it sets nothing; a choice's Not set is its unset", () => {
 		const m = model({ check: "true", limits: { rounds: 3 } });
 		const nav = at(m, "budget", "limits.rounds");
-		expect(one(nav, m, "x").effect.argv).toEqual(["config", "unset", "--project", "limits.rounds"]);
+		expect(one(nav, m, "x").effect.argv).toEqual(["config", "unset", "--rev", rev(m, "limits.rounds"), "--project", "limits.rounds"]);
 		expect(top(one(at(m, "budget", "limits.infra"), m, "x").nav).notice).toContain("Nothing to reset");
 	});
 
@@ -123,12 +124,12 @@ describe("the Settings page", () => {
 		}
 		nav = { ...nav, pages: [...nav.pages.slice(0, -1), { ...top(nav), sel: { ...top(nav).sel, rows: { key: `route-on@${DIR}`, at: 0 } } }] };
 		out = one(nav, m, "return");
-		expect(out.effect.argv).toEqual(["config", "set", "--project", "route", '{"tiers":{"light":"a/l","standard":"a/s","heavy":"a/h"}}']);
+		expect(out.effect.argv).toEqual(["config", "set", "--rev", rev(m, "route-on"), "--project", "route", '{"tiers":{"light":"a/l","standard":"a/s","heavy":"a/h"}}']);
 		nav = settledSetting(out.nav, out.effect, { ok: true, message: "set route" });
 		expect(["light", "standard", "heavy"].map((t) => draft(nav, `route.tiers.${t}`))).toEqual([undefined, undefined, undefined]);
 
 		m = model({ check: "true", route: { tiers: { light: "a/l", standard: "a/s", heavy: "a/h" }, roles: "standard" } });
-		expect(one(at(m, "routing", "route-off"), m, "return").effect.argv).toEqual(["config", "unset", "--project", "route"]);
+		expect(one(at(m, "routing", "route-off"), m, "return").effect.argv).toEqual(["config", "unset", "--rev", rev(m, "route-off"), "--project", "route"]);
 	});
 
 	test("Tasks: Add task writes the named task and then edits its command; Run now runs it bound by name; Remove asks for a second press", () => {
@@ -149,7 +150,7 @@ describe("the Settings page", () => {
 		const first = one(nav, m, "return");
 		expect([first.effect, top(first.nav).confirm]).toEqual([undefined, `task-remove.nightly@${DIR}`]);
 		expect(top(keys(first.nav, m, ["escape"])).confirm).toBeNull(); // Esc keeps it
-		expect(one(first.nav, m, "return").effect.argv).toEqual(["config", "unset", "--project", "tasks.nightly"]);
+		expect(one(first.nav, m, "return").effect.argv).toEqual(["config", "unset", "--rev", rev(m, "task-remove.nightly"), "--project", "tasks.nightly"]);
 	});
 
 	test("X opens the Restart confirmation the scope offers (Dashboard's own), or says why there is none", () => {
@@ -158,6 +159,53 @@ describe("the Settings page", () => {
 		expect(one(nav, m, "X", { restart: (scope) => (scope === ID ? dialog : "no") }).nav.dialog).toBe(dialog);
 		expect(top(one(nav, m, "X", { restart: () => "No running loop started with other settings" }).nav).notice).toBe("No running loop started with other settings");
 		expect(one(start(project(ID)), m, "X", { restart: () => dialog }).nav.dialog).toBe(dialog); // from the Project's header note too
+	});
+
+	test("a write is bound to what was reviewed: the rev a draft or Remove's first press saw goes with it (the CLI refuses a change made before the next read); a change read since is refused here, the draft kept, and the next save writes", () => {
+		const tasks = { nightly: { at: "09:00", command: "make" } };
+		const m0 = model({ check: "true", tasks });
+		// before the next read: the write carries the rev the draft was made on
+		let nav = keys(at(m0, "budget", "limits.rounds"), m0, ["right"]);
+		const b = model({ check: "true", tasks, limits: { rounds: 5 } }); // another client's write, read since
+		expect(one(nav, m0, "return").effect.argv.slice(0, 4)).toEqual(["config", "set", "--rev", rev(m0, "limits.rounds")]);
+		// an unrelated setting changed since: no conflict, still bound to the reviewed value
+		const other = model({ check: "true", tasks, budget: { issue: 9 } });
+		expect(rev(other, "limits.rounds")).toBe(rev(m0, "limits.rounds"));
+		expect(one(nav, other, "return").effect.argv.slice(2, 4)).toEqual(["--rev", rev(m0, "limits.rounds")]);
+		// after the read: refused here, the draft kept, then saved again on what was reported
+		let out = one(nav, b, "return");
+		expect([out.effect, top(out.nav).errors[`limits.rounds@${DIR}`], draft(out.nav, "limits.rounds")])
+			.toEqual([undefined, "Review rounds changed since you started here: it is 5 now. Your draft is kept: save again to write it over that.", draft(nav, "limits.rounds")]);
+		out = one(out.nav, b, "return");
+		expect(out.effect.argv.slice(2, 4)).toEqual(["--rev", rev(b, "limits.rounds")]);
+		// a refusal from the CLI (changed before the read) keeps the draft and its error
+		nav = settledSetting(out.nav, out.effect, { ok: false, error: "limits.rounds changed since it was shown: it is 7 now. Nothing changed: look at it again, then write once more." });
+		expect([draft(nav, "limits.rounds"), top(nav).errors[`limits.rounds@${DIR}`]]).toEqual([draft(out.nav, "limits.rounds"), expect.stringContaining("it is 7 now")]);
+
+		// a task's field is bound to the task: another leaf changed is a change to it
+		nav = keys(at(m0, "task.nightly", "tasks.nightly.command"), m0, ["return", ..." all", "escape"]);
+		const moved = model({ check: "true", tasks: { nightly: { at: "10:00", command: "make" } } });
+		out = one(nav, moved, "s");
+		expect([out.effect, top(out.nav).errors[`tasks.nightly.command@${DIR}`]]).toEqual([undefined, "Task nightly changed since you started here. Your draft is kept: save again to write it over that."]);
+		expect(one(out.nav, moved, "s").effect.argv.slice(2, 4)).toEqual(["--rev", rev(moved, "tasks.nightly.command")]);
+
+		// Remove: the second press removes only the task the first press saw
+		nav = at(m0, "task.nightly", "task-remove.nightly");
+		const armed = one(nav, m0, "return").nav;
+		expect(one(armed, m0, "return").effect.argv.slice(2, 4)).toEqual(["--rev", rev(m0, "task-remove.nightly")]); // before the read
+		const replaced = model({ check: "true", tasks: { nightly: { every: 3600, command: "other" } } });
+		out = one(armed, replaced, "return");
+		expect([out.effect, top(out.nav).confirm, top(out.nav).errors[`task-remove.nightly@${DIR}`]])
+			.toEqual([undefined, null, "Task nightly changed since you started here. Press Remove task again to apply it to what is there now."]);
+		out = one(one(out.nav, replaced, "return").nav, replaced, "return"); // asked again, then removed
+		expect(out.effect.argv).toEqual(["config", "unset", "--rev", rev(replaced, "task-remove.nightly"), "--project", "tasks.nightly"]);
+
+		// Global: the user config's rows are bound the same way
+		const g0 = model(undefined, {}, "global"), g1 = model(undefined, { limits: { rounds: 7 } }, "global");
+		const gl = (n) => ({ ...n, pages: [...n.pages.slice(0, -1), { ...top(n), region: "rows", sel: { cats: { key: "budget@global", at: 0 }, rows: { key: "limits.rounds@global", at: 0 } } }] });
+		nav = keys(gl(keys(start(dashboard()), g0, [","])), g0, ["right"]);
+		expect(one(nav, g0, "return").effect.argv).toEqual(["config", "set", "--rev", rev(g0, "limits.rounds", "global"), "--user", "--text", "limits.rounds", expect.any(String)]);
+		expect(top(one(nav, g1, "return").nav).errors["limits.rounds@global"]).toContain("Review rounds changed since you started here: it is 7 now.");
 	});
 
 	test("a row's argv fills its parts; settingsOps binds a project's writes and reads to its id and reads Global in HOME", async () => {

@@ -20,10 +20,11 @@ export type Control =
 	| { k: "text"; value: string; placeholder: string }
 	| { k: "action"; act: string; label: string };
 // then: the row a write's success edits next (Add task: the new task's command; a task's Action: its first field), by value for a choice
+// rev: what the row's write is bound to (config view's; passed as --rev, see ./state.ts settingsKey)
 export interface Row {
 	id: string; label: string; hint: string; control: Control; set: Argv | null; unset: Argv | null; run: Argv | null;
 	changed: boolean; defaultLabel: string | null; draft: boolean; needs: string[]; task: string | null; wait: number | null;
-	disabled: string | null; swaps: Record<string, Argv> | null; then: Record<string, Part | Part[]>; confirm: string | null;
+	disabled: string | null; swaps: Record<string, Argv> | null; then: Record<string, Part | Part[]>; confirm: string | null; rev: string | null;
 }
 export interface Section { id: string; title: string; rows: Row[] }
 export interface Model { sections: Section[]; disabled: string | null }
@@ -70,7 +71,7 @@ function row(v: unknown): Row | null {
 		changed: v.changed === true, defaultLabel: str(v.defaultLabel) ? v.defaultLabel : null, draft: v.draft === true,
 		needs: Array.isArray(v.needs) ? v.needs.filter(str) : [], task: str(v.task) ? v.task : null, wait: num(v.wait),
 		disabled: str(v.disabled) ? v.disabled : null, swaps: isRecord(v.swaps) ? swaps : null, then,
-		confirm: isRecord(v.confirm) && str(v.confirm.label) ? v.confirm.label : null,
+		confirm: isRecord(v.confirm) && str(v.confirm.label) ? v.confirm.label : null, rev: str(v.rev) ? v.rev : null,
 	};
 }
 

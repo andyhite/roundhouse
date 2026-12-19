@@ -24,6 +24,10 @@
 // set --new <key> <value>: refused when the key is set already (for tasks.<name>, when a task or draft of that name exists).
 // --checkout <uuid> (any verb; the terminal Settings page passes its project's id): refused (exit 1, nothing read or
 //   changed) unless the checkout cwd is in holds that identity now (notProject in src/runtime/project-state.ts).
+// --rev <rev> (set and unset; the terminal Settings page passes the rev of the row it reviewed): refused (exit 1, nothing
+//   written, the value now named) unless what the write is bound to still has that rev (revOf): a route.* key the whole
+//   route, a tasks.<name>… key the whole task (main's, else its draft), any other key itself, in the scope's own file.
+//   config --json's keys and tasks, and config view's rows, carry it as `rev`.
 // Tasks (project-only): every task main's file holds, and every draft, has a row per leaf (TASK_SCHEMA:
 //   tasks.<name>.every … .issue.labels), and the project report's `tasks` says of each { name, task (as the file or draft
 //   holds it), draft, line (its last run and next due, as status words them), running (a run holds it now), wait (ms a
@@ -33,6 +37,7 @@
 //   removes the task, or its draft. A write to a task main holds must leave it valid.
 // main(deps) as src/issues/reply.ts's: argv as after `roundhouse`, commands through run, returns the exit code (0 done, 1
 // refused or failed, 2 usage).
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -56,15 +61,16 @@ type Leaf = { label: string; type: string; default: unknown; doc: string; enum?:
 export type SchemaKey = Leaf & { key: string };
 export type TaskLeaf = Leaf & { leaf: string };
 // A row of the report (see reportKeys): its schema, what each file sets, the effective value and where it comes from.
-export type ReportKey = SchemaKey & { task?: string; draft?: boolean; userValue?: unknown; projectValue?: unknown; value: unknown; source: string };
-export type TaskReport = { name: string; task: unknown; draft: boolean; line: string | null; running: boolean; wait: number };
+// rev: what a write with --rev must find (see the header), from the scope's file (a task key's: the task's).
+export type ReportKey = SchemaKey & { task?: string; draft?: boolean; userValue?: unknown; projectValue?: unknown; value: unknown; source: string; rev: string };
+export type TaskReport = { name: string; task: unknown; draft: boolean; line: string | null; running: boolean; wait: number; rev: string };
 // What `config --json` prints (see report).
 export type ConfigReport = { scope: "user" | "project"; userFile: string; projectFile: string | null; running: boolean; sources?: ConfigSources; keys: ReportKey[]; tasks?: TaskReport[] };
 export type ConfigDeps = { argv: string[]; cwd?: string; env?: NodeJS.ProcessEnv; run?: RunCommand; alive?: Alive; stdout?: (text: string) => void; stderr?: (text: string) => void };
 // Where a config is read from: cwd, the environment, the command runner and the pid check.
 type WhereDeps = { cwd: string; env: NodeJS.ProcessEnv; run: RunCommand; alive?: Alive };
 
-const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [--names JSON] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key> (each takes --checkout <uuid>)";
+const usage = "usage: roundhouse config [--user] [--json] | roundhouse config view [--json] [--names JSON] [<dir>...] | roundhouse config set [--user | --project] [--text] [--new] <key> <value> | roundhouse config unset [--user | --project] <key> (each takes --checkout <uuid>; set and unset take --rev <rev>)";
 // A refusal: its text for stderr, its exit code, and why ("unset" for a project with no .roundhouse/config.json).
 function fail(text: string, code = 1, why: string | null = null): never { throw Object.assign(new Error(text), { code, why }); }
 const ROUTE_TIERS = ["auto", ...TIERS];
@@ -148,6 +154,10 @@ export function leaf(obj: unknown, path: string[]): unknown {
 	}
 	return v;
 }
+// What a write to path is bound to (--rev): a route leaf the whole route, a task's leaf the whole task, else the key.
+const boundPath = (path: string[]) => (path[0] === "route" ? ["route"] : path[0] === "tasks" ? path.slice(0, 2) : path);
+// A bound value's revision; an unset one has its own.
+export const revOf = (v: unknown) => createHash("sha256").update(JSON.stringify(v === undefined ? [] : [v])).digest("hex").slice(0, 16);
 // Where a leaf's effective value comes from, under readConfig's overlay: the project file replaces a key, except at
 // these objects, which merge entry by entry when both files hold objects.
 const MERGES = new Set(["limits", "budget", "model", "intake", "ask", "checks", "board", "route", "route.tiers", "route.roles"]);
@@ -210,12 +220,12 @@ async function where({ cwd, env, run, alive }: WhereDeps) {
 export function reportKeys(user: unknown, project: unknown, config: Config, userScope: boolean, drafts: Obj = {}): ReportKey[] {
 	const keys: ReportKey[] = SCHEMA.filter((s) => !userScope || s.user).map((s) => {
 		const path = s.key.split("."), v = leaf(config, path);
-		return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project) };
+		return { ...s, userValue: s.user ? leaf(user, path) : undefined, projectValue: userScope ? undefined : leaf(project, path), value: v === undefined ? s.default : v, source: sourceOf(path, user, project), rev: revOf(leaf(userScope ? user : project, boundPath(path))) };
 	});
 	if (userScope) return keys;
 	for (const { name, task, draft } of tasksOf(project, drafts)) for (const s of TASK_SCHEMA) {
 		const v = leaf(task, s.leaf.split("."));
-		keys.push({ ...s, key: `tasks.${name}.${s.leaf}`, task: name, ...(draft && { draft }), projectValue: v, value: v ?? leaf(config.tasks?.[name], s.leaf.split(".")) ?? s.default, source: v === undefined ? "default" : "project" });
+		keys.push({ ...s, key: `tasks.${name}.${s.leaf}`, task: name, ...(draft && { draft }), projectValue: v, value: v ?? leaf(config.tasks?.[name], s.leaf.split(".")) ?? s.default, source: v === undefined ? "default" : "project", rev: revOf(task) });
 	}
 	return keys;
 }
@@ -231,7 +241,7 @@ export function reportTasks(project: unknown, drafts: Obj, config: Config, statu
 		const tt = isObject(t) ? t : {}, started = isObject(rec) ? rec.started : undefined, holder = isObject(rec) && isObject(rec.running) ? rec.running : null;
 		const timing = { every: typeof tt.every === "number" ? tt.every : undefined, at: typeof tt.at === "string" ? tt.at : undefined };
 		const line = draft ? null : taskWhen({ last: started == null ? null : rec, next: nextDue(timing, rec, now) }, now);
-		return { name, task, draft, line, running: Boolean(holder && alive(holder.pid)), wait: ((Number(tt.timeout) || 600) + (tt.worktree ? config.checks.timeout : 0) + 60) * 1000 };
+		return { name, task, draft, line, running: Boolean(holder && alive(holder.pid)), wait: ((Number(tt.timeout) || 600) + (tt.worktree ? config.checks.timeout : 0) + 60) * 1000, rev: revOf(task) };
 	});
 }
 
@@ -256,12 +266,15 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 	};
 	let tmp: string | null = null;
 	try {
-		// --checkout <uuid>: taken out wherever it stands, checked below once the managed-session refusal has had its say
-		const ci = given0.indexOf("--checkout"), bound = ci > 0 ? given0[ci + 1] : null;
-		if (ci > 0 && !isUuid(bound)) fail(usage, 2);
-		const argv = ci > 0 ? [...given0.slice(0, ci), ...given0.slice(ci + 2)] : given0;
+		// --checkout <uuid> and --rev <rev>: taken out wherever they stand, checked below once the managed-session refusal has had its say
+		const flag = (name: string) => { const i = given0.indexOf(name); return i > 0 ? i : null; };
+		const ci = flag("--checkout"), ri = flag("--rev"), bound = ci ? given0[ci + 1] : null, rev = ri ? given0[ri + 1] ?? "" : null;
+		if (ci && !isUuid(bound)) fail(usage, 2);
+		const cut = [ci, ri].flatMap((i) => (i ? [i, i + 1] : []));
+		const argv = given0.filter((_, i) => !cut.includes(i));
 		const [, verb, ...given] = argv;
 		const write = verb === "set" || verb === "unset";
+		if (rev !== null && (!write || !/^[0-9a-f]{16}$/.test(rev))) fail(usage, 2);
 		// A project-only key (tasks.<name>… or a schema key the user config doesn't take) may leave out --project.
 		const at = given.find((a) => !a.startsWith("--"));
 		const args = write && !["--user", "--project"].includes(given[0]) && at && (at.startsWith("tasks.") || schemaOf(at)?.user === false) ? ["--project", ...given] : given;
@@ -305,7 +318,13 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 
 		const { userFile, readFile, user, common, state, projectFile, running, merge: validate } = await where({ cwd, env, run, alive });
 		const restart = running ? " The loop running here keeps its settings until it restarts." : "";
-		const [scope, key, raw] = rest, path = key.split(".");
+		const [scope, key, raw] = rest, path = key.split("."), bp = boundPath(path);
+		// --rev: refused when what the write is bound to changed since its rev was read (see the header)
+		const unchanged = (now: unknown) => {
+			if (rev === null || revOf(now) === rev) return;
+			const what = bp[0] === "route" ? "The route" : bp[0] === "tasks" && bp.length > 1 ? `Task ${bp[1]}` : key;
+			fail(`${what} changed since it was shown: ${now === undefined ? "it isn't set now" : `it is ${JSON.stringify(now)} now`}. Nothing changed: look at it again, then write once more.`);
+		};
 		const merge = (p: unknown, u: unknown) => {
 			try { return validate(p, u); } catch (e) {
 				if (path[0] !== "route" || path.length < 2 || !/route\.tiers/.test(errorMessage(e))) throw e;
@@ -326,6 +345,7 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 		const said = value !== undefined ? `set ${key} to ${JSON.stringify(value)}` : `unset ${key}`;
 
 		if (scope === "--user") {
+			unchanged(leaf(user, bp));
 			if (verb === "unset" && leaf(user, path) === undefined) { stdout(`${key} isn't set in ${userFile}. Nothing changed.`); return 0; }
 			const next = edited(user, path, value);
 			const here = projectFile ? readFile(projectFile, null) : null;
@@ -345,6 +365,7 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 		const name = path[0] === "tasks" && path.length > 1 ? path[1] : null;
 		const baseTasks = isObject(base) ? base.tasks : undefined;
 		const drafts = name ? readDrafts(state) : {}, inMain = name !== null && isObject(baseTasks) && name in baseTasks;
+		unchanged(name === null ? leaf(base, bp) : isObject(baseTasks) && inMain ? baseTasks[name] : drafts[name]);
 		if (fresh && (name ? inMain || name in drafts : leaf(base, path) !== undefined)) fail(`${name ? `tasks.${name}: a task named ${name} exists already` : `${key} is set already`}. Nothing changed.`);
 		const keepDrafts = async (d: Obj) => {
 			const file = draftsFile((await requireState(run, cwd, { env }).catch((e: unknown) => fail(`${errorMessage(e)}. Nothing changed.`))).dir);

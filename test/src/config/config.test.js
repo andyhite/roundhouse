@@ -507,4 +507,54 @@ describe("roundhouse config --project: one commit on main", () => {
 		expect((await config(fx))["tasks.half.every"]).toBeUndefined();
 		expect(await git(fx, "status", "--porcelain")).toBe("");
 	});
+
+	test("--rev binds a write to what was reviewed: a value, route or task another write changed since is refused naming it now, nothing written; an unrelated change doesn't; the fresh rev writes", async () => {
+		const fx = await fixture({ tasks: { tidy: { every: 3600, command: "exit 0" } } }, { realGit: true });
+		const rev = async (key, args = []) => (await config(fx, args))[key].rev;
+		const write = (...a) => cli(fx, ["config", ...a]);
+		const refused = (r, why) => expect([r.code, r.err]).toEqual([1, expect.stringContaining(why)]);
+
+		// user: a value set elsewhere since; an unrelated key changed since is no conflict
+		const rounds = await rev("limits.rounds", ["--user"]);
+		expect((await write("set", "--user", "notify", "echo")).code).toBe(0);
+		expect((await write("set", "--user", "--rev", rounds, "limits.rounds", "6")).code).toBe(0);
+		const six = await rev("limits.rounds", ["--user"]);
+		expect(six).not.toBe(rounds);
+		expect((await write("set", "--user", "limits.rounds", "5")).code).toBe(0); // client B
+		refused(await write("set", "--user", "--rev", six, "limits.rounds", "8"), "limits.rounds changed since it was shown: it is 5 now. Nothing changed");
+		refused(await write("unset", "--user", "--rev", six, "limits.rounds"), "it is 5 now");
+		expect(JSON.parse(read(userFile(fx))).limits).toEqual({ rounds: 5 });
+		expect((await write("unset", "--user", "--rev", await rev("limits.rounds", ["--user"]), "limits.rounds")).code).toBe(0); // reviewed again: Reset goes
+
+		// project: a leaf, Reset, the route and a task replaced under its name; main stays where B left it
+		const was = { rounds: await rev("limits.rounds"), route: await rev("route.tiers.light"), tidy: (await config(fx))["tasks.tidy.command"].rev };
+		expect(was.route).toBe(await rev("route.roles.generator")); // every route leaf is bound to the route
+		expect((await write("set", "--project", "limits.rounds", "3")).code).toBe(0);
+		expect((await write("set", "--project", "route", '{"tiers":{"light":"a","standard":"b","heavy":"c"},"roles":"standard"}')).code).toBe(0);
+		expect((await write("unset", "--project", "tasks.tidy")).code).toBe(0);
+		expect((await write("set", "--project", "tasks.tidy", '{"every":7200,"command":"exit 0"}')).code).toBe(0);
+		const main = await git(fx, "rev-parse", "main");
+		refused(await write("set", "--project", "--rev", was.rounds, "--text", "limits.rounds", "9"), "limits.rounds changed since it was shown: it is 3 now");
+		refused(await write("unset", "--project", "--rev", was.rounds, "limits.rounds"), "it is 3 now");
+		refused(await write("set", "--project", "--rev", was.route, "route.tiers.light", "x"), 'The route changed since it was shown: it is {"tiers":{"light":"a","standard":"b","heavy":"c"},"roles":"standard"} now');
+		refused(await write("unset", "--project", "--rev", was.tidy, "tasks.tidy"), 'Task tidy changed since it was shown: it is {"every":7200,"command":"exit 0"} now');
+		refused(await write("set", "--project", "--rev", was.tidy, "tasks.tidy.command", "make"), "Task tidy changed since it was shown");
+		expect([await git(fx, "rev-parse", "main"), project(fx).tasks.tidy, project(fx).limits]).toEqual([main, { every: 7200, command: "exit 0" }, { rounds: 3 }]);
+		// a removed task: the write that would bring it back is refused too
+		const tidy = (await config(fx))["tasks.tidy.command"].rev;
+		expect((await write("unset", "--project", "tasks.tidy")).code).toBe(0);
+		refused(await write("set", "--project", "--rev", tidy, "tasks.tidy.command", "make"), "Task tidy changed since it was shown: it isn't set now");
+		expect(project(fx).tasks).toBeUndefined();
+
+		// reviewed again, each goes
+		expect((await write("set", "--project", "--rev", await rev("limits.rounds"), "limits.rounds", "9")).code).toBe(0);
+		expect((await write("unset", "--project", "--rev", await rev("route.tiers.light"), "route")).code).toBe(0);
+		expect((await write("set", "--project", "--new", "tasks.tidy", '{"at":"09:00","command":"x"}')).code).toBe(0);
+		const t = await rev("tasks.tidy.at");
+		expect(JSON.parse((await cli(fx, ["config", "--json"])).out).tasks[0].rev).toBe(t);
+		expect((await write("unset", "--project", "--rev", t, "tasks.tidy")).code).toBe(0);
+		expect(project(fx)).toEqual({ check: "exit 0", limits: { rounds: 9 } });
+		// a rev that isn't one, or on a read: usage
+		for (const a of [["set", "--project", "--rev", "nope", "limits.rounds", "3"], ["set", "--project", "limits.rounds", "3", "--rev"], ["view", "--json", "--rev", t]]) expect((await write(...a)).code).toBe(2);
+	});
 });
