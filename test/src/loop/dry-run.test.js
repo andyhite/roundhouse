@@ -115,7 +115,7 @@ test("--checkout refuses another valid project at the path without reading its q
 	let r = await dryRun(b, ["--json", "--checkout", idOf(a)]);
 	expect(r.code).toBe(1);
 	expect(JSON.parse(r.out)).toEqual({ error: expect.stringContaining(`is project ${idOf(b)} now, not ${idOf(a)}: its checkout moved or was replaced. Nothing of it was read.`), refused: "checkout" });
-	expect(r.out).not.toContain("b1");
+	expect(r.out).not.toContain("B's secret issue");
 	r = await dryRun(b, ["--checkout", idOf(a)]);
 	expect([r.code, r.out]).toEqual([1, ""]);
 	expect(r.err).toContain(`not ${idOf(a)}`);
