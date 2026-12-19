@@ -149,6 +149,40 @@ test("restored history does not inflate cost: a relaunch on the same session add
 	}
 });
 
+// A state file's cost samples replayed in one attempt, in a mode: each a total, undefined for a file with no cost, or
+// "resume" for a relaunch on the same session. → the usage events and the folded view.
+function samples(mode, totals) {
+	const observe = makeOmpObserver({ checkout: "probe", attempt: "a1", mode });
+	const at = new Date(0).toISOString();
+	const events = [...observe({ src: "launch", resume: false, at })];
+	for (const t of totals) events.push(...observe(t === "resume" ? { src: "launch", resume: true, at } : { src: "state", state: t === undefined ? { state: "working" } : { state: "working", cost: t }, at }));
+	return { usage: events.filter((e) => e.kind === "usage").map((e) => e.cost), events, view: foldEvents(emptyView(), events) };
+}
+
+test("a missing or lower cost sample is unknown spend, never counted again when the total comes back", () => {
+	for (const mode of ["native", "rpc-ui"]) {
+		const cases = [
+			// [samples, usage events, folded cost, cost unknown, highest proven total]
+			[[5, undefined, 5], [5, null], 5, true, 5], // missing field, then the same total
+			[[5, 3, 5], [5, null], 5, true, 5], // regression, then the same total
+			[[5, undefined, 3, 8], [5, null, 3], 8, true, 8], // recovery past the prior high counts only the excess
+			[[5, 3, 4, 2, 9], [5, null, 4], 9, true, 9],
+			[[5, "resume", 5, 7], [5, 2], 7, false, 7], // an unchanged resume restores the total: nothing fresh
+			[[2, 2, 2.5], [2, 0.5], 2.5, false, 2.5],
+		];
+		for (const [totals, usage, cost, unknown, proven] of cases) {
+			const r = samples(mode, totals);
+			expect(r.usage).toEqual(usage);
+			expect(r.view.cost).toBe(cost);
+			expect(r.view.costUnknown).toBe(unknown);
+			expect(r.view.cost).toBeLessThanOrEqual(proven);
+			// the journal sent again (a reconnect) and replayed with duplicates adds nothing
+			expect(foldEvents(r.view, r.events)).toEqual(r.view);
+			expect(foldEvents(emptyView(), r.events.flatMap((e) => [e, e]))).toEqual(r.view);
+		}
+	}
+});
+
 test("usage comes from the extension's state file in both modes: only it carries a subagent's spend", () => {
 	expect(SOURCES.native.usage).toBe("state");
 	expect(SOURCES["rpc-ui"].usage).toBe("state");

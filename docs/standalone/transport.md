@@ -235,7 +235,9 @@ requirement.
 Both map into the normalized events of `src/loop/session-events.ts`; `test/src/integrations/omp-events.test.js` replays
 recordings of both modes (`transport-probe.js --record`). The state file's cost is the attempt's running total across
 relaunches, and a frame is never usage, so a relaunch that restores history counts nothing again, nor does rpc-ui's
-`get_messages`, which returns that history with its usage.
+`get_messages`, which returns that history with its usage. A state file whose cost is missing or lower than one seen
+before (rewritten, or read mid-write) makes the attempt's spend unknown; the highest total seen stays the baseline, so a
+total that comes back counts only what goes past it, and the folded cost never exceeds the highest total omp reported.
 
 Recording a loop message written while a question was open showed omp taking it into the open `ask`: the message
 vanished, and the inbox answer that followed got an `ok` receipt yet never reached the question, which stayed open. The

@@ -40,7 +40,8 @@ export function makeOmpObserver({ checkout, attempt, mode }: { checkout: string;
 	let generation = -1, seq = 0;
 	let activity: "working" | "idle" | null = null, tools = 0;
 	let tool: string | null = null, ask: string | null = null, approving = false, retrying = false, limit: string | null = null;
-	let cost: number | null = null; // the state file's total last seen; null before the first
+	let cost: number | null = null; // the highest total the state file has shown; null before the first
+	let gap = false; // a sample since the last new high was missing or lower: spend in it is unknown
 	const approvals = new Map<string, string>(); // a pending approval's request id → its tool call id
 	const questions = new Set<string>();
 
@@ -113,9 +114,10 @@ export function makeOmpObserver({ checkout, attempt, mode }: { checkout: string;
 			}
 			if (from.usage === "state") {
 				const total = typeof s.cost === "number" && Number.isFinite(s.cost) ? s.cost : null;
-				// a total that isn't there or went down (a rewritten or foreign file) is spend nobody can know
-				if (total === null || (cost !== null && total < cost)) { if (cost !== null) out.push({ kind: "usage", cost: null }); cost = total; }
-				else if (total !== cost) { out.push({ kind: "usage", cost: Math.round((total - (cost ?? 0)) * 1e9) / 1e9 }); cost = total; }
+				// A total that isn't there or went down (a rewritten or foreign file) is spend nobody can know: say so once, and
+				// keep the highest total proven so far, so a total that comes back counts only what passes that high.
+				if (total === null || (cost !== null && total < cost)) { if (cost !== null && !gap) { gap = true; out.push({ kind: "usage", cost: null }); } }
+				else if (cost === null || total > cost) { out.push({ kind: "usage", cost: Math.round((total - (cost ?? 0)) * 1e9) / 1e9 }); cost = total; gap = false; }
 			}
 		}
 		return out.map((b) => ({ checkout, attempt, generation: Math.max(generation, 0), seq: ++seq, at: o.at, ...b }));
