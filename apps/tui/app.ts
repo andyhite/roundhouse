@@ -29,9 +29,9 @@ import { fit, freeText, right } from "./text.ts";
 const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", ok: "#8fc88f", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
 
 export const KEYS = [
-	["↑ ↓  j k", "move the selection; in the inspector, its items or scroll"],
-	["PgUp PgDn", "move by ten"],
-	["Home End", "first, last"],
+	["↑ ↓  j k", "move the selection; in the inspector, its items, then scroll"],
+	["PgUp PgDn", "move by ten; in the inspector, scroll a page"],
+	["Home End", "first, last; in the inspector, top, bottom"],
 	["Tab", "next region (Shift-Tab: the previous one)"],
 	["Enter", "open the selected project, or inspect the issue"],
 	["Esc", "back: the inspector to its list, a Project to the Dashboard"],
@@ -56,7 +56,10 @@ type ListModel =
 // feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon;
 // opsFor runs the issue commands in a project's checkout.
 export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (checkout: string) => Ops): App {
-	let nav = nav0, finished = false, detail: ScrollBoxRenderable | null = null;
+	let nav = nav0, finished = false, shown: { box: ScrollBoxRenderable; key: string } | null = null;
+	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
+	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
+	let keep: { key: string; top: number; sel: string | null } | null = null;
 	const { promise: done, resolve } = Promise.withResolvers<number>();
 	const got = new Map<string, Got>(), labelsOf = new Map<string, string[]>();
 	const syntax = SyntaxStyle.fromStyles({ "markup.heading": { fg: C.accent, bold: true }, "markup.strong": { bold: true }, "markup.raw": { fg: C.warn }, "markup.link": { fg: C.accent, underline: true } }, r.nativeScene);
@@ -335,7 +338,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		const count = (t: string) => (!det ? "" : t === "comments" ? ` ${det.comments.length}` : t === "history" && det.history ? ` ${det.history.attempts.length}` : "");
 		parent.add(text(` ${TABS.map((t) => (t.id === page.tab ? `[${t.label}${count(t.id)}]` : ` ${t.label}${count(t.id)} `)).join(" ")}  ←→`, { fg: C.muted }));
 		const d = scroller({ paddingX: 1 });
-		detail = d;
+		shown = null;
 		parent.add(d);
 		if (!iv || !issue) { d.add(text("No issue selected.", { fg: C.muted })); return () => {}; }
 		want(page.id, issue, rowOf(iv, issue));
@@ -355,7 +358,13 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			d.add(it);
 			if (i === at) chosen = it;
 		}
-		return () => { if (chosen && focus(page, width) === "detail") d.scrollChildIntoView(chosen); };
+		const key = `${page.id}\t${issue}\t${page.tab}`, prior = keep?.key === key ? keep : null, selKey = keys[at] ?? null;
+		shown = { box: d, key };
+		return () => {
+			if (prior) d.scrollTo(prior.top); // the native box bounds it to the content, again once laid out
+			if (chosen && prior && prior.sel !== selKey) d.scrollChildIntoView(chosen);
+			keep = { key, top: prior?.top ?? 0, sel: selKey };
+		};
 	}
 
 	function projectBody(page: ProjectPage, body: BoxRenderable, inner: number, width: Width) {
@@ -484,8 +493,9 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	}
 
 	function draw() {
+		if (shown && shown.box.scrollHeight > 0) keep = { key: shown.key, top: shown.box.scrollTop, sel: keep?.key === shown.key ? keep.sel : null };
+		shown = null;
 		for (const c of r.root.getChildren()) { r.root.remove(c); c.destroyRecursively(); }
-		detail = null;
 		if (!fits(r.width, r.height)) {
 			r.root.add(wrapped(`Roundhouse needs at least ${FLOOR.cols}×${FLOOR.rows} (now ${r.width}×${r.height}).`, { fg: C.warn }));
 			return;
@@ -516,7 +526,12 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		for (const f of feeds.values()) f.generation = false; // the restart note is seen once something is pressed
 		const out = press(nav, k, ctx(widthOf(r.width)));
 		if (out.quit) { quit(0); return; }
-		if (out.scroll !== undefined && detail) detail.scrollBy(out.scroll);
+		const s = out.scroll, box = shown?.box;
+		if (s && box) {
+			if (s === "start") box.scrollTo(0);
+			else if (s === "end") box.scrollTo(Infinity);
+			else box.scrollBy("lines" in s ? s.lines : s.pages, "lines" in s ? "absolute" : "viewport");
+		}
 		nav = out.nav;
 		if (out.effect) run(out.effect);
 		sync();

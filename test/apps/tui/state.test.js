@@ -30,11 +30,25 @@ describe("terminal view navigation", () => {
 	test("a Project launched directly has nothing to go back to; narrow, Enter opens the inspector as a page and Esc returns to the same issue", () => {
 		let nav = keys(start(project("p")), ["down", "return"], ctx("narrow"));
 		expect([top(nav).inspector, focus(top(nav), "narrow")]).toEqual([true, "detail"]);
-		expect(press(nav, { name: "down" }, ctx("narrow")).scroll).toBe(1); // the inspector scrolls; the selection stays
+		expect(press(nav, { name: "down" }, ctx("narrow")).scroll).toEqual({ lines: 1 }); // the inspector scrolls; the selection stays
 		nav = keys(nav, ["escape"], ctx("narrow"));
 		expect([top(nav).inspector, selected(top(nav), "issues", rows.issues)]).toEqual([false, 1]);
 		nav = keys(nav, ["escape", "backspace"], ctx("narrow"));
 		expect([nav.pages.length, top(nav).kind]).toEqual([1, "project"]);
+	});
+
+	test("in the inspector, ↑↓ move its items until an end and then scroll; paging and Home/End only scroll", () => {
+		const c = ctx("narrow", { ...rows, detail: ["a", "b"] });
+		let nav = keys(start(project("p")), ["down", "return"], c);
+		expect(press(nav, { name: "up" }, c).scroll).toEqual({ lines: -1 }); // on the first item
+		const out = press(nav, { name: "down" }, c);
+		expect([out.scroll, selected(top(out.nav), "detail", ["a", "b"])]).toEqual([undefined, 1]);
+		nav = out.nav;
+		expect(press(nav, { name: "down" }, c).scroll).toEqual({ lines: 1 }); // past the last
+		for (const [name, scroll] of [["pagedown", { pages: 1 }], ["pageup", { pages: -1 }], ["end", "end"], ["home", "start"]]) {
+			const o = press(nav, { name }, c);
+			expect([o.scroll, selected(top(o.nav), "detail", ["a", "b"])]).toEqual([scroll, 1]);
+		}
 	});
 
 	test("a selection follows its row when the list changes, and falls to its neighbour when the row goes", () => {

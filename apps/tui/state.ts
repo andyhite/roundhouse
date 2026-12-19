@@ -99,10 +99,12 @@ export type Effect =
 	| { kind: "link"; project: string; op: "add" | "rm"; blocker: string; dependent: string }
 	| { kind: "pub"; project: string; issue: string; rev: string; draft: Record<string, string> }
 	| { kind: "labels"; project: string };
-// quit: leave the app; scroll: lines to move the focused inspector by; effect: an edit to run.
-export interface Outcome { nav: Nav; quit?: true; scroll?: number; effect?: Effect }
+// quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an edit to run.
+export type Scroll = { lines: number } | { pages: number } | "start" | "end";
+export interface Outcome { nav: Nav; quit?: true; scroll?: Scroll; effect?: Effect }
 
 const MOVES: Record<string, number> = { down: 1, j: 1, up: -1, k: -1, pagedown: 10, pageup: -10, end: Infinity, home: -Infinity };
+const scrollOf = (step: number): Scroll => (step === Infinity ? "end" : step === -Infinity ? "start" : Math.abs(step) === 1 ? { lines: step } : { pages: Math.sign(step) });
 const ARROWS: Record<string, number> = { down: 1, up: -1, pagedown: 10, pageup: -10, end: Infinity, home: -Infinity };
 const segmenter = new Intl.Segmenter();
 const chopped = (s: string) => { const all = [...segmenter.segment(s)]; return all.slice(0, -1).map((x) => x.segment).join(""); };
@@ -134,7 +136,11 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	}
 	const step = MOVES[key.name];
 	if (step !== undefined) {
-		if (region === "detail" && !ctx.keys("detail").length) return { nav, scroll: Number.isFinite(step) ? step : step * 1e6 };
+		if (region === "detail") {
+			// The inspector's items take ↑↓ until the first or last; paging, Home/End and ↑↓ past an end scroll what the items don't reach.
+			const keys = ctx.keys("detail"), at = selected(page, region, keys);
+			if (Math.abs(step) !== 1 || (step < 0 ? at <= 0 : at >= keys.length - 1)) return { nav, scroll: scrollOf(step) };
+		}
 		return { nav: put(move(page, region, ctx.keys(region), step)) };
 	}
 	if (key.name === "return") {
@@ -188,7 +194,7 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 	if (region === "detail") {
 		if (key.name === "left" || key.name === "right" || s === "[" || s === "]") {
 			const by = key.name === "left" || s === "[" ? -1 : 1;
-			return { nav: put({ ...page, tab: cycle(TABS.map((t) => t.id), page.tab, by), sel: { ...page.sel, detail: undefined } }), scroll: -1e6 };
+			return { nav: put({ ...page, tab: cycle(TABS.map((t) => t.id), page.tab, by), sel: { ...page.sel, detail: undefined } }), scroll: "start" };
 		}
 		if (key.name === "return" && sel && pc.toggles(sel))
 			return { nav: put({ ...page, expanded: page.expanded.includes(sel) ? page.expanded.filter((k) => k !== sel) : [...page.expanded, sel] }) };

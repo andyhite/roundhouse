@@ -365,7 +365,7 @@ The Project view browses the issues as a Tree, List, Board or Graph (View option
 
 | Key | Does |
 |---|---|
-| `↑` `↓` (`j` `k`), PgUp PgDn, Home End | Move the selection; in the inspector, its items (comments, criteria, attempts) or scroll it. |
+| `↑` `↓` (`j` `k`), PgUp PgDn, Home End | Move the selection by one or ten, to the first or last. In the inspector, `↑` `↓` move through its items (comments, criteria, attempts) and then, at the first or last, scroll a line; PgUp PgDn scroll a page and Home End go to the top or bottom, whatever is selected. The inspector keeps its place for the issue and tab it shows through live updates, the keys sheet and a resize, and starts at the top for another issue or tab. |
 | Tab, Shift-Tab | The next or previous region. The focused region's selected row is marked `▌`, a selected row elsewhere `▏`. |
 | Enter, Esc | Open; back. Enter on a criterion opens its findings; on a `+ Show N closed` row, shows them. |
 | `/`, `v` | Search the issues (Esc clears it); View options. |

@@ -206,4 +206,67 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(await t.exited).toBe(0);
 		expect(w.kata.read().writes).toEqual([]);
 	}, 60_000);
+
+	// A long description (first and last paragraphs named, 70 numbered between) read with the documented keys: the offset
+	// survives a feed update, the help sheet and a resize, and a different issue starts at its top.
+	for (const [cols, rows] of [[80, 24], [140, 42]]) {
+		test(`${cols}×${rows}: the inspector scrolls by line, page and Home/End, and stays put through updates`, async () => {
+			const w = await world();
+			w.kata.change((s) => { for (const i of s.issues) i.body = [`FIRST ${i.short_id}`, ...Array.from({ length: 70 }, (_, n) => `Paragraph ${String(n + 1).padStart(2, "0")} of ${i.short_id}.`), `LAST ${i.short_id}`].join("\n\n"); });
+			const t = await w.open(cols, rows);
+			const PGDN = "\x1b[6~", PGUP = "\x1b[5~", HOME = "\x1b[H", END = "\x1b[F";
+			const rowOf = (text) => t.screen().split("\n").findIndex((l) => l.includes(text));
+			const para = () => /Paragraph (\d\d) of lay/.exec(t.screen())?.[1];
+			const refresh = async (...ids) => { const before = t.line(" issues"); await w.drop(...ids); await t.waitFor(() => t.line(" issues") !== before); await t.settle(300); };
+			await t.waitFor("Window restoration");
+			await downTo(t, "Session layout");
+			await t.send(KEY.enter);
+			await t.waitFor("FIRST lay");
+			expect(t.screen()).not.toContain("LAST lay");
+
+			await t.send(PGDN);
+			await t.waitFor((s) => !s.includes("FIRST lay"));
+			const p = para(), at = rowOf(`Paragraph ${p} of lay`);
+			expect(Number(p)).toBeGreaterThan(1);
+			await refresh("chk"); // a feed update redraws the page: same place
+			expect([para(), rowOf(`Paragraph ${p} of lay`)]).toEqual([p, at]);
+			await t.send("?");
+			await t.waitFor("quit: loops and sessions keep running");
+			await t.send("?");
+			await t.waitFor((s) => !s.includes("quit: loops and sessions keep running"));
+			expect([para(), rowOf(`Paragraph ${p} of lay`)]).toEqual([p, at]);
+			await t.send(PGUP);
+			await t.waitFor("FIRST lay");
+
+			await t.send(END);
+			await t.waitFor("LAST lay");
+			const last = rowOf("LAST lay");
+			await refresh("chk", "guide");
+			expect(rowOf("LAST lay")).toBe(last);
+			await t.send(HOME);
+			await t.waitFor("FIRST lay");
+			const top = rowOf("FIRST lay");
+			for (let i = 0; i < 3; i++) await t.send(KEY.down, 30);
+			await t.waitFor(() => rowOf("FIRST lay") === top - 3);
+			for (let i = 0; i < 3; i++) await t.send(KEY.up, 30);
+			await t.waitFor(() => rowOf("FIRST lay") === top);
+
+			await t.send(END);
+			await t.waitFor("LAST lay");
+			await t.resize(cols + 20, rows + 6); // wider and taller: still at the end, within the content
+			await t.waitFor("LAST lay");
+			expect(t.screen()).not.toContain("FIRST lay");
+
+			await t.send(KEY.esc); // another issue starts at its top, and so does this one when it comes back
+			await t.send(KEY.down);
+			await t.send(KEY.enter);
+			await t.waitFor(/FIRST (?!lay)\w+/);
+			await t.send(KEY.esc);
+			await t.send(KEY.up);
+			await t.send(KEY.enter);
+			await t.waitFor("FIRST lay");
+			await t.send("q");
+			expect(await t.exited).toBe(0);
+		}, 60_000);
+	}
 });
