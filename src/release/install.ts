@@ -163,14 +163,15 @@ export function launcherPlan(launcher: string, text: string, platform: NodeJS.Pl
 }
 
 // The version current or previous names; null when there is none; { error } when something is there that isn't a
-// pointer to releases/<version> (a folder, a link elsewhere, an unreadable or malformed file): callers fail closed on
-// it rather than read it as none. macOS and Linux: a symlink to releases/<version>; Windows: <name>.txt.
+// pointer to releases/<version> (a folder, a link elsewhere or to a bare <version>, an unreadable or malformed file):
+// callers fail closed on it rather than read it as none. macOS and Linux: a symlink whose target is exactly
+// releases/<version> (a bare 1.0.2 resolves to <root>/1.0.2, not the release); Windows: <name>.txt holding the version.
 export function pointer(root: string, name: "current" | "previous", platform: NodeJS.Platform): string | null | { error: string } {
 	const p = join(root, platform === "win32" ? `${name}.txt` : name);
 	let v: string;
 	try {
 		if (platform === "win32") v = readFileSync(p, "utf8").trim();
-		else { const to = readlinkSync(p); v = to.startsWith("releases/") ? to.slice("releases/".length) : to; }
+		else { const to = readlinkSync(p); if (!to.startsWith("releases/")) return { error: `${p} names ${JSON.stringify(to)}, not releases/<version>` }; v = to.slice("releases/".length); }
 	} catch (e) {
 		const code = errCode(e);
 		return code === "ENOENT" ? null : { error: `${p} ${code === "EINVAL" ? "isn't a symlink" : `can't be read (${messageOf(e)})`}, so which release it names is unknown` };

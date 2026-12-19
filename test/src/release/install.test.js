@@ -231,8 +231,11 @@ describe("roundhouse install gc", () => {
 		["current", "an absolute link", (p) => symlinkSync(join(root, "releases/1.0.2"), p), "not releases/<version>"],
 		["current", "a link outside releases/", (p) => symlinkSync("releases/../x", p), "not releases/<version>"],
 		["current", "a link to a release that isn't installed", (p) => symlinkSync("releases/9.9.9", p), "which isn't installed"],
+		// A bare version resolves beside releases/, not into it: dangling, though releases/1.0.2 is there.
+		["current", "a bare version link", (p) => symlinkSync("1.0.2", p), "not releases/<version>"],
 		["previous", "a file", (p) => writeFileSync(p, "1.0.1"), "isn't a symlink"],
 		["previous", "a dangling link elsewhere", (p) => symlinkSync(join(T, "gone"), p), "not releases/<version>"],
+		["previous", "a bare version link", (p) => symlinkSync("1.0.1", p), "not releases/<version>"],
 	];
 	for (const [name, what, put, says] of broken) test(`refuses, removing nothing, while ${name} is ${what}; fixed, gc goes through`, async () => {
 		await installAll("1.0.0", "1.0.1", "1.0.2");
@@ -252,16 +255,20 @@ describe("roundhouse install gc", () => {
 		const status = [];
 		expect(await main({ argv: ["install", "status"], cwd: T, env, run: () => Promise.resolve({ code: 0, out: "", err: "" }), stdout: (s) => status.push(s), stderr: () => {} })).toBe(0);
 		expect(status.join("\n")).toContain(`problem: ${p} `);
-		// install refuses on a current it can't read the same way, before changing anything.
+		// install refuses on a current it can't read the same way, before changing anything: a new release, or a reinstall
+		// of the release a bare link seems to name (which must not skip switching the dangling current).
 		if (name === "current" && !what.includes("isn't installed")) {
 			expect(await install(await release("1.0.3"))).toMatchObject({ code: 1, err: expect.stringContaining(`refused: ${p} `) });
+			expect(await install(join(T, "dist 1.0.2"))).toMatchObject({ code: 1, err: expect.stringContaining(`refused: ${p} `) });
 			expect(snapshot(extra)).toEqual(before);
 		}
+		if (what === "a bare version link" && name === "current") expect(launches()).toStartWith("exit ");
 		// The documented recovery: point it at an installed release, and gc goes through.
 		rmSync(p, { recursive: true, force: true });
 		point(root, name, name === "current" ? "1.0.2" : "1.0.1", process.platform);
 		expect(await gc()).toEqual({ code: 0, err: "", out: ["removed 1.0.0", "kept 1.0.1 (previous)", "kept 1.0.2 (current)"].join("\n") });
 		expect(existsSync(join(prompts(), "roundhouse-next@1.0.0.md"))).toBe(false);
+		expect(launches()).toBe("1.0.2");
 	});
 
 	test("pointer: none, a version, or an error for an unreadable or malformed pointer file (Windows)", () => {
