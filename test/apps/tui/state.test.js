@@ -527,6 +527,17 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", ask2).text]).toEqual([null, expect.stringContaining("no longer asks anything"), "Later"]);
 	});
 
+	test("PgUp PgDn Home End scroll a comment's, a reply's and a live answer's draft from any focus, never typing, moving or sending", () => {
+		const c = pctx(), w = wctx();
+		const comment = typeIn(go(start(project("P")), ["c"], c), "a\nb", c), reply = typeIn(go(start(project("P")), ["3", "a"], w), "a\nb", w);
+		const live = typeIn(go(start(project("P")), ["3", "down", "down", "down", "a"], w), "a\nb", w);
+		for (const [nav, p] of [[comment, c], [go(comment, ["tab"], c), c], [reply, w], [go(reply, ["tab"], w), w], [live, w], [go(live, ["tab"], w), w]])
+			for (const [name, scroll] of [["pageup", { pages: -1 }], ["pagedown", { pages: 1 }], ["home", "start"], ["end", "end"]]) {
+				const out = press(nav, { name }, p.at(nav));
+				expect([out.scroll, out.effect, out.nav]).toEqual([scroll, undefined, nav]);
+			}
+	});
+
 	test("a live ask id asked again after a relaunch (a new generation) is a new question: the old draft is offered, never sent as its answer", () => {
 		const p = wctx(), relaunched = wctx({ live: (id) => (id === "live r5" ? { ...LIVE[id], generation: "g2" } : null) });
 		let nav = typeIn(go(start(project("P")), ["3", "down", "down", "down", "a"], p), "Old", p);

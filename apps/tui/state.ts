@@ -710,6 +710,9 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 	const project = page.id, sent = nav.seq + 1;
 	// The dialog waits on this submission's number; its answer comes back to settled() with it.
 	const send = (effect: Edit): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, busy: sent, error: null } }), seq: sent }, effect });
+	// PgUp PgDn Home End scroll a draft's field from any focus, typing and sending nothing (↑↓ still move between controls)
+	const step = ARROWS[key.name];
+	if ((d.kind === "comment" || d.kind === "answer" || d.kind === "live") && step !== undefined && Math.abs(step) > 1) return { nav, scroll: scrollOf(step) };
 	switch (d.kind) {
 		case "view": {
 			const FIELDS = 4, draft = d.draft, by = key.name === "left" ? -1 : key.name === "right" || key.name === "space" ? 1 : 0;

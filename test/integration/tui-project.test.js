@@ -852,6 +852,111 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(w.answers()).toHaveLength(1);
 	}, 60_000);
 
+	// 30 lines, every third a word too wide for the field and every line some double-width text: only a scroll box holds it at 80×24
+	const LONG_DRAFT = Array.from({ length: 30 }, (_, i) => `draft-line-${String(i + 1).padStart(2, "0")} ${i % 3 ? "漢字テスト" : `${"字".repeat(40)}wide`}`).join("\n");
+	const PGDN = "\x1b[6~", HOME = "\x1b[H", END = "\x1b[F";
+
+	test("a long pasted comment at 80×24 keeps the caret, Post, Cancel and the way out on the sheet through scrolls and resizes; Cancel sends nothing, one Post sends it whole", async () => {
+		const w = await world(), t = await w.open(80, 24);
+		await t.waitFor("Window restoration");
+		await downTo(t, "Restore windows after a crash");
+		await t.send("c");
+		await t.waitFor("Comment on n601");
+		await t.send(`\x1b[200~${LONG_DRAFT}\x1b[201~`, 150);
+		const controls = (s) => s.includes("[ Post ]") && s.includes("[ Cancel ]") && s.includes("Esc closes");
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30 漢字テスト█"));
+		expect(t.screen()).not.toContain("draft-line-01");
+		shot(t, "narrow-comment-long");
+		await t.send(HOME); // the draft's first line, the buttons still there
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-01") && !s.includes("draft-line-30"));
+		await t.send(PGDN);
+		await t.waitFor((s) => controls(s) && !s.includes("draft-line-01"));
+		await t.send(END);
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30 漢字テスト█"));
+		await t.send(HOME);
+		await t.waitFor((s) => s.includes("draft-line-01"));
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24 (now 70×20)");
+		await t.send(KEY.enter, 300); // below the floor: heard by nothing
+		await t.resize(80, 24);
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30 漢字テスト█")); // a new size shows the caret again
+		await t.resize(100, 30);
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30 漢字テスト█"));
+		await t.resize(80, 24);
+		await t.send(KEY.tab);
+		await t.send(KEY.tab);
+		await t.waitFor("▌[ Cancel ]");
+		await t.send(KEY.enter);
+		await t.waitFor((s) => !s.includes("Comment on n601"));
+		expect(w.kata.read().writes).toEqual([]);
+		await t.send("c");
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30")); // cancelled, not lost
+		await t.send(KEY.tab);
+		await t.waitFor("▌[ Post ]");
+		await t.send(KEY.enter);
+		await t.waitFor("Posted your comment on n601.");
+		expect(w.kata.read().writes).toEqual([["comment", "n601", LONG_DRAFT, null]]);
+	}, 60_000);
+
+	test("a long pasted reply at 80×24: the request, Reply, a refusal and the way out stay on the sheet, the draft kept", async () => {
+		const w = await world({ work: true }), t = await w.open(80, 24);
+		await t.waitFor("Window restoration");
+		await t.send("3");
+		await t.waitFor("Restore windows after a crash");
+		await t.send("a");
+		await t.waitFor("Reply to n601");
+		await t.send(`\x1b[200~${LONG_DRAFT}\x1b[201~`, 150);
+		const controls = (s) => s.split("Reply to n601")[1]?.includes("Which window wins?") && s.includes("[ Reply ]") && s.includes("Esc closes");
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30 漢字テスト█"));
+		shot(t, "narrow-reply-long");
+		await t.send(KEY.tab);
+		await t.waitFor("▌[ Reply ]");
+		await t.send(KEY.enter);
+		await t.waitFor((s) => controls(s) && s.includes("asks something else now than what you replied to")); // the hold changed: refused, shown
+		shot(t, "narrow-reply-long-refused");
+		await t.send(HOME);
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-01"));
+		await esc(t, (s) => !s.includes("Reply to n601"));
+		await t.send("a");
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30")); // the draft outlives the dialog
+		expect(w.kata.read().writes).toEqual([]);
+	}, 60_000);
+
+	test("a long pasted live answer at 80×24: the question's start, Send, a refusal and the way out stay on the sheet; Esc sends nothing, one Send sends it whole", async () => {
+		const w = await world({ work: true, guided: true }), t = await w.open(80, 24);
+		await t.waitFor("Needs you 5");
+		await t.send("3");
+		await downTo(t, "Agent question · w2 · generator");
+		await t.send("a");
+		await t.waitFor("Answer w2's agent");
+		await t.send(`\x1b[200~${LONG_DRAFT}\x1b[201~`, 150);
+		const controls = (s) => s.split("Answer w2's agent")[1]?.includes("Which token scheme?") && s.includes("[ Send ]") && s.includes("Esc closes");
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30 漢字テスト█"));
+		shot(t, "narrow-live-long");
+		await t.resize(70, 20);
+		await t.waitFor("needs at least 80×24 (now 70×20)");
+		await t.resize(80, 24);
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30 漢字テスト█"));
+		await esc(t, (s) => !s.includes("Answer w2's agent"));
+		expect(w.answers()).toEqual([]);
+		await t.send("a");
+		await t.waitFor((s) => controls(s) && s.includes("draft-line-30"));
+		w.ask("ask-2"); // asked since: the command refuses the answer, its refusal shown with the controls
+		await t.send(KEY.tab);
+		await t.waitFor("▌[ Send ]");
+		await t.send(KEY.enter);
+		await t.waitFor((s) => s.includes("Nothing was sent.") && s.includes("[ Send ]") && s.includes("Esc closes"));
+		shot(t, "narrow-live-long-refused");
+		expect(w.answers()).toEqual([]);
+		w.ask("ask-1"); // asked back: the answer goes to the ask shown
+		await t.send(KEY.enter);
+		await t.waitFor("Answered w2's agent.");
+		expect(w.answers()).toMatchObject([{ ask: "ask-1", text: LONG_DRAFT, generation: "g1" }]);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(w.answers()).toHaveLength(1);
+	}, 60_000);
+
 	test("Unblock and Plan with agent hand the terminal to omp and take it back with the selection and drafts as they were, after an exit 0, an exit 1, Ctrl-C and a command that can't start", async () => {
 		const w = await world({ work: true, guided: true }), t = await w.open(140, 42, { ctty: true }); // Ctrl-C reaches its job
 		const handedOver = async (argv) => {

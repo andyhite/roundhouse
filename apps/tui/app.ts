@@ -47,7 +47,7 @@ import {
 	arrive, beside, controlsOf, DESTS, draftKey, draftOf, FLOOR, fits, focus, liveDraft, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, settledSetting, settingsShown, steerDraft, top, UNBOUND_ANSWER, widthOf,
 	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type SettingsPage, type Sight, type Width,
 } from "./state.ts";
-import { fit, freeText, oneLine, right } from "./text.ts";
+import { fit, freeText, oneLine, right, wrap } from "./text.ts";
 import { guideNow, liveKey, liveNow, needBlocks, needLines, needNow, questionLines, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
 import type { LiveAsk } from "../../src/views/model.ts";
 
@@ -57,6 +57,10 @@ function scrollBox(box: ScrollBoxRenderable, s: Scroll) {
 	else if (s === "end") box.scrollTo(Infinity);
 	else box.scrollBy("lines" in s ? s.lines : s.pages, "lines" in s ? "absolute" : "viewport");
 }
+
+// The rows free text s takes wrapped at width cells: its own line breaks, then words by display width (an estimate of
+// OpenTUI's word wrap, for sizing a sheet; whatever it misses, a draft's scroll box absorbs).
+const rowsIn = (s: string, width: number) => freeText(s).split("\n").reduce((n, l) => n + wrap(l, width).length, 0);
 
 const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", ok: "#8fc88f", error: "#e07a6a", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
 const POLL = 1_500; // how often the Settings page shown reads its settings again
@@ -104,12 +108,14 @@ interface Shown { iv: ShellIssues | null; nv: ShellNeeds | null; asking: LiveAsk
 // page ("global", or a project's checkout bound to its id); actions sends the Dashboard's loop actions.
 export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops,
 	settingsFor: (at: { path: string; project: string } | null) => SettingsOps, actions: Omit<OpsDeps, "view">): App {
-	let nav = nav0, finished = false, handed = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean } | null = null, notice: string | null = null;
+	let nav = nav0, finished = false, handed = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean; field?: true } | null = null, notice: string | null = null;
 	let moved = 0; // bumped by each key that opens or closes a dialog, page or help, and by each op sent (send)
-	let resized = 0; // bumped by each resize: a steer's draft shows its end (the caret) again after one
+	let resized = 0; // bumped by each resize: a steer's or a dialog's draft shows its end (the caret) again after one
 	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
 	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
 	let keep: { key: string; top: number; sel: string | null } | null = null;
+	// a Project dialog's draft field (field: true in viewport) keeps its offset here, apart, so the inspector under it keeps its own
+	let held: { key: string; top: number } | null = null;
 	// Scroll keys that reached a box not yet laid out (a burst faster than a frame: each key redraws a fresh box, whose
 	// range is still empty, so a scroll there would be clamped to 0 and lost). Applied in order once the box shown is laid out.
 	let pend: Scroll[] = [];
@@ -847,7 +853,10 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	}
 
 	// The open dialog (S04 rule 7): min(64, cols − 4) wide, at most rows − 2 high, centred; the row that opened it stays ▏.
-	function dialogBox(page: ProjectPage): BoxRenderable | null {
+	// A comment's, a reply's and a live answer's draft scrolls in a field of its own that shrinks to fit (as a steer's does),
+	// so the question's start, the controls, a refusal and the way to cancel stay on the sheet however long the draft. A
+	// fresh edit, size or opening shows the end, where the caret is; PgUp PgDn Home End move it until the next edit.
+	function dialogBox(page: ProjectPage): { box: BoxRenderable; after: () => void; drafted: boolean } | null {
 		const d = page.dialog;
 		if (!d) return null;
 		const v = viewOf(page.id), iv = v?.issues ?? null, name = (i: string) => (iv && rowOf(iv, i)?.title) || i;
@@ -855,7 +864,32 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		const button = (label: string, on: boolean, o: Record<string, unknown> = {}) => out.push(text(`${on ? "▌" : " "}[ ${label} ]`, { ...o, ...(on ? { bg: C.sel } : {}) }));
 		const add = (s: string, o: Record<string, unknown> = {}) => out.push(wrapped(s, o));
 		const field = (label: string, value: string, on: boolean) => out.push(text(`${on ? "▌" : " "}${fit(label, 14, true)} ${fit(value, iw - 16)}`, on ? { bg: C.sel } : {}));
-		let head = "", extra = 0; // extra: rows a wrapped line takes beyond its first
+		let head = "", extra = 0, drafted = false, after = () => {}; // extra: rows a wrapped line takes beyond its first
+		const draftField = (dk: string, dr: { text: string; rev: number }, on: boolean, hint: string | null) => {
+			const f = box({ border: true, borderColor: on ? C.accent : C.border, flexGrow: 1, flexShrink: 1, minHeight: 3, paddingX: 1, ...(hint ? { title: ` ${hint} ` } : {}) });
+			const key = `dialog\t${page.id}\t${dk}\t${dr.rev}\t${resized}`, prior = held?.key === key ? held : null;
+			// at its end (fresh, or left there) it stays there as the sheet's rows above it change; scrolled up, where it was
+			const sc = scroller(!prior || prior.top === Infinity ? { stickyScroll: true, stickyStart: "bottom" } : {});
+			sc.add(wrapped(`${freeText(dr.text)}${on ? "█" : ""}`));
+			f.add(sc);
+			out.push(f);
+			drafted = true;
+			extra += rowsIn(`${dr.text}█`, iw - 5) + 1; // its border, beyond the one row out counts
+			const me = { box: sc, key, laid: false, field: true as const };
+			viewport = me;
+			if (!prior) pend = [];
+			after = () => {
+				if (prior) sc.scrollTo(prior.top);
+				held = { key, top: prior?.top ?? Infinity }; // a redraw before layout keeps a fresh one at its end too
+				sc.afterLayout(() => {
+					if (viewport !== me) return;
+					me.laid = true;
+					if (!prior) sc.scrollTo(Infinity);
+					for (const s of pend) scrollBox(sc, s);
+					pend = [];
+				});
+			};
+		};
 		switch (d.kind) {
 			case "view": {
 				head = "View options";
@@ -874,12 +908,10 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				head = dr.reply ? `Reply on ${d.issue}` : `Comment on ${d.issue}`;
 				add(fit(name(d.issue), iw), { fg: C.muted });
 				if (dr.reply) add(`Replying to ${target?.author ?? dr.reply}: ${fit(freeText(target?.body ?? ""), iw * 2)}`, { fg: C.muted });
-				const fieldBox = box({ border: true, borderColor: d.focus === "text" ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1 });
-				fieldBox.add(wrapped(`${freeText(dr.text)}${d.focus === "text" ? "█" : ""}`));
-				out.push(fieldBox);
+				draftField(d.issue, dr, d.focus === "text", null);
 				out.push(text(`${d.focus === "post" ? "▌[ Post ]" : " [ Post ]"}  ${d.focus === "cancel" ? "▌[ Cancel ]" : " [ Cancel ]"}`, { marginTop: 1 }));
 				add("A comment never changes the issue's status or releases a hold.", { fg: C.muted });
-				add("Enter new line · Tab buttons · Esc closes and keeps the draft", { fg: C.muted });
+				add("Enter new line · Tab buttons · PgUp PgDn scroll · Esc closes and keeps the draft", { fg: C.muted });
 				break;
 			}
 			case "label": {
@@ -969,63 +1001,62 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			case "answer": {
 				const n = needNow(v?.decisions, d.need), item = v?.decisions?.rows.find((x) => x.id === d.need)?.item, dr = draftOf(nav, page.id, needDraft(d.need));
 				head = item?.type === "proposal" ? `Proposal on ${d.issue}` : `Reply to ${d.issue}`;
-				add(item?.head ?? name(d.issue), { attributes: 1 });
+				add(fit(item?.head ?? name(d.issue), iw * 2), { attributes: 1 });
 				if (!n) { add("It no longer waits on you here.", { fg: C.warn }); break; }
 				const labels: Record<string, string> = { send: n.options.length ? "Send your answer" : "Reply", approve: "Approve", reject: "Reject" };
 				controlsOf(n).forEach((c, i) => {
 					const on = i === d.focus;
 					if (c.startsWith("opt:")) out.push(text(`${on ? "▌" : " "}○ ${fit(n.options[Number(c.slice(4))] ?? "", iw - 4)}`, on ? { bg: C.sel } : {}));
 					else if (c !== "text") button(`${labels[c] ?? c}${c === "approve" && n.off ? ` (${n.off})` : ""}`, on);
-					else {
-						const hint = n.options.length ? "Something else: your own answer" : n.buttons.includes("send") ? "Your reply" : "Reason for rejecting";
-						const fieldBox = box({ border: true, borderColor: on ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1, title: ` ${hint} ` });
-						fieldBox.add(wrapped(`${freeText(dr.text)}${on ? "█" : ""}`));
-						out.push(fieldBox);
-					}
+					else draftField(needDraft(d.need), dr, on, n.options.length ? "Something else: your own answer" : n.buttons.includes("send") ? "Your reply" : "Reason for rejecting");
 				});
 				if (n.digest) add(`Approve applies patch ${n.digest.slice(0, 12)}, the one shown.`, { fg: C.muted });
-				add("Tab or ↑↓ moves · Enter in the field is a new line · Esc closes and keeps the draft", { fg: C.muted, marginTop: 1 });
+				add("Tab or ↑↓ moves · Enter in the field is a new line · PgUp PgDn scroll · Esc closes and keeps the draft", { fg: C.muted, marginTop: 1 });
 				break;
 			}
 			case "live": {
 				const l = liveNow(v?.asking, d.need), dr = draftOf(nav, page.id, liveDraft(d)), earlier = d.earlier ? nav.drafts[d.earlier] ?? null : null;
 				head = `Answer ${d.issue}'s agent`;
 				add(fit(name(d.issue), iw), { fg: C.muted });
+				const goes = "It goes to this very question, never to one asked since, and interrupts nothing.", hint = "Tab moves · Enter in the field is a new line · PgUp PgDn scroll · Esc closes and keeps the draft";
+				const unbound = !!l && l.ask === d.ask && !l.generation;
 				if (!l) add("Its agent no longer asks anything.", { fg: C.warn });
 				else if (l.ask !== d.ask || l.generation !== d.generation) add("Its agent asks something else now: Enter reads it again before anything is sent.", { fg: C.warn });
 				else {
-					// the question above the field, as much as fits; the request pane beside Needs you scrolls through all of it
+					// the question above the field, as much as fits beside the rows below it (each counted by cell width, the
+					// field at its least) and a line saying what is left; the request pane beside Needs you scrolls through all of it
 					const q = questionLines(questionOf(page.id, l), l.run);
-					let room = Math.max(3, r.height - 18);
+					const below = 2 + 1 + 3 + 2 + (earlier ? 2 : 0) + (unbound ? rowsIn(UNBOUND_ANSWER, iw) : 0) + rowsIn(goes, iw) + rowsIn(hint, iw)
+						+ (d.busy !== null ? 2 : 0) + (d.error ? rowsIn(d.error, iw) + 1 : 0) + 2; // border, issue, field, Send, …, the more-lines note
+					let room = Math.max(1, r.height - 2 - below);
 					for (const [n, x] of q.entries()) {
-						const rows = Math.ceil(Math.max(1, x.text.length) / iw);
+						const rows = rowsIn(x.text, iw);
 						if (rows > room) { add(`… ${q.length - n} more line${q.length - n === 1 ? "" : "s"} of its question: Esc, then read it whole in the request pane.`, { fg: C.muted }); break; }
 						room -= rows;
 						extra += rows - 1;
 						add(freeText(x.text), x.style === "head" ? { attributes: 1 } : tone(x.style));
 					}
 				}
-				const fieldBox = box({ border: true, borderColor: d.focus === 0 ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1, title: " Your answer " });
-				fieldBox.add(wrapped(`${freeText(dr.text)}${d.focus === 0 ? "█" : ""}`));
-				out.push(fieldBox);
+				draftField(liveDraft(d), dr, d.focus === 0, "Your answer");
 				button("Send", d.focus === 1, { marginTop: 1 });
 				if (earlier) {
 					button("Use your earlier answer", d.focus === 2);
 					add(`Kept from a question it asked before: ${fit(oneLine(earlier.text), iw - 40)}`, { fg: C.muted });
 				}
-				if (l && l.ask === d.ask && !l.generation) add(UNBOUND_ANSWER, { fg: C.warn });
-				add("It goes to this very question, never to one asked since, and interrupts nothing.", { fg: C.muted });
-				add("Tab moves · Enter in the field is a new line · Esc closes and keeps the draft", { fg: C.muted });
+				if (unbound) add(UNBOUND_ANSWER, { fg: C.warn });
+				add(goes, { fg: C.muted });
+				add(hint, { fg: C.muted });
 				break;
 			}
 		}
 		if (d.busy !== null) add("Working…", { fg: C.accent, marginTop: 1 });
 		if (d.error) add(d.error, { fg: C.warn, marginTop: 1 });
-		const h = Math.min(out.length + extra + 6 + (d.kind === "comment" || d.kind === "answer" || d.kind === "live" ? 4 : 0), r.height - 2);
+		const h = Math.min(out.length + extra + 6, r.height - 2);
+		// at most rows − 2 high: past that the draft's field (the one row that shrinks) scrolls rather than push the rows below it off
 		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.max(1, Math.floor((r.height - h) / 2)), width: w, maxHeight: r.height - 2,
 			border: true, borderColor: C.accent, backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${head} ` });
 		for (const x of out) sheet.add(x);
-		return sheet;
+		return { box: sheet, after, drafted };
 	}
 
 	// The session overlay (state.ts Overlay), nearly the whole screen: details or the transcript scroll (the viewport the
@@ -1133,7 +1164,10 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 
 	function draw() {
 		if (handed) return; // the terminal is a guided command's
-		if (viewport?.laid) keep = { key: viewport.key, top: viewport.box.scrollTop, sel: keep?.key === viewport.key ? keep.sel : null };
+		if (viewport?.laid) {
+			if (viewport.field) held = { key: viewport.key, top: viewport.box.scrollTop + viewport.box.viewport.height >= viewport.box.scrollHeight ? Infinity : viewport.box.scrollTop };
+			else keep = { key: viewport.key, top: viewport.box.scrollTop, sel: keep?.key === viewport.key ? keep.sel : null };
+		}
 		viewport = null;
 		for (const c of r.root.getChildren()) { r.root.remove(c); c.destroyRecursively(); }
 		if (!fits(r.width, r.height)) {
@@ -1152,7 +1186,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		root.add(text(` ${fit(footer(page, width), r.width - 2)}`, { fg: C.muted }));
 		const after = page.kind === "dashboard" ? dashboardBody(page, body, inner, width) : page.kind === "settings" ? settingsBody(page, body, inner, width) : projectBody(page, body, inner, width);
 		const ov = nav.session ? sessionBox(nav.session) : null;
-		const dlg = ov ? ov.box : nav.dialog ? dashDialogBox(nav.dialog) : page.kind === "project" ? dialogBox(page) : null;
+		const pd = !ov && !nav.dialog && page.kind === "project" ? dialogBox(page) : null;
+		const dlg = ov ? ov.box : nav.dialog ? dashDialogBox(nav.dialog) : pd?.box ?? null;
 		if (dlg) root.add(dlg);
 		if (nav.help) {
 			const w = Math.min(76, r.width - 4), h = Math.min(KEYS.length + 4, r.height - 2);
@@ -1164,6 +1199,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		r.root.add(root);
 		after();
 		ov?.after();
+		pd?.after();
+		if (!pd?.drafted) held = null; // its dialog closed: opened again, a draft shows its end
 	}
 
 	// Below the floor only the notice is drawn, so no key or paste may reach `press`: an invisible Enter would run an
