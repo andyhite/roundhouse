@@ -324,7 +324,9 @@ describe("the Dashboard operates every project", () => {
 		await a.send("a");
 		await a.waitFor("Retry…");
 		await a.send(KEY.enter); // Retry…: the preview first
-		await a.waitFor("Retry delta?", 20_000);
+		// One frame must hold the whole preview: the title can reach the screen a write before its lines (cf. kyqg), so wait on all of it.
+		const previewed = (s) => ["Retry delta?", "Host: headless · slots: 3", "No preview:", `The last start failed: ${BAD_MODEL}`].every((x) => s.includes(x));
+		await a.waitFor(previewed, 20_000);
 		expect(a.screen()).toContain("Host: headless · slots: 3");
 		expect(a.screen()).toContain("No preview:"); // its checkout is an empty folder: the dry run says why
 		expect(a.screen()).toContain(`The last start failed: ${BAD_MODEL}`);
