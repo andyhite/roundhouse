@@ -6,22 +6,24 @@
 //                  lists; unpack it into releases/.staging.<pid>, smoke-test the release's own Bun and --version with no
 //                  PATH of yours, promote it to releases/<version> (immutable: the same version with other contents is
 //                  refused), point previous at the old current and current at it, and write the launcher. Any refusal
-//                  leaves current as it was. Exit 75 while another install or gc holds the installation's lock.
+//                  leaves current as it was. The launcher is checked first (launcherPlan): install refuses, changing
+//                  nothing, rather than replace a link, a folder or a file it didn't write. Exit 75 while another install
+//                  or gc holds the installation's lock.
 //   status         the running release (this process's) beside the installed ones, and which releases live processes
 //                  run (their command lines name a release's real path); read-only.
 //   gc             remove every release that is neither current, previous nor run by a live process. Not on Windows.
 // main(deps) returns the exit code, printing through stdout/stderr.
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, type Stats } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { KeyObject } from "node:crypto";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
-import { atomicWrite } from "../runtime/files.ts";
+import { atomicWrite, errCode } from "../runtime/files.ts";
 import { fileLock } from "../runtime/file-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { RELEASE_FILE, SESSION_PROMPT, TOOL, releaseOf, toolVersion } from "../runtime/tool-root.ts";
 import { ompAgentDir } from "../integrations/omp.ts";
 import { messageOf, type CliDeps } from "../projects/setup.ts";
-import { INDEX, SIGNATURE, TRUSTED_KEYS, VERSION, installRoot, launcherPath, launcherText, platformId, publicKey, runtimeBun, sha256File, verifiedIndex } from "./release.ts";
+import { INDEX, LAUNCHER_MARK, SIGNATURE, TRUSTED_KEYS, VERSION, installRoot, launcherPath, launcherText, platformId, publicKey, runtimeBun, sha256File, verifiedIndex } from "./release.ts";
 
 const USAGE = "usage: roundhouse install <release dir> [--trust-key <public key file>]... | install status [--json] | install gc";
 
@@ -60,6 +62,10 @@ interface Ctx { root: string; keys: KeyObject[]; env: NodeJS.ProcessEnv; run: Ru
 
 async function install(dir: string, { root, keys, env, run, platform, arch, pid, stdout, stderr }: Ctx): Promise<number> {
 	const refuse = (why: string) => { stderr(`roundhouse install: refused: ${why}; nothing changed`); return 1; };
+	const launcher = launcherPath(env, platform, root), text = launcherText(root, platform);
+	if (text === null) return refuse(`${root} holds % or ", which a .cmd launcher can't quote`);
+	const plan = launcherPlan(launcher, text, platform);
+	if (typeof plan !== "string") return refuse(plan.refuse);
 	if (!existsSync(join(dir, INDEX)) || !existsSync(join(dir, SIGNATURE))) return refuse(`${dir} has no ${INDEX} and ${SIGNATURE}`);
 	const index = verifiedIndex(readFileSync(join(dir, INDEX)), readFileSync(join(dir, SIGNATURE), "utf8"), keys);
 	if ("error" in index) return refuse(index.error);
@@ -97,15 +103,30 @@ async function install(dir: string, { root, keys, env, run, platform, arch, pid,
 		if (cur) point(root, "previous", cur, platform);
 		point(root, "current", index.version, platform);
 	}
-	const launcher = launcherPath(env, platform, root), text = launcherText(root, platform);
-	if (text === null) return refuse(`${root} holds % or ", which a .cmd launcher can't quote`);
-	let old: string | null = null;
-	try { old = readFileSync(launcher, "utf8"); } catch {}
-	if (old !== text) { mkdirSync(dirname(launcher), { recursive: true }); atomicWrite(launcher, text); chmodSync(launcher, 0o755); }
+	if (plan === "write") { mkdirSync(dirname(launcher), { recursive: true }); atomicWrite(launcher, text); chmodSync(launcher, 0o755); }
 	const prev = pointer(root, "previous", platform);
 	stdout(`installed roundhouse ${index.version} for ${target} (Bun ${artifact.bun}): current ${index.version}, previous ${prev ?? "none"}; launcher ${launcher}`);
 	if (!(env.PATH ?? "").split(platform === "win32" ? ";" : ":").includes(dirname(launcher))) stdout(`${dirname(launcher)} isn't on your PATH: add it to run roundhouse from any shell.`);
 	return 0;
+}
+
+// What install may do with the launcher's path, decided before it changes anything: write it (nothing there, or a
+// launcher some install wrote, LAUNCHER_MARK), keep it (already this text), or refuse. It never replaces a symlink (a
+// developer's link to a checkout, a dangling one), a folder, a file without the mark, or one it can't read.
+export function launcherPlan(launcher: string, text: string, platform: NodeJS.Platform): "write" | "keep" | { refuse: string } {
+	const aside = `move it aside${platform === "win32" ? "" : " (or set XDG_BIN_HOME to another folder)"} and install again`;
+	let st: Stats;
+	try { st = lstatSync(launcher); } catch (e) { return errCode(e) === "ENOENT" ? "write" : { refuse: `couldn't check the launcher's path ${launcher}: ${messageOf(e)}` }; }
+	if (st.isSymbolicLink()) {
+		let to = "?";
+		try { to = readlinkSync(launcher); } catch {}
+		return { refuse: `${launcher} is a symlink (to ${to}${existsSync(launcher) ? "" : ", which doesn't exist"}), not the launcher roundhouse install writes; ${aside}` };
+	}
+	if (!st.isFile()) return { refuse: `${launcher} isn't a file, so not the launcher roundhouse install writes; ${aside}` };
+	let old: string;
+	try { old = readFileSync(launcher, "utf8"); } catch (e) { return { refuse: `couldn't read ${launcher} to check it is roundhouse's launcher (${messageOf(e)}); make it readable, or ${aside}` }; }
+	if (old === text) return "keep";
+	return old.includes(LAUNCHER_MARK) ? "write" : { refuse: `${launcher} is a file roundhouse install didn't write; ${aside}` };
 }
 
 // The version current or previous names, or null. macOS and Linux: a symlink to releases/<version>; Windows: <name>.txt.

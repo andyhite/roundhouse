@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { runCommand } from "../../src/runtime/command.ts";
 import { SHIPPED } from "../../src/release/build.ts";
 import { artifactName, platformId } from "../../src/release/release.ts";
@@ -59,6 +59,11 @@ describe("a standalone installation", () => {
 		appendFileSync(join(bad, artifactName("9.0.1", platformId())), "x");
 		expect(await installer([bad, "--trust-key", key])).toMatchObject({ code: 1, err: expect.stringContaining("the signed index says") });
 		expect(existsSync(join(root, "current"))).toBe(false); // every refusal left nothing installed
+		mkdirSync(dirname(launcher), { recursive: true });
+		symlinkSync(join(T, "gone checkout/bin/roundhouse"), launcher); // a developer's link, dangling: never replaced
+		expect(await installer([dist("9.0.1"), "--trust-key", key])).toMatchObject({ code: 1, err: expect.stringContaining("is a symlink") });
+		expect([existsSync(join(root, "current")), readlinkSync(launcher)]).toEqual([false, join(T, "gone checkout/bin/roundhouse")]);
+		rmSync(launcher);
 		const ok = await installer([dist("9.0.1"), "--trust-key", key]);
 		expect([ok.code, ok.err]).toEqual([0, ""]);
 		expect(ok.out).toContain("installed roundhouse 9.0.1");

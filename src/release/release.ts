@@ -78,6 +78,9 @@ export const launcherPath = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform, 
 
 const shQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
+// Every launcher roundhouse install writes, of any version, carries this phrase: install replaces only a file holding it.
+export const LAUNCHER_MARK = "roundhouse's stable launcher (roundhouse install)";
+
 // The stable launcher: never rewritten by an update, it resolves current once, to its real path, and runs that
 // release's bin/roundhouse on that release's own Bun, so one launch runs one release whatever switches meanwhile (and
 // bin/roundhouse realpaths itself, so everything the process starts stays on it). It needs no Bun, mise or login shell
@@ -85,13 +88,13 @@ const shQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 export function launcherText(root: string, platform: NodeJS.Platform): string | null {
 	if (platform === "win32") {
 		if (/[%"]/.test(root)) return null;
-		return ["@echo off", "rem roundhouse's stable launcher (roundhouse install): runs the release current.txt names, on its own Bun.", "setlocal",
+		return ["@echo off", `rem ${LAUNCHER_MARK}: runs the release current.txt names, on its own Bun.`, "setlocal",
 			`set "RH_ROOT=${root}"`, `set /p RH_V=<"%RH_ROOT%\\current.txt"`,
 			`"%RH_ROOT%\\releases\\%RH_V%\\runtime\\bun.exe" "%RH_ROOT%\\releases\\%RH_V%\\bin\\roundhouse" %*`, "exit /b %ERRORLEVEL%", ""].join("\r\n");
 	}
 	const current = shQuote(posix.join(root, "current"));
 	return `#!/bin/sh
-# roundhouse's stable launcher (roundhouse install): runs the release current names, by its real path, on its own Bun.
+# ${LAUNCHER_MARK}: runs the release current names, by its real path, on its own Bun.
 r=$(CDPATH= cd -P -- ${current} 2>/dev/null && pwd -P) || { echo "roundhouse: no release is installed at "${current} >&2; exit 127; }
 exec "$r/runtime/bun" "$r/bin/roundhouse" "$@"
 `;
