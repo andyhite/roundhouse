@@ -78,13 +78,13 @@ async function world() {
 
 const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
 const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector|Queue|Needs you|Request|Projects|Activity)/.test(l))?.split("▌")[1] ?? "";
-// The Project's list selection moved (↓, else ↑ from below it) to the issue titled text.
+// The Project's list selection moved (↓, else ↑ from below it) to the issue titled text; a key that changes nothing is the list's end.
 async function pick(t, text) {
 	for (const key of [KEY.down, KEY.up]) {
 		for (let i = 0; i < 30 && !chosen(t).includes(text); i++) {
 			const before = t.screen();
 			await t.send(key, 20);
-			await t.waitFor((s) => s !== before, 2_000).catch(() => {});
+			if (!(await t.waitFor((s) => s !== before, 2_000).then(() => true, () => false))) break;
 		}
 		if (chosen(t).includes(text)) return;
 	}
