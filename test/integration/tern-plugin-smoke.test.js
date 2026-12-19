@@ -11,7 +11,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { board, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, typeInto, until } from "./tern-harness.js";
 import { BOARD } from "../../src/config/load.ts";
 import { issueTree, issueView } from "../../src/tower/issues.ts";
 
@@ -287,23 +287,12 @@ test("after the plugin reloads the block's pane mounts the dashboard again on th
 	await until("the table", () => where() === "Dashboard", 20_000, { why });
 	await clickUntil("[data-ui='dashboard'] .rhb-head-actions .rhd-button[data-variant='primary']", "Add project", () => nodes("[aria-label='Name (optional)']").length === 1, 10_000, { why });
 	const field = () => nodes("[aria-label='Name (optional)']")[0];
-	// Type until the field holds the whole name before the reload: under load a key's event can overrun and pause the
-	// entry, and its Reload brings back only the draft typed before it ("Sync-then-p"), so the rest is typed again.
-	let typed = 0;
-	await until("the name typed", () => {
-		if ((field()?.value ?? field()?.text ?? "").includes("Sync-then-pull")) return true;
-		if (field() && Date.now() - typed > 2000) {
-			press(field(), "the name field");
-			ctl("type", "Sync-then-pull");
-			typed = Date.now();
-		}
-		return false;
-	}, 10_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
+	await typeInto(field, "Sync-then-pull", "the name typed", 10_000, { why });
 	settle();
 	const tabs = ctl("state").tabs.length;
 	ctl("plugins", "fixtures");
 	await until("the pane's mount drawn again on Add project", () => where().includes("Add project") && field(), 30_000, { why });
-	await until("the draft back in its field", () => (field()?.value ?? field()?.text ?? "").includes("Sync-then-pull"), 20_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
+	await until("the draft back in its field", () => (field()?.value ?? field()?.text) === "Sync-then-pull", 20_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
 	expect(ctl("state").tabs.length).toBe(tabs); // the same pane, no new one
 	shot("dashboard-reloaded");
 	await clickUntil("[data-ui='dashboard'] .rhb-page-bar .rhd-button", "back to the table", () => where() === "Dashboard", 10_000, { why });
@@ -689,24 +678,14 @@ test("the block takes the entry points: roundhouse's palette and the sidebar ope
 	command("add");
 	await until("Add project", () => nodes("[aria-label='Name (optional)']").length === 1, 10_000, { why });
 	const field = () => nodes("[aria-label='Name (optional)']")[0];
-	// Type again while the field doesn't hold the name: an earlier test's draft can keep it, and a press and its keys can
-	// land before the field has focus, and then type nowhere.
-	let typed = 0;
-	await until("the name typed", () => {
-		if ((field()?.value ?? field()?.text ?? "").includes("Left-then-right")) return true;
-		if (field() && Date.now() - typed > 2000) {
-			press(field(), "the name field");
-			ctl("type", "Left-then-right");
-			typed = Date.now();
-		}
-		return false;
-	}, 10_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
+	// an earlier test's draft can keep the field: typeInto replaces it
+	await typeInto(field, "Left-then-right", "the name typed", 10_000, { why });
 	settle();
 	closeBlock();
 	await closed();
 	command("loops");
 	await clickUntil("[data-ui='dashboard'] .rhb-head-actions .rhd-button[data-variant='primary']", "Add project again", () => nodes("[aria-label='Name (optional)']").length === 1, 10_000, { why });
-	await until("the draft back in its field", () => (field()?.value ?? field()?.text ?? "").includes("Left-then-right"), 30_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
+	await until("the draft back in its field", () => (field()?.value ?? field()?.text) === "Left-then-right", 30_000, { why: () => `; the field: ${JSON.stringify(field())}${why()}` });
 	await clickUntil("[data-ui='dashboard'] .rhb-page-bar .rhd-button", "back to the table", () => where() === "Dashboard", 10_000, { why });
 	const dark = ctl("state").theme_dark;
 	if (dark) {
@@ -839,20 +818,18 @@ test("Open Project Beside splits Project panes beside a terminal on a stopped pr
 		() => inPane(panes()[1], ".rhq-tab").length === 3, 30_000, { why: pwhy });
 	await clickUntil(() => press(inPane(panes()[1], ".rhq-tab").find((n) => n.text.includes("Comments"))), "its Comments in the first pane",
 		() => inPane(panes()[1], ".rhq-compose textarea").length === 1, 30_000, { why: pwhy });
-	press(inPane(panes()[1], ".rhq-compose textarea")[0]);
-	ctl("type", '"Draft in A"');
-	press(inPane(B, ".rhp-search")[0]);
-	ctl("type", "split");
-	settle();
+	// each field typed until it holds its text: under load a press's keys can land before the field has focus
+	await typeInto(() => inPane(panes()[1], ".rhq-compose textarea")[0], "Draft in A", "the first pane's draft", 10_000, { why: pwhy });
+	await typeInto(() => inPane(panes()[0], ".rhp-search")[0], "split", "the second pane's filter", 10_000, { why: pwhy });
 	await until("the second pane filtered, the first holding the draft", () => inPane(panes()[0], ".rhp-row").length === 2
-		&& (inPane(panes()[1], ".rhq-compose textarea")[0]?.value ?? inPane(panes()[1], ".rhq-compose textarea")[0]?.text ?? "").includes("Draft in A"), 10_000, { why: pwhy });
+		&& (inPane(panes()[1], ".rhq-compose textarea")[0]?.value ?? inPane(panes()[1], ".rhq-compose textarea")[0]?.text) === "Draft in A", 10_000, { why: pwhy });
 	shot("project-two");
 	ctl("plugins", "fixtures"); // the plugin reloads: each pane mounts again from its own save
 	const value = (n) => n?.value ?? n?.text ?? "";
 	await until("both panes back, each with its own state", () => {
 		const [b, f] = panes();
 		return b && f && value(inPane(b, ".rhp-search")[0]) === "split" && inPane(b, ".rhp-row").length === 2
-			&& value(inPane(f, ".rhq-compose textarea")[0]).includes("Draft in A") && value(inPane(f, ".rhp-search")[0]) === "";
+			&& value(inPane(f, ".rhq-compose textarea")[0]) === "Draft in A" && value(inPane(f, ".rhp-search")[0]) === "";
 	}, 30_000, { why: pwhy });
 	shot("project-two-reloaded");
 	// the dashboard still opens in a tab of its own
@@ -1537,13 +1514,24 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 	const navRun = () => inPane(".rhq-nav .rhd-button").find((n) => /^Run/.test(n.text ?? ""));
 	const dialog = (label) => inPane(`.rhq-dialog[aria-label='${label}']`);
 	const button = (sel, text) => inPane(sel).find((n) => n.text === text);
+	// again: under load a press can land on what a redraw just moved under it, and nothing presses it again. Only presses
+	// that are safe to repeat are: a row (picking the inspected issue again changes nothing), a tab, Cancel (looked up
+	// afresh, so pressed only while its dialog is there) and the worker stepper (stepped towards two). Run… and Stop Run…
+	// are not: a second press on a dialog that drew late would land inside it.
 	const closeSheet = async () => {
 		if (!inPane(".rhp-sheet").length) return;
 		await clickUntil(() => { press(inPane(".rhq-title")[0] ?? inPane(".rhp-sheet")[0], "the sheet"); ctl("key", "Escape"); }, "the sheet closed", () => inPane(".rhp-sheet").length === 0, 10_000, { why: pwhy });
 	};
 	const inspect = async (title, ready) => {
 		await closeSheet();
-		await clickUntil(() => press(inPane(".rhp-row").find((n) => n.text.includes(title)), title), `${title} inspected`, () => inPane(".rhq-title").some((n) => n.text === title) && ready(), 30_000, { why: pwhy });
+		// A Reload remounts the pane from its save, which keeps an open dialog: one a Cancel just closed can come back over
+		// the list, and a row's press then lands on its veil. So a dialog still open is cancelled (Cancel starts nothing) first.
+		const act = () => {
+			const open = inPane(".rhq-dialog .rhp-actions .rhd-button").find((n) => n.text === "Cancel");
+			press(open ?? inPane(".rhp-row").find((n) => n.text.includes(title)), open ? "Cancel" : title);
+		};
+		await clickUntil(act, `${title} inspected`, () => !inPane(".rhq-dialog").length && inPane(".rhq-title").some((n) => n.text === title) && ready(), 30_000,
+			{ why: () => `; the inspector: ${JSON.stringify(inPane(".rhq-title").map((n) => n.text))}, its Run: ${JSON.stringify(navRun()?.text)}, a dialog: ${JSON.stringify(inPane(".rhq-dialog").map((n) => n.text))}, the row: ${JSON.stringify(inPane(".rhp-row").find((n) => n.text.includes(title)))}${pwhy()}`, again: 2000 });
 		settle();
 	};
 	const open = async (label) => {
@@ -1551,8 +1539,9 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 		settle();
 	};
 	const cancel = async (label) => {
-		await clickUntil(() => press(button(`.rhq-dialog[aria-label='${label}'] .rhp-actions .rhd-button`, "Cancel"), "Cancel"), `${label} cancelled`, () => dialog(label).length === 0, 10_000, { why: pwhy });
+		await clickUntil(() => press(button(`.rhq-dialog[aria-label='${label}'] .rhp-actions .rhd-button`, "Cancel"), "Cancel"), `${label} cancelled`, () => dialog(label).length === 0, 10_000, { why: pwhy, again: 2000 });
 	};
+	const workers = () => inPane(".rhq-step-n")[0]?.text;
 	ctl("resize", ...WIDTHS.ordinary);
 	settle();
 	ctl("type", `"cd ${a.dir}"`);
@@ -1583,7 +1572,7 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 		const counts = inPane(".rhq-dialog .rhq-quiet").map((n) => n.text).join(" | ");
 		if (!counts.includes("5 open · 2 ready now · 3 waiting or in flight")) seen.push(`${name("epic")}: counts ${counts}`);
 		if (!inPane(".rhq-run-out").some((n) => n.text.includes("Approve the recovery email template"))) seen.push(`${name("epic")}: no outside blocker`);
-		await clickUntil(() => press(inPane(".rhq-step .rhd-button[aria-label='More workers']")[0], "More workers"), "two workers", () => inPane(".rhq-step-n").some((n) => n.text === "2"), 10_000, { why: pwhy });
+		await clickUntil(() => press(inPane(`.rhq-step .rhd-button[aria-label='${Number(workers()) > 2 ? "Fewer" : "More"} workers']`)[0], "the worker stepper"), "two workers", () => workers() === "2", 10_000, { why: pwhy, again: 2000 });
 		whole(name("epic"));
 		shot(name("epic"));
 		await clickUntil(() => press(inPane(".rhq-dialog .rhq-pub-edit")[0], "Edit"), "the publication editor", () => inPane(".rhq-pub-dialog").length === 1, 10_000, { why: pwhy });
@@ -1594,8 +1583,8 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 			settle();
 			await until("the editor back after the reload", () => inPane(".rhq-pub-dialog").length === 1 && dialog("Run epic").length === 0, 30_000, { why: pwhy });
 		}
-		await clickUntil(() => press(button(".rhq-pub-dialog .rhp-actions .rhd-button", "Cancel"), "Cancel"), "back to Run epic", () => dialog("Run epic").length === 1, 10_000, { why: pwhy });
-		if (!inPane(".rhq-step-n").some((n) => n.text === "2")) seen.push(`${name("epic")}: Edit lost the workers`);
+		await clickUntil(() => press(button(".rhq-pub-dialog .rhp-actions .rhd-button", "Cancel"), "Cancel"), "back to Run epic", () => dialog("Run epic").length === 1, 10_000, { why: pwhy, again: 2000 });
+		if (workers() !== "2") seen.push(`${name("epic")}: Edit lost the workers`);
 		await cancel("Run epic");
 		await inspect("Check launch performance", () => navRun()?.text === "Run issue…");
 		await open("Run issue");
@@ -1662,7 +1651,7 @@ test("the inspector's Runs draw their dialogs, a running epic Run, its controls 
 	a.put("scopes/ended/run1.json", { ...RUN, ended: new Date().toISOString(), outcome: { status: "closed", reason: "done" }, spend: { usd: 4.2, unknown: 0, sessions: 6 }, publication: { state: "published", target: "feature/WEB-142-account-recovery into main" } });
 	for (const id of ["w142", "a7ks", "b2", "c3", "d4", "e5"]) rmSync(a.state(`scopes/${id}.json`));
 	await until("the Run ended", () => !runLine(), 30_000, { why: pwhy });
-	await clickUntil(() => press(inPane(".rhq-tab").find((n) => (n.text ?? "").startsWith("History")), "History"), "its History", () => inPane(".rhq-run-hist").some((n) => n.text.startsWith("Manual Run · Merged · 2 workers")), 10_000, { why: pwhy });
+	await clickUntil(() => press(inPane(".rhq-tab").find((n) => (n.text ?? "").startsWith("History")), "History"), "its History", () => inPane(".rhq-run-hist").some((n) => n.text.startsWith("Manual Run · Merged · 2 workers")), 10_000, { why: pwhy, again: 2000 });
 	shot("run-history");
 	// the dashboard: three regular slots busy beside the Run's two workers, then the loop running the Run alone
 	a.put("scopes/w142.json", RUN);

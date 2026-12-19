@@ -202,6 +202,26 @@ const clickUntil = async (act, what, ok, ms, { again, ...o } = {}) => {
 		return ok();
 	}, ms, { ...o, why: () => `${missing ? `; the last try found ${missing}` : ""}${o.why?.() ?? ""}` });
 };
+// Types text into the field field() returns (a node of `tern ctl tree`) until it holds exactly text. A press's keys can
+// land before the field has focus and type nowhere, and Reload on a paused entry brings a draft back only as far as it
+// had drawn ("Sync-then-p"): so each try first waits for the field's focus (pressing it until it has it), then selects
+// all and types the whole text, which replaces what is there rather than add to it. Typing a draft is idempotent; a
+// field still short of text once its keys have had time to draw is typed again.
+const typeInto = (field, text, what, ms = 10_000, o = {}) => {
+	let at = 0;
+	return until(what, () => {
+		const n = field();
+		if ((n?.value ?? n?.text) === text) return true;
+		if (!n || Date.now() - at < patient(1000)) return false;
+		if (!n.focused) press(n, what);
+		else {
+			ctl("key", "Meta+a");
+			ctl("type", `"${text}"`);
+			at = Date.now();
+		}
+		return false;
+	}, ms, { ...o, why: () => `; the field: ${JSON.stringify(field())}${o.why?.() ?? ""}` });
+};
 // A test closes its block and empties the project list at its end. One that fails first would leave them to the next,
 // whose block then opens beside it at half the width: so a failure closes the focused block (the failing test's, while
 // it ran) if it is a Roundhouse one, and empties the list.
@@ -319,5 +339,5 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	board, classed, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, repo, revivals, run, running, setNav, setProjects, shot, start, stop, test, until, within,
+	board, classed, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, repo, revivals, run, running, setNav, setProjects, shot, start, stop, test, typeInto, until, within,
 };
