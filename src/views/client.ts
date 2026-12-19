@@ -31,15 +31,17 @@ export interface Subscription { sub: string; state: () => State; close: () => Pr
 
 export const HELD_MAX = 1000;
 
-// One subscription on conn; onState hears every new state. Throws a DaemonError if the daemon refuses it. onFail hears
-// why a fresh snapshot failed; the subscription has ended then and reports nothing more (by default the connection is
-// closed, so its close says so).
+// One subscription on conn; onState hears every new state until close. Throws a DaemonError if the daemon refuses it,
+// leaving nothing registered on conn. onFail hears why a fresh snapshot failed; the subscription has ended then and
+// reports nothing more (by default the connection is closed, so its close says so). Once ended or closed, its listener
+// is gone and nothing (a snapshot in flight included) reaches onState, so a connection shared by many short
+// subscriptions holds only the live ones.
 export async function subscribe(conn: Connection, scope: ScopeParams, onState: (s: State, why: Why) => void, onFail: (why: DaemonError) => void = () => conn.close()): Promise<Subscription> {
 	let sub: string | null = null, state: State | null = null, ended = false;
 	let held: Record<string, unknown>[] | null = []; // notifications while a snapshot is awaited; null: none awaited
 	let resyncing = false, again = false; // again: something asked for a fresh read while one was in flight
 	const apply = (n: Record<string, unknown>, method: string) => {
-		if (!state) return;
+		if (!state || ended) return;
 		if (method === "views.reset" || n.instance !== state.instance) { resync(); return; }
 		if (n.seq !== state.seq + 1) { if (typeof n.seq === "number" && n.seq <= state.seq) return; resync(); return; } // old, or a gap
 		const p = n.project;
@@ -59,7 +61,7 @@ export async function subscribe(conn: Connection, scope: ScopeParams, onState: (
 		held = null;
 		for (const n of later) apply(n, String(n.method));
 	};
-	conn.onNotify((method, params) => {
+	const off = conn.onNotify((method, params) => {
 		if (ended || (method !== "views.changed" && method !== "views.reset")) return;
 		if (sub !== null && params.sub !== sub) return;
 		const n = { ...params, method };
@@ -67,6 +69,7 @@ export async function subscribe(conn: Connection, scope: ScopeParams, onState: (
 		else if (held.length < HELD_MAX) held.push(n);
 		else { held = []; again = true; } // too many to hold: none is trusted, a fresh read follows
 	});
+	const dispose = () => { ended = true; held = null; off(); };
 	const resync = () => {
 		if (resyncing) { again = true; return; }
 		resyncing = true;
@@ -81,21 +84,21 @@ export async function subscribe(conn: Connection, scope: ScopeParams, onState: (
 					take(snap, "snapshot");
 				} while (again && !ended);
 			} catch (e) {
-				held = null;
 				if (ended) return;
-				ended = true;
+				dispose();
 				onFail(e instanceof DaemonError ? e : new DaemonError("invalid", e instanceof Error ? e.message : String(e)));
 			} finally { resyncing = false; }
 		})();
 	};
 
-	const snap = asSnapshot(await conn.call("views.subscribe", scope));
-	if (!snap) throw new DaemonError("invalid", "the daemon's views.subscribe answer isn't one");
+	let snap: (State & { sub: string }) | null;
+	try { snap = asSnapshot(await conn.call("views.subscribe", scope)); } catch (e) { dispose(); throw e; }
+	if (!snap) { dispose(); throw new DaemonError("invalid", "the daemon's views.subscribe answer isn't one"); }
 	sub = snap.sub;
 	held = (held ?? []).filter((n) => n.sub === sub);
 	take(snap, "snapshot");
 	if (again) resync();
-	return { sub, state: () => state as State, close: async () => { ended = true; await conn.call("views.unsubscribe", { sub }).catch(() => {}); } };
+	return { sub, state: () => state as State, close: async () => { dispose(); await conn.call("views.unsubscribe", { sub }).catch(() => {}); } };
 }
 
 export interface WatchOptions {
@@ -121,11 +124,14 @@ export async function watchViews({ connect, scope, onState, onDown = () => {}, s
 			await down(e as DaemonError);
 			continue;
 		}
+		if (signal?.aborted) { conn.close(); return; } // aborted while connecting: its abort listener would never fire
 		const { promise: closed, resolve } = Promise.withResolvers<DaemonError | null>();
 		let live = true; // nothing this connection delivers is reported once it is given up
 		const abort = () => { resolve(null); conn.close(); };
-		conn.onClose(resolve);
+		const offClose = conn.onClose(resolve);
 		signal?.addEventListener("abort", abort, { once: true });
+		// this connection's registrations go with it, so a long watch over many reconnects holds only the current one's
+		const release = () => { live = false; offClose(); signal?.removeEventListener("abort", abort); };
 		try {
 			await subscribe(conn, scope, (s, why) => {
 				if (!live) return;
@@ -135,8 +141,7 @@ export async function watchViews({ connect, scope, onState, onDown = () => {}, s
 			}, resolve);
 			wait = 100;
 		} catch (e) {
-			live = false;
-			signal?.removeEventListener("abort", abort);
+			release();
 			conn.close();
 			if (signal?.aborted) return;
 			if (fatal(e)) throw e;
@@ -144,8 +149,7 @@ export async function watchViews({ connect, scope, onState, onDown = () => {}, s
 			continue;
 		}
 		const why = await closed;
-		live = false;
-		signal?.removeEventListener("abort", abort);
+		release();
 		conn.close();
 		if (!why) return;
 		if (fatal(why)) throw why;

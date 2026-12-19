@@ -23,7 +23,7 @@ import { MAX_FRAME, PROTOCOL, MethodError, encode, errorResponse, frameReader, n
 export type Access = "read" | "write" | "lifecycle";
 // The connection a method runs for: notify pushes a notification (false: not sent, the client is behind or it is over
 // the frame limit), onClose and onDrain register what to do when it closes or its backlog has gone out.
-export interface Conn { id: number; notify: (method: string, params: Record<string, unknown>) => boolean; onClose: (fn: () => void) => void; onDrain: (fn: () => void) => void }
+export interface Conn { id: number; notify: (method: string, params: Record<string, unknown>) => boolean; onClose: (fn: () => void) => () => void; onDrain: (fn: () => void) => void }
 export interface Session { hello: Hello; protocol: number; conn: Conn }
 export interface Method { access: Access; run: (params: Record<string, unknown>, session: Session) => unknown }
 
@@ -94,8 +94,8 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 	const server = createServer((socket) => {
 		if (sockets.size >= maxClients) { socket.end(encode(errorResponse(null, rpcError("unavailable", `the daemon already serves ${maxClients} clients`, "Close another client and try again.")))); return; }
 		sockets.add(socket);
-		const closers: (() => void)[] = [];
-		socket.on("close", () => { sockets.delete(socket); for (const f of closers.splice(0)) f(); });
+		const closers = new Set<() => void>();
+		socket.on("close", () => { sockets.delete(socket); const now = [...closers]; closers.clear(); for (const f of now) f(); });
 		socket.on("error", () => socket.destroy());
 		let session: Session | null = null;
 		let ended = false; // after a closing error nothing more is read or written
@@ -116,7 +116,7 @@ export async function startDaemon({ env = process.env, platform = process.platfo
 		const conn: Conn = {
 			id: ++conns,
 			notify: (method, params) => !ended && !socket.destroyed && socket.writableLength <= maxBuffer && send({ jsonrpc: "2.0", method, params }),
-			onClose: (fn) => { if (socket.destroyed) fn(); else closers.push(fn); },
+			onClose: (fn) => { if (socket.destroyed) { fn(); return () => {}; } closers.add(fn); return () => { closers.delete(fn); }; },
 			onDrain: (fn) => { if (socket.writableLength === 0) setImmediate(fn); else socket.once("drain", fn); },
 		};
 		const reader = frameReader(async (text) => {

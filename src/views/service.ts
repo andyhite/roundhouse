@@ -42,7 +42,7 @@ const RECEIPTS = 10;
 const SUBS_PER_CONN = 16;
 
 // Where a subscription's notifications go (the server's Conn): notify answers false when it sent nothing.
-export interface Sink { id: number; notify: (method: string, params: Record<string, unknown>) => boolean; onClose: (fn: () => void) => void; onDrain: (fn: () => void) => void }
+export interface Sink { id: number; notify: (method: string, params: Record<string, unknown>) => boolean; onClose: (fn: () => void) => () => void; onDrain: (fn: () => void) => void }
 export interface ViewsDeps {
 	instance: string;
 	list: () => Promise<{ revision: number; projects: Listed[] }>; // the registry, located (listProjects)
@@ -59,7 +59,7 @@ export interface ViewsDeps {
 }
 
 interface Entry { facts: Facts; digest: string; view: ProjectView; reading: Promise<void> | null; again: boolean; raw: Repo | null; unwatch: (() => void) | null; debounce: (() => void) | null }
-interface Sub { id: string; scope: Scope; sink: Sink; seq: number; behind: boolean }
+interface Sub { id: string; scope: Scope; sink: Sink; seq: number; behind: boolean; release: () => void } // release: drops its onClose
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const bad = (why: string) => new MethodError(rpcError("params", why));
@@ -203,13 +203,13 @@ export function makeViews(deps: ViewsDeps) {
 			await start();
 			if (scope.kind === "project") await projectId(p);
 			if ([...subs.values()].filter((x) => x.sink.id === s.conn.id).length >= SUBS_PER_CONN) throw new MethodError(rpcError("refused", `a connection holds at most ${SUBS_PER_CONN} subscriptions`, "Unsubscribe one first."));
-			const sub: Sub = { id: randomUUID(), scope, sink: s.conn, seq: 0, behind: false };
+			const sub: Sub = { id: randomUUID(), scope, sink: s.conn, seq: 0, behind: false, release: () => {} };
 			subs.set(sub.id, sub);
-			s.conn.onClose(() => subs.delete(sub.id));
+			sub.release = s.conn.onClose(() => subs.delete(sub.id));
 			return snapshotOf(sub);
 		} },
 		"views.snapshot": { access: "read", run: (p, s) => { const sub = own(p, s); sub.behind = false; return snapshotOf(sub); } },
-		"views.unsubscribe": { access: "read", run: (p, s) => { const sub = own(p, s); subs.delete(sub.id); return { sub: sub.id }; } },
+		"views.unsubscribe": { access: "read", run: (p, s) => { const sub = own(p, s); subs.delete(sub.id); sub.release(); return { sub: sub.id }; } },
 		"views.detail": { access: "read", run: async (p) => {
 			await start();
 			const id = await projectId(p);

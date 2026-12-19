@@ -43,7 +43,8 @@ function world({ instance = "inst-1" } = {}) {
 // An in-memory connection to views: a writer unless role says otherwise. lose(n): the next n notifications are
 // "sent" but never arrive (a gap). full: notify refuses (a slow client) until drain().
 function wire(views, { instance = "inst-1", client = "cli", role = "writer" } = {}) {
-	const listeners = [], closers = [], sinkClosers = [], drains = [];
+	const listeners = new Set(), closers = new Set(), sinkClosers = new Set(), drains = [];
+	const add = (set, fn) => { set.add(fn); return () => { set.delete(fn); }; };
 	let lost = 0, closed = false;
 	const got = [];
 	const sink = {
@@ -55,7 +56,7 @@ function wire(views, { instance = "inst-1", client = "cli", role = "writer" } = 
 			for (const f of listeners) f(method, structuredClone(params));
 			return true;
 		},
-		onClose: (fn) => sinkClosers.push(fn), onDrain: (fn) => drains.push(fn),
+		onClose: (fn) => add(sinkClosers, fn), onDrain: (fn) => drains.push(fn),
 	};
 	const session = { hello: { client, role, release: "1", token: "", protocol: { min: 1, max: 1 } }, protocol: 1, conn: sink };
 	const conn = {
@@ -70,9 +71,11 @@ function wire(views, { instance = "inst-1", client = "cli", role = "writer" } = 
 			}
 		},
 		close: () => { if (closed) return; closed = true; for (const f of sinkClosers) f(); for (const f of closers) f(new DaemonError("unavailable", "the daemon closed the connection")); },
-		onNotify: (fn) => listeners.push(fn), onClose: (fn) => closers.push(fn),
+		onNotify: (fn) => add(listeners, fn), onClose: (fn) => add(closers, fn),
 	};
-	return { conn, sink, got, lose: (n) => { lost = n; }, drain: () => { sink.full = false; for (const f of drains.splice(0)) f(); } };
+	// held: what each side keeps registered for this connection (client listeners and closers, the daemon's close callbacks)
+	const held = () => ({ listeners: listeners.size, closers: closers.size, sinkClosers: sinkClosers.size });
+	return { conn, sink, got, held, lose: (n) => { lost = n; }, drain: () => { sink.full = false; for (const f of drains.splice(0)) f(); } };
 }
 const kindOf = (p) => p.then(() => null, (e) => e.kind ?? e.message);
 // Holds each views.snapshot answer (computed when asked, as the daemon would) until release(), or fails it with fail.
@@ -391,5 +394,79 @@ describe("shared views", () => {
 		await done;
 		await gate.release();
 		expect([seen, downs]).toEqual([["snapshot"], []]);
+	});
+
+	test("Project opens on a Dashboard's connection, refused or closed, even mid-snapshot, leave only the Dashboard registered and still fed", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), dash = [];
+		const d = await subscribe(c.conn, { scope: "dashboard" }, (s) => dash.push(s.seq));
+		const base = c.held();
+		expect(base).toEqual({ listeners: 1, closers: 0, sinkClosers: 1 });
+		const missing = "44444444-4444-4444-8444-444444444444";
+		const disposed = [], call = c.conn.call;
+		for (let i = 0; i < 20; i++) {
+			// a refused open (no such project) registers nothing that outlives it
+			expect(await kindOf(subscribe(c.conn, { scope: "project", id: missing }, () => disposed.push("refused")))).toBe("refused");
+			// an open then close (unsubscribe) drops its listener and the daemon's close callback
+			const p = await subscribe(c.conn, { scope: "project", id: A }, () => disposed.push(`open ${i}`));
+			disposed.length = 0;
+			await p.close();
+			// a close while its fresh snapshot is in flight: the snapshot that answers reaches no one
+			const q = await subscribe(c.conn, { scope: "project", id: B }, () => disposed.push(`pending ${i}`));
+			disposed.length = 0;
+			const { promise: gate, resolve: answer } = Promise.withResolvers();
+			let asked = false;
+			c.conn.call = async (method, params) => { if (method === "views.snapshot" && params.sub === q.sub) { asked = true; await gate; } return call(method, params); };
+			c.lose(2); // the Dashboard's and q's
+			w.loops[B].observed.act = `a${i}`; await v.refresh(B); // lost
+			w.loops[B].observed.act = `b${i}`; await v.refresh(B); // a gap: both ask for a snapshot
+			await flush();
+			expect(asked).toBe(true);
+			await q.close();
+			answer(); await flush();
+			c.conn.call = call;
+			expect(disposed).toEqual([]);
+		}
+		expect(c.held()).toEqual(base);
+		expect(v.subscriptions()).toBe(1);
+		// the Dashboard took every change (its own resyncs included) and keeps following
+		const before = dash.length;
+		w.loops[A].observed.act = "running"; await v.refresh(A); await flush();
+		expect(dash.length).toBe(before + 1);
+		expect(d.state().projects.find((p) => p.id === A).loop.observed.act).toBe("running");
+		expect(d.state().projects.find((p) => p.id === B).loop.observed.act).toBe("b19");
+	});
+
+	test("a watch over many reconnects keeps only the current connection's close and abort listeners", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const ac = new AbortController();
+		let aborts = 0;
+		const add = ac.signal.addEventListener.bind(ac.signal), remove = ac.signal.removeEventListener.bind(ac.signal);
+		ac.signal.addEventListener = (...a) => { if (a[0] === "abort") aborts++; add(...a); };
+		ac.signal.removeEventListener = (...a) => { if (a[0] === "abort") aborts--; remove(...a); };
+		const opened = [];
+		let woke = () => {};
+		const done = watchViews({
+			connect: async () => { const c = wire(v); opened.push(c); return c.conn; },
+			scope: { scope: "dashboard" }, signal: ac.signal, sleep: async () => {}, onState: () => woke(),
+		});
+		const next = () => new Promise((r) => { woke = r; });
+		let wait = next(); await wait;
+		for (let i = 0; i < 10; i++) { wait = next(); opened.at(-1).conn.close(); await wait; }
+		expect(aborts).toBe(1);
+		expect(opened.at(-1).held().closers).toBe(1);
+		ac.abort();
+		await done;
+		expect(aborts).toBe(0);
+	});
+
+	test("a watch aborted while it connects closes that connection without subscribing or reporting", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const ac = new AbortController(), c = wire(v), seen = [];
+		await watchViews({ connect: async () => { ac.abort(); return c.conn; }, scope: { scope: "dashboard" }, signal: ac.signal, sleep: async () => {}, onState: (_, why) => seen.push(why) });
+		expect([seen, v.subscriptions(), c.held()]).toEqual([[], 0, { listeners: 0, closers: 0, sinkClosers: 0 }]);
 	});
 });
