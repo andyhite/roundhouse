@@ -72,7 +72,7 @@ function statusText(s: State, generation: boolean): string {
 	return [...(generation ? [`daemon replaced: now instance ${s.instance.slice(0, 8)}`] : []), ...s.projects.map((p) => {
 		const loop = typeof p.loop.observed?.act === "string" ? p.loop.observed.act : p.loop.desired?.run ? "starting" : "stopped";
 		const can = ACTIONS.filter((a) => p.actions[a].enabled);
-		return `${p.settings.name}  ${short(p.id)}  ${p.state}  loop ${loop}  needs ${p.needs.length}  can ${can.length ? can.join(",") : "nothing"}${p.problem ? `\n    ${p.problem}` : ""}`;
+		return `${p.settings.name}  ${short(p.id)}  ${p.state}  loop ${loop}  needs ${p.needs.length}  can ${can.length ? can.join(",") : "nothing"}${p.settings.restart ? "  settings changed: restart to apply" : ""}${p.problem ? `\n    ${p.problem}` : ""}`;
 	})].join("\n");
 }
 

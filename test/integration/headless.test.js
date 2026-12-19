@@ -279,4 +279,59 @@ describe.skipIf(process.platform !== "darwin")("the headless host, end to end", 
 		killId(suspect);
 		expect(second.p.exitCode).toBeNull();
 	});
+
+	// process: the standalone path with no Tern on PATH, through real bin/roundhouse processes: init and doctor in a fresh
+	// checkout, help, the no-terminal refusals of plan and unblock, offline reads, then a Run from `run --issue` (no --session,
+	// no --host: headless) with its controls, landing through the evaluator's verified merge. Its transcript goes to .evidence/6bgg/.
+	hl("standalone CLI with no Tern: setup, doctor, help, no-terminal and offline answers, and a CLI Run with its controls that lands", async (fx) => {
+		const log = [];
+		const step = async (args, cwd = fx.repo) => { const r = await cli(fx, args, 30_000, cwd); log.push({ args, cwd, code: r.code, out: r.out.slice(0, 40_000), err: r.err.slice(0, 4000) }); return r; };
+		const git = (cwd, ...a) => expect(spawnSync("git", a, { cwd, env: fx.env }).status).toBe(0);
+		const fresh = join(fx.dir, "fresh");
+		mkdirSync(fresh);
+		git(fresh, "init", "-q", "-b", "main");
+		writeFileSync(join(fresh, "README.md"), "fresh\n");
+		writeFileSync(join(fresh, ".kata.toml"), `[project]\nname = "fresh"\n`); // bound already: this fake kata answers projects show, not init
+		git(fresh, "add", "-A");
+		git(fresh, "commit", "-q", "-m", "init");
+		const init = await step(["init", "--check", "exit 0"], fresh);
+		expect(init.code).toBe(0);
+		expect(init.out).toContain(`Start the loop: roundhouse projects add ${fresh}, then roundhouse start`);
+		expect(init.out).not.toContain("tern");
+		git(fresh, "add", "-A"); // init's first next step: commit what it wrote (here straight on main)
+		git(fresh, "commit", "-q", "-m", "roundhouse setup");
+		const doctor = await step(["doctor", "--json"], fresh);
+		expect(doctor.code).toBe(0);
+		const tools = JSON.parse(doctor.out).findings.filter((f) => f.area === "tools");
+		expect(tools.find((f) => f.data?.name === "tern")).toMatchObject({ status: "note", data: { path: null } });
+		expect(tools.filter((f) => f.status === "fail")).toEqual([]);
+		expect((await step(["--help"])).out).toContain("plan <id> [--tern]");
+		for (const args of [["unblock", "--all"], ["plan", "g1"]]) {
+			const r = await step(args);
+			expect([r.code, r.err]).toEqual([2, expect.stringContaining("pass --tern to open it in a Tern tab")]);
+		}
+		expect((await step(["daemon", "status", "--json"])).code).toBe(3); // offline: none has run, none is started
+		expect((await step(["projects", "list", "--json"])).out).toContain('"source":"offline"');
+
+		const run = fx.spawn(["run", "--issue", "g1"], "ignore", {}, fx.repo, false);
+		fx.loops.push(run);
+		const id = await waitFor(fx, "the Run saved and its generator running", async () => { const s = await status(fx); return existsSync(fx.f("omp-g1.started")) && s.runs?.[0]?.id; });
+		expect((await step(["--run", id, "--pause"])).code).toBe(0);
+		expect((await status(fx)).runs[0].paused).toBe(true);
+		expect((await step(["--run", id, "--resume"])).code).toBe(0);
+		expect((await status(fx)).runs[0].paused).toBe(false);
+		writeFileSync(fx.f("land-g1"), "");
+		fx.release();
+		await waitFor(fx, "g1 closed by its evaluator", () => fx.issue().status === "closed", 60_000);
+		expect(await exited(fx, run, "the Run's loop to exit once no Run is left", 60_000)).toBe(0);
+		expect(fx.jsonl().map((r) => [r.id, r.role, r.exit])).toEqual([["g1", "generator", 0], ["g1", "evaluator", 0]]);
+		expect(readFileSync(fx.f("merge-g1.log"), "utf8")).toMatch(/PUSHED|push is false|UNPUSHED/);
+		expect(spawnSync("git", ["show", "main:landed-g1.txt"], { cwd: fx.repo, env: fx.env }).stdout.toString()).toBe("g1\n");
+		expect(attempts(fx).every((a) => a.spec.argv.slice(-2).join(" ") === "--mode rpc-ui")).toBe(true);
+		expect(fx.lines("tern.log")).toEqual([]);
+		const ended = (await status(fx)).endedRuns;
+		const dir = join(ROOT, ".evidence/6bgg");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "standalone-cli.json"), JSON.stringify({ tern: Bun.which("tern", { PATH: fx.env.PATH }), steps: log, runLog: fx.jsonl(), endedRuns: ended, merge: readFileSync(fx.f("merge-g1.log"), "utf8"), issue: fx.issue() }, null, 1));
+	}, 150_000);
 });

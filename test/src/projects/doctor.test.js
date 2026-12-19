@@ -362,7 +362,7 @@ concurrent("doctor looks a lock with no path separator up on PATH: ok when it's 
 
 concurrent("doctor isolates each broken prerequisite with its own next step, read-only", async () => {
 	const { w, r, sha, state } = healthy();
-	rmSync(join(w.bin, "tern"));
+	rmSync(join(w.bin, "omp"));
 	rmSync(join(w.home, ".omp/agent/prompts/roundhouse-next.md"));
 	symlinkSync(join(w.base, "moved/roundhouse-next.md"), join(w.home, ".omp/agent/prompts/roundhouse-next.md"));
 	writeFileSync(join(r.dir, ".roundhouse/config.json"), JSON.stringify({ check: 5 }));
@@ -381,7 +381,7 @@ concurrent("doctor isolates each broken prerequisite with its own next step, rea
 	expect(fails.every((f) => f.next)).toBe(true);
 	expect(report.findings.slice(0, fails.length)).toEqual(fails); // failures lead
 	expect(human).toStartWith(`${fails.length} problems to fix:\n✗ `);
-	expect(find("tools", /^tern isn't on PATH/)[0]).toMatchObject({ status: "fail", next: "Install tern, or put it on PATH." });
+	expect(find("tools", /^omp isn't on PATH/)[0]).toMatchObject({ status: "fail", next: "Install omp, or put it on PATH." });
 	expect(find("links", /roundhouse-next\.md points to .*moved\/roundhouse-next\.md, which doesn't exist/)[0].next).toContain("roundhouse init");
 	expect(find("config", /check must be a command/)[0].status).toBe("fail");
 	expect(find("runs", /bad\.json/)[0]).toMatchObject({ status: "fail", next: "Left untouched: check it, then fix or delete it and start again." });
@@ -539,6 +539,17 @@ concurrent("a Tern older than the floor is a failing tools finding with its upda
 	const unknown = await doctor(w);
 	expect(unknown.code).toBe(0);
 	expect(unknown.find("tools", /^tern at /)).toEqual([expect.objectContaining({ status: "unknown", text: `tern at ${tern} didn't say its version (tern --version: tern: unknown flag); the Roundhouse block needs Tern ${MIN_TERN} or newer.` })]);
+});
+
+concurrent("without Tern on PATH tern is a note, not a failure: doctor never runs tern and leaves out the plugin's copy", async () => {
+	const { w } = healthy();
+	rmSync(join(w.bin, "tern"));
+	const calls = w.calls.length;
+	const r = await doctor(w);
+	expect(r.code).toBe(0);
+	expect(w.calls.slice(calls).some(({ cmd }) => cmd[0] === "tern")).toBe(false);
+	expect(r.find("tools", /^tern /)).toEqual([{ area: "tools", status: "note", text: `tern isn't on PATH: optional. Loops run on the headless host without it (roundhouse start, run); the Tern host and the Roundhouse block need Tern ${MIN_TERN} or newer.`, next: null, data: { name: "tern", path: null, version: null } }]);
+	expect(r.find("tool", /installed copy isn't checked/)).toEqual([]);
 });
 
 // Each case breaks one prerequisite on a fresh healthy() project, committed (a dirty main is its own finding). Doctor then

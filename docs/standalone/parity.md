@@ -32,7 +32,7 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 
 | Tern action | CLI today | CLI proposed | TUI |
 |---|---|---|---|
-| Issue browser: Tree, List, Board, Graph; search; View options | `roundhouse issue <id> --json`; `next --queue`; kata for lists | `roundhouse issues --json` (the Project pane's list model) | Four layouts; View options kept in client state |
+| Issue browser: Tree, List, Board, Graph; search; View options | `roundhouse issue <id> --json`; `next --queue`; `projects status <id> --json` (the Project scope's `issues`: tree, queue, Runs, boost, from the daemon); kata for lists | None: the Project scope's view is the list model | Four layouts; View options kept in client state |
 | Queue: Up next, In flight, Held back | `roundhouse next --queue`; `status --json` | None | Queue destination |
 | Capacity boost | `roundhouse --boost --batch\|--keep --expect … --plan …`; offer in `status --json` `boost` | None | Offer above the queue; confirm the exact plan |
 | Inspector: Issue, Comments, History | `issue <id> --json`; `history --json`; `status --json` | None | Preserve Markdown descriptions, long content and keyboard navigation |
@@ -41,16 +41,16 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Labels | `issue <id> label add\|rm`, `issue --labels` | None | Label chips |
 | Dependencies (Graph Link) | `issue <id> blocked-by add\|rm` | None | Link flow on the Graph |
 | Publication editor | `issue <id> publication --rev … [--integration] [--publish] [--auto-merge] [--branch]` | None | Edit beside the Publication summary |
-| Run issue / epic | `run --session <name> --issue <id>` or `--epic <id> [--workers N]`; models via flags | Same without `--session` | Run dialog: scope, workers, models, Publication |
+| Run issue / epic | `run [--session <name> \| --host headless] --issue <id>` or `--epic <id> [--workers N]`; models via flags. Without `--session` or `--host`: the saved host, else headless; a saved `tern` asks for `--session` (S17) | None | Run dialog: scope, workers, models, Publication |
 | Run controls | `roundhouse --run <id> --pause\|--resume\|--workers N\|--stop --confirm [--revision] [--owner]` | None | Manual Run dialog; Stop Run asks first |
 | Decisions: answer a question, unblock | `reply <id> [-m] [--hold] [--accept] [--budget]`; `waiting` | None | Answer… dialog; send only against the shown `hold` |
 | Decisions: proposals | `approve <id> --patch <sha256>`, `--reject -m`, `--show` | None | Approve… and Reject… name the patch digest |
 | Live agent question | `roundhouse answer <run id> --ask <ask id> -m` | None | **Answer waiting agent…** |
-| Guided unblock / plan | `unblock <id>… \| --all`; `plan <id>` open an OMP tab | Same commands without Tern: run interactive OMP in the caller's terminal | Suspend the TUI for the foreground conversation; restore it afterward |
+| Guided unblock / plan | `unblock <id>… \| --all`, `plan <id>`: interactive omp in the caller's terminal (exit 2 without one); `--tern` opens the Tern tab the block uses (S17) | None | Suspend the TUI for the foreground conversation; restore it afterward |
 | Discuss / Dojo | None (Tern-only: sends through Tern's agents API) | None | Native-only |
 | Project settings page | `roundhouse config view <dir> --json`; `config set\|unset --project` | None | Settings page: categories, filter, drafts, Reset |
 | Configured automation: add, edit, run now, remove | `config set tasks.<name>.*`; `roundhouse task run <name> [--force]` | None | Existing Tasks settings section, not an Issue's implementation steps |
-| Per-session details (host, cost, history) | `history --json`; `status --json` | `agent show <attempt>` | Details dialog; reveal only on capable hosts |
+| Per-session details (host, cost, history) | `history --json`; `status --json`; `agent show <attempt> [--json]` (S16) | None | Details dialog; reveal only on capable hosts |
 
 ## 3. Settings
 
@@ -60,7 +60,7 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Project settings | `config set\|unset --project`; one commit on `main` | None | Same page, project scope, **Back** to origin |
 | Routing on/off | `config set --project route '{…}'`; `config set --project route null` | None | Four fields, **Turn on routing** and **Turn off routing** |
 | Values: `--text` fields, Reset, validation | `config set --text`; `unset`; the loop's own refusal | None | Draft with Save and Revert; refusal shown in place |
-| Loops read settings at start | Output says so when the loop runs | Per-project "restart to apply" marker in `projects status` | Note under the title with Restart |
+| Loops read settings at start | Output says so when the loop runs; `status --json` `settingsChanged` and `projects status` "settings changed: restart to apply" (`settings.restart`) while a running loop started with other settings (S17) | None | Note under the title with Restart |
 | Plugin-only toggles (sidebar, indicator) | Not CLI | None | Native-only |
 
 ## 4. Sessions and loop-adjacent actions
@@ -118,7 +118,7 @@ Dashboard may summarize current step or verification progress on the existing Is
 - **`tower`:** the aggregate read is undocumented and plugin-bound. It needs a documented, daemon-served schema before clients depend on it.
 - **Restart, Update available, All loops:** no CLI form; the block composes them.
 - **Live session view:** no way to read or attach to a session's output outside Tern.
-- **Start without Tern:** `run` takes `--session <name>`, a Tern session; the daemon needs a headless start.
-- **Agent-tab commands** (`unblock`, `plan`) need a foreground path independent of Tern.
-- **Issue list for the Project pane:** the Tree, Board and Graph models come from kata plus plugin code, not one CLI call.
+- **Start without Tern:** `start`, `run` and `run --issue` reach the headless host with no Tern (S15, S17); `init` and `doctor` treat Tern as optional.
+- **Agent-tab commands** (`unblock`, `plan`) run omp in the caller's terminal; `--tern` keeps the block's tab (S17).
+- **Issue list for the Project pane:** `projects status <id> --json` serves the Project scope's issue tree, queue and Runs from the daemon; the TUI's layouts (S21) draw from it.
 - **Daemon events:** Activity and toasts come from the plugin's watcher and Tern events; the daemon needs an event stream.

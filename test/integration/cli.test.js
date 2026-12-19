@@ -503,15 +503,15 @@ describe("updates", () => {
 	}, 90_000);
 });
 
-// ── bare roundhouse: loops are the Tern plugin's to start ───────────────────────────────────
+// ── bare roundhouse: loops are started with roundhouse start, or from the Tern block ────────
 // process: bin/roundhouse itself refuses a bare invocation (and the pane-era flags) with exit 2 before it starts any loop code
-test("bare roundhouse and its pane-era flags start no loop: they point at the Roundhouse block and list the everyday commands, and exit 2", async () => {
+test("bare roundhouse and its pane-era flags start no loop: they point at roundhouse start and the Roundhouse block, list the everyday commands, and exit 2", async () => {
 	const fx = await fixture();
 	for (const args of [[], ["--model", "a/b"]]) { // bare --slots N is a control of the running loop now (y2vh)
 		const r = await cli(fx, args);
 		expect(r.code).toBe(2);
 		expect(r.out).toBe("");
-		expect(r.err).toStartWith("Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview), or with roundhouse start (roundhouse run follows one in the foreground).\nEveryday:\n  roundhouse doctor");
+		expect(r.err).toStartWith("Loops are started with roundhouse start (roundhouse run follows one in the foreground), or from the Roundhouse block in Tern (Roundhouse: Open overview).\nEveryday:\n  roundhouse doctor");
 		expect(r.err).not.toContain("no longer");
 		expect(r.err).not.toContain("Less often:");
 	}

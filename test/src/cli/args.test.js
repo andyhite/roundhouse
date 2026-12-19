@@ -31,7 +31,6 @@ describe("args", () => {
 		expect(parseArgs(["run", "--session", "T"]).launch).toBeNull();
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		refused([
-			[["run", "--issue", "a1"], "run needs --session <name> (or --host headless)."],
 			[["run", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with --launch"],
 			[["run", "--session"], "--session takes a session name.\n"],
 			[["run", "--session", "--slots"], '--session takes a session name, not "--slots".'],
@@ -83,6 +82,11 @@ describe("args", () => {
 			[["run", "--session", "T", "--epic", "w1", "--slots", "2"], "--epic takes no --slots"],
 			[["--epic", "w1"], "--epic goes with run"],
 		]);
+	});
+	test("a Run with neither --session nor --host is the CLI's: parsed headless, host not given, for the loop to check the project's saved host", () => {
+		expect(parseArgs(["run", "--issue", "a1"])).toMatchObject({ issue: "a1", host: "headless", hostGiven: false, session: null, foreground: false });
+		expect(parseArgs(["run", "--epic", "w1", "--workers", "2"])).toMatchObject({ issue: "w1", epic: true, workers: 2, host: "headless", hostGiven: false });
+		expect(parseArgs(["run", "--host", "headless", "--issue", "a1"])).toMatchObject({ host: "headless", hostGiven: true });
 	});
 	test("a Run's control: --run <id> with exactly one of --pause, --resume, --workers N or --stop --confirm; --revision and --owner only with it; --runs alone with run", () => {
 		expect(parseArgs(["--run", "ab12", "--workers", "3", "--revision", "2", "--owner", "none"])).toMatchObject({ runId: "ab12", workers: 3, revision: 2, owner: "none", epic: false });

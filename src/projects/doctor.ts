@@ -5,7 +5,7 @@
 // same findings as --json, failures first; exit 1 when any fails, 2 on a usage error.
 // Strictly diagnostic: it writes nothing (git runs with optional locks off, so not even the index), never
 // runs the project's check or lock or tern's daemon, and never fetches or pushes. Its outside
-// calls are read-only: git, `tern --version` (the Tern floor, MIN_TERN in src/runtime/platform.ts; it reaches no daemon), `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
+// calls are read-only: git, `tern --version` only when tern is on PATH (the Tern floor, MIN_TERN in src/runtime/platform.ts; it reaches no daemon; Tern is optional), `kata projects show`, `kata list --status closed` (the leftovers of closed issues), `kata list --status all --limit 1` and a `kata docbank attachments link` of a path that doesn't exist (whether kata has a Docbank: it attaches nothing)
 // and `omp config list --json` (readOmpModels in src/config/models.ts: model roles and presets, for the models findings; it never starts an
 // omp session), `omp worktree --help` (whether omp can make the loop's worktrees), and for a publish "merge-request" project gh's reads (prFindings in src/publish/github.ts: auth status, repo view, two GETs;
 // readCi: one GraphQL query for the CI status of main).
@@ -322,7 +322,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 			add("loop", "ok", "stopped", null, { running: false });
 			let err: unknown = null;
 			try { err = readJson(join(dir, "start-error.json"), null); } catch {}
-			if (isObject(err) && err.error) add("loop", "fail", `its last start failed: ${err.error}`, "Fix that, then Start the loop in the Roundhouse block.", { startError: err });
+			if (isObject(err) && err.error) add("loop", "fail", `its last start failed: ${err.error}`, "Fix that, then start the loop again: roundhouse start (or Start in Tern's Roundhouse block).", { startError: err });
 		});
 
 		if (dir) await check("state", () => {
@@ -394,7 +394,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const same = ["roundhouse", ...(platform === "win32" ? ["roundhouse.cmd"] : [])].some((n) => samePath(real, join(tool, BIN, n), platform));
 		if (!onPath) add("tool", "unknown", "roundhouse isn't on PATH in this shell; the loop's sessions get its bin/ anyway.", null, { onPath: null });
 		else add("tool", "ok", `roundhouse on PATH: ${onPath}${same ? "" : ` → ${real ?? "nowhere"} (a different copy from this one)`}`, null, { onPath, real });
-		add("tool", "unknown", "the Tern plugin's installed copy isn't checked: asking tern could start its daemon. tern plugin list shows it.");
+		if (which("tern")) add("tool", "unknown", "the Tern plugin's installed copy isn't checked: asking tern could start its daemon. tern plugin list shows it.");
 	});
 
 	const rank: Record<Finding["status"], number> = { fail: 0, unknown: 1, note: 2, ok: 3 };

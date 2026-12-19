@@ -5,7 +5,7 @@
 // history. main(deps) (argv as after `roundhouse`) returns the exit code, so tests run it in-process.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG, CHECKS, committedChecks, isObject, loadConfig, readConfig } from "../config/load.ts";
+import { CONFIG, CHECKS, committedChecks, isObject, loadConfig, readConfig, settingsDigest } from "../config/load.ts";
 import type { ChecksConfig } from "../config/load.ts";
 import { modelShown } from "../config/models.ts";
 import type { ModelRecord } from "../config/models.ts";
@@ -232,6 +232,10 @@ async function status(exec: Exec, cwd: string, json: boolean, env: NodeJS.Proces
 		run: live(owner?.run),
 		// the hash of the code the running loop started with (toolHash): roundhouse tower compares it with its own install's
 		hash: live(owner?.hash),
+		// whether the settings now (the user config and the main checkout's .roundhouse/config.json, as the loop reads them) differ
+		// from the ones the running loop started with (owner.json settings: settingsDigest): it reads them only at start, so a
+		// restart applies the change; null with no loop running, an owner from before, or settings that don't load now
+		settingsChanged: running && typeof owner?.settings === "string" && config.effective ? settingsDigest(config.effective) !== owner.settings : null,
 		// whether the running loop schedules work across the project (false: it runs only Runs, run --issue); an owner from before says nothing
 		continuous: live(owner?.continuous ?? true),
 		// the active Runs (src/loop/scopes.ts), loop or not: { id, kind, issue, models, plan, at, revision, paused, stopping (and

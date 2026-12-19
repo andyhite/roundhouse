@@ -461,7 +461,7 @@ case("Unblock with agent and Walk me through all N beside a question's answer, P
 	local acts = NSHEET .. "/issue/decide/acts"
 	eq(textOf(m, acts), "Reply and unblock… Review attempts Unblock with agent Walk me through all 2", "a blocked run's answer, then its agent actions")
 	m.click(acts .. "/unblock")
-	same(agentRuns(w), { "/r/kite: unblock n601" }, "roundhouse unblock, in kite")
+	same(agentRuns(w), { "/r/kite: unblock n601 --tern" }, "roundhouse unblock, in kite, in a Tern tab")
 	w.reply(call(w, "unblock"), { status = 0, stdout = '{"block":42}' })
 	w.flush()
 	local opens = {}
@@ -473,7 +473,7 @@ case("Unblock with agent and Walk me through all N beside a question's answer, P
 	same(opens, { "roundhouse://focus/42" }, "its tab shown")
 	eq(w.toasts[#w.toasts].text, "Opened an agent for n601", "said")
 	m.click(acts .. "/walk")
-	eq(agentRuns(w)[2], "/r/kite: unblock --all", "Walk me through all: every question of kite")
+	eq(agentRuns(w)[2], "/r/kite: unblock --all --tern", "Walk me through all: every question of kite")
 	settle(w)
 	same(rows(m, NMAIN), { part(N601) .. " *", part(WACZ), part(V91S) }, "the hold stays: nothing was answered")
 	eq(#decisions(w), 0, "no reply or approve ran")
@@ -483,7 +483,7 @@ case("Unblock with agent and Walk me through all N beside a question's answer, P
 	m2.click(`{NMAIN}/{part("ask /r/kite-2#n601")}`)
 	eq(m2.node(acts .. "/walk"), nil, "one question: no Walk me through")
 	m2.click(acts .. "/unblock")
-	eq(agentRuns(w)[3], "/r/kite-2: unblock n601", "kite-2's own n601, in kite-2")
+	eq(agentRuns(w)[3], "/r/kite-2: unblock n601 --tern", "kite-2's own n601, in kite-2")
 	settle(w)
 end)
 
@@ -495,7 +495,7 @@ case("a tracker ticket's mirror offers Plan with agent instead of Unblock with a
 	local acts = NSHEET .. "/issue/decide/acts"
 	eq(m.node(acts .. "/unblock"), nil, "no Unblock with agent on a mirror")
 	m.click(acts .. "/plan")
-	same(agentRuns(w), { "/r/kite: plan n601" }, "roundhouse plan, in kite")
+	same(agentRuns(w), { "/r/kite: plan n601 --tern" }, "roundhouse plan, in kite, in a Tern tab")
 	settle(w)
 	m.click(`{NMAIN}/{part(V91S)}`)
 	yes(m.node(acts .. "/unblock"), "the question: Unblock with agent")

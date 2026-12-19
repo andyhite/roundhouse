@@ -97,6 +97,26 @@ describe("user config", () => {
 		expect(loop.err).toContain(`holdWhenLocked is true in ${file}, but screen-lock detection is unavailable`);
 		expect(fx.count("kata.log", /\bclaim\b/)).toBe(0);
 	}, 30_000);
+
+	test("status --json says when a running loop's settings changed since it started (a restart applies them): a user or project change, not a key's order; null with no loop", async () => {
+		const fx = await fixture({ model: "proj/model" });
+		userConfig(fx, { notify: NOTIFY_LOG, budget: { issue: 5, run: 9 } });
+		expect((await status(fx)).settingsChanged).toBe(null);
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await until(fx, "the loop running", (s) => s.running === true);
+		expect((await status(fx)).settingsChanged).toBe(false);
+		userConfig(fx, { budget: { run: 9, issue: 5 }, notify: NOTIFY_LOG }); // the same settings, written in another order
+		expect((await status(fx)).settingsChanged).toBe(false);
+		userConfig(fx, { notify: NOTIFY_LOG, budget: { issue: 6, run: 9 } });
+		expect((await status(fx)).settingsChanged).toBe(true);
+		userConfig(fx, { notify: NOTIFY_LOG, budget: { issue: 5, run: 9 } });
+		writeFileSync(join(fx.repo, ".roundhouse/config.json"), JSON.stringify({ check: "exit 0", model: "other/model" }));
+		expect((await status(fx)).settingsChanged).toBe(true);
+		loop.stop();
+		fx.release();
+		expect(await exited(fx, loop, "the loop to exit")).toBe(0);
+		expect((await status(fx)).settingsChanged).toBe(null);
+	}, 60_000);
 });
 
 // ── keepAwake: the loop's own inhibitor and each session's power.sleepPrevention ──────────────

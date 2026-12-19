@@ -11,7 +11,7 @@
 // undefined to fall through), for a command failing or timing out. w.main(main, argv, opts) runs a command's main on the world.
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { MIN_TERN, TOOLS } from "../../src/runtime/platform.ts";
+import { MIN_TERN, OPTIONAL_TOOLS, TOOLS } from "../../src/runtime/platform.ts";
 import { fakeKata } from "./fake-loop-kata.js";
 import { answer, gitModel } from "./git-model.js";
 import { identify } from "./identity.js";
@@ -41,7 +41,7 @@ export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 		else { writeFileSync(p, ""); chmodSync(p, 0o755); }
 		return p;
 	};
-	for (const t of [...TOOLS, "lockf"]) w.onPath(t);
+	for (const t of [...TOOLS, ...OPTIONAL_TOOLS, "lockf"]) w.onPath(t);
 
 	// A repo at dir (made if missing) with branch main checked out there; a first commit of its working tree unless
 	// commit: false (an empty repo: no main).

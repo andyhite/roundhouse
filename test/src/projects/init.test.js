@@ -128,6 +128,18 @@ test("a Tern older than the floor is a warning with its update step; init still 
 	expect(existsSync(join(f.repo, ".roundhouse/config.json"))).toBe(true);
 });
 
+test("without Tern on PATH init sets the project up with no warning and never asks for tern; its next step is the CLI's start", async () => {
+	const f = await fixture({ commit: true });
+	unlinkSync(join(f.bin, "tern"));
+	const calls = f.w.calls.length;
+	const o = await f.init("--check", "true");
+	expect(o.code).toBe(0);
+	expect(f.w.calls.slice(calls).some(({ cmd }) => cmd[0] === "tern")).toBe(false);
+	expect(o.out).not.toContain("tern isn't on PATH");
+	expect(o.out).toContain(`4. Start the loop: roundhouse projects add ${f.repo}, then roundhouse start`);
+	expect(existsSync(join(f.repo, ".roundhouse/config.json"))).toBe(true);
+});
+
 test("an unreadable .kata.toml exits 1 before anything is written, with or without --project, and a fixed one reruns", async () => {
 	const f = (await fixture());
 	writeFileSync(join(f.repo, ".kata.toml"), "[project\n");

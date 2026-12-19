@@ -391,7 +391,7 @@ describe("waiting and reply from another terminal", () => {
 		await fx.rounds("admit", 2, fx.mark()); // the loop has seen g1 wait on you
 		const [before, countersBefore, tabs] = [seen(await status(fx)), counters(), fx.count("tern.log", /^tern new /)];
 		expect(before.waitingOnYou.map((w) => w.id)).toEqual(["g1"]);
-		const r = await cli(fx, ["unblock", "g1"]);
+		const r = await cli(fx, ["unblock", "g1", "--tern"]);
 		expect([r.code, r.err]).toEqual([0, ""]);
 		const { block, issues } = JSON.parse(r.out);
 		expect(issues).toEqual(["g1"]);
@@ -420,7 +420,7 @@ describe("waiting and reply from another terminal", () => {
 	test("unblock on Windows: no env and no K=V words before omp; the launcher reads PATH, this tool's bin first and ;-joined, from a file of its own", async () => {
 		const fx = await fixture();
 		setKata(fx, (s) => { s.issues.g1.metadata = { "intake.done": "done", "work.status": "blocked", "work.status_before": "ready", "work.attention": "needs-human" }; });
-		const r = await cli(fx, ["unblock", "g1"], undefined, undefined, "win32");
+		const r = await cli(fx, ["unblock", "g1", "--tern"], undefined, undefined, "win32");
 		expect([r.code, r.err]).toEqual([0, ""]);
 		const cmd = fx.lines(`cmd-${JSON.parse(r.out).block}`), tool = join(import.meta.dir, "../../..");
 		expect(cmd.slice(0, 2)).toEqual([process.execPath, join(tool, "src/runtime/launch.ts")]);

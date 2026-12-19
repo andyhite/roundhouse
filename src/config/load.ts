@@ -1,5 +1,6 @@
 // .roundhouse/config.json and the user config: the defaults, how the two merge, and what each key may hold (every problem a
 // config can have is found here, before anything runs on it).
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { STATUSES } from "../issues/status.ts";
@@ -209,6 +210,12 @@ function overlay(key: string, u: unknown, p: unknown): unknown {
 }
 
 export const loadConfig = (root: string, env?: NodeJS.ProcessEnv) => readConfig(root, env).config;
+
+// A digest of the effective settings, key order aside: a loop records the one it started with (it reads settings once, at
+// start), and status compares it with the settings now to say a restart would apply a change.
+export const settingsDigest = (config: Config): string => createHash("sha256")
+	.update(JSON.stringify(config, (_k, v: unknown) => (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v)))
+	.digest("hex").slice(0, 16);
 
 // A config error naming the files to fix (none: there is no project file to fix).
 const configError = (message: string, ...files: string[]) => Object.assign(new Error(message), { files });

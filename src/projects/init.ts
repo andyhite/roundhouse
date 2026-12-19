@@ -183,7 +183,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		next.push(`Commit .kata.toml, .gitignore, ${CONFIG} and ${IGNORE_FILE} (never ${IDENTITY_FILE}) on a branch and merge it to main.`,
 			"Make sure AGENTS.md says how to build, test and verify the project: every session reads it.",
 			"File work as kata issues (kata create); children labelled acceptance are what the evaluator checks.",
-			`Start the loop from Tern's Roundhouse block: Add project (${main}), then Start.`);
+			`Start the loop: roundhouse projects add ${main}, then roundhouse start (roundhouse run follows it in this terminal), or in Tern's Roundhouse block: Add project, then Start.`);
 		report({ warnings, next });
 		stdout([...done.map((d) => `✓ ${d}`), "", "Next:", ...[...warnings, ...next].map((t, i) => `${i + 1}. ${t}`)].join("\n"));
 		return 0;

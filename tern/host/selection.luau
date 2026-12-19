@@ -262,18 +262,19 @@ sent = function(state: any, key: string)
 	state.hidden[key] = Base.gen
 end
 
--- Unblock with agent ("unblock"; "unblock-all" = Walk me through all N): `roundhouse unblock <id>` (or `--all`) in the
+-- Unblock with agent ("unblock"; "unblock-all" = Walk me through all N): `roundhouse unblock <id> --tern` (or `--all`) in the
 -- question's project opens an omp tab that walks you through it (src/issues/unblock.ts); only on a question there is to reply
--- to (towerView's target `unblock`: that project's count of them). Plan with agent ("plan"): `roundhouse plan <id>` in a
+-- to (towerView's target `unblock`: that project's count of them). Plan with agent ("plan"): `roundhouse plan <id> --tern` in a
 -- tracker ticket's mirror's project (towerView's target `plan`) opens an omp tab that plans it into issues (src/issues/plan.ts).
--- Either prints { block }: the block then shows that tab, and a failure says why.
+-- --tern: a Tern tab, not the CLI's default of omp in the caller's terminal. Either prints { block }: the block then shows that
+-- tab, and a failure says why.
 local function agent(state: any, cx: BlockCx, kind: string): boolean
 	local t = target(state)
 	if not (t and (if kind == "plan" then t.plan else t.unblock)) then
 		return false
 	end
 	local all = kind == "unblock-all"
-	local args = if kind == "plan" then { "plan", t.id } else { "unblock", if all then "--all" else t.id }
+	local args = if kind == "plan" then { "plan", t.id, "--tern" } else { "unblock", if all then "--all" else t.id, "--tern" }
 	local what = if all then `{t.unblock} issues waiting on you` else t.id
 	local ok, err = pcall(roundhouse, args, t.dir, 30000, function(r: any)
 		local okJson, v = pcall(tern.json.decode, r.stdout or "")

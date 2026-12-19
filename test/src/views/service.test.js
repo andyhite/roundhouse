@@ -131,6 +131,19 @@ describe("shared views", () => {
 		expect(s.state().projects.find((p) => p.id === B).needs.length).toBe(1);
 	});
 
+	test("a running loop whose settings changed since it started is marked for a restart, and the mark goes once they match again", async () => {
+		const w = world(), v = w.make();
+		const running = (settingsChanged) => ({ dir: `/x/${A}`, name: A, listed: true, error: null, waiting: [], status: { running: true, slots: 2, main: { status: "ok" }, pending: [], recent: [], active: [], settingsChanged } });
+		w.repos[A] = running(true);
+		await v.start(); await flush();
+		const s = await subscribe(wire(v).conn, { scope: "dashboard" }, () => {});
+		const marks = () => s.state().projects.map((p) => [p.settings.name, p.settings.restart]);
+		expect(marks()).toEqual([["alpha", true], ["beta", false]]);
+		w.repos[A] = running(false);
+		await w.advance(10_000);
+		expect(marks()).toEqual([["alpha", false], ["beta", false]]);
+	});
+
 	test("a lost change (a seq gap) makes the client take a fresh snapshot, ending equal to the daemon's", async () => {
 		const w = world(), v = w.make();
 		await v.start(); await flush();

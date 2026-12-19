@@ -36,7 +36,8 @@ export interface Receipt { op: string | null; action: Action; outcome: string; m
 export interface Loop { desired: Record<string, unknown> | null; observed: Record<string, unknown> | null }
 export interface ProjectView {
 	id: string; revision: number; at: number; state: ViewState; problem: string | null;
-	settings: { name: string; path: string | null; order: number; slots: number | null; host: string | null; location: string };
+	// restart: the running loop started with other settings than the project has now (status settingsChanged): a restart applies them
+	settings: { name: string; path: string | null; order: number; slots: number | null; host: string | null; location: string; restart: boolean };
 	loop: Loop; actions: Record<Action, ActionState>; receipts: Receipt[];
 	summary: ShellProject | null; needs: ShellNeedRow[];
 	issues?: ShellIssues | null; decisions?: ShellNeeds | null; // the Project scope's alone
@@ -106,7 +107,7 @@ export function projectView(f: Facts, revision: number, now: number, home: strin
 	const t = repo ? towerView([repo], now, {}, {}, null, null, home) : null;
 	return {
 		id: m.id, revision, at: now, state, problem,
-		settings: { name: m.shown, path: m.path, order: f.order, slots: m.slots, host: m.host, location: m.status },
+		settings: { name: m.shown, path: m.path, order: f.order, slots: m.slots, host: m.host, location: m.status, restart: isRecord(repo?.status) && repo.status.settingsChanged === true },
 		loop, actions: withBasis(f, actionsOf(loop, { ok: located, why: m.why })), receipts: f.receipts,
 		summary: t?.shell.projects[0] ?? null, needs: t?.shell.needs ?? [],
 		issues: repo && t ? t.shellIssues[issuesKey(repo.dir)] ?? null : null, decisions: t?.shellNeeds ?? null,

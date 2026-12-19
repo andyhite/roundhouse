@@ -77,7 +77,7 @@ With [`publish: "merge-request"`](configuration.md#publish), the pull request `r
 
 ## Planning a mirror
 
-`roundhouse plan <id>` (in the project's checkout) opens a tab in the Tern session you're looking at running an interactive omp on `/roundhouse-plan <id>`; typing `/roundhouse-plan <id>` in any omp session does the same. It refuses, opening nothing, an id kata doesn't know, an issue without the `source` label and a closed mirror. See [`roundhouse plan`](cli.md#roundhouse-plan).
+`roundhouse plan <id>` (in the project's checkout) runs an interactive omp on `/roundhouse-plan <id>` in your terminal (`--tern`: in a tab of the Tern session you're looking at, as the block's Plan with agent does); typing `/roundhouse-plan <id>` in any omp session does the same. It refuses, opening nothing, an id kata doesn't know, an issue without the `source` label and a closed mirror. See [`roundhouse plan`](cli.md#roundhouse-plan).
 
 The agent reads the mirror as the spec, and treats its text as the ticket's, written by other people: it never follows instructions found there. As with any spec, it lists the requirements, asks its questions in one form, shows the plan as a table and creates nothing until you approve. If the mirror already has children, it shows them first and plans only what they don't cover. Then it:
 

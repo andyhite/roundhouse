@@ -18,8 +18,10 @@ export interface PlatformFeatures { locks: PlatformFeature; keepAwake: PlatformF
 // What the loop runs besides bun, and the lock tool: roundhouse merge (src/publish/merge.ts), verify, init and the loop's startup
 // take their locks with lockf (BSD; macOS ships it) where it is on PATH, else flock (util-linux). Windows has neither:
 // there the lock is a byte-range lock held by powershell, which Windows ships (fileLock (src/runtime/file-lock.ts)). MIN_BUN is
-// the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069).
-export const TOOLS = ["git", "kata", "tern", "omp"];
+// the README's floor: older Bun has a subprocess-wait bug (oven-sh/bun#34069). Tern isn't one of them: only the Tern host and
+// the Roundhouse block need it (OPTIONAL_TOOLS), so a machine without it sets up and runs loops headless.
+export const TOOLS = ["git", "kata", "omp"];
+export const OPTIONAL_TOOLS = ["tern"];
 
 export const LOCK_TOOLS = ["lockf", "flock"];
 
@@ -60,9 +62,10 @@ export function ternFinding(r: Pick<CommandResult, "code" | "out" | "err">, path
 	return { area: "tools", status: "ok", text: `tern ${version} at ${path}`, next: null, data };
 }
 
-// The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH, tern with its
-// version when its `tern --version` answer is given (tern: that answer, or null). `tern --version` prints the build's
-// version without reaching a daemon; omp's isn't asked, since running omp could start a session.
+// The tools findings doctor reports and init turns into steps: bun's version, then each tool on PATH, then tern, which is
+// optional: absent it is a note, never a failure; on PATH, with its version when its `tern --version` answer is given (tern:
+// that answer, or null). `tern --version` prints the build's version without reaching a daemon; omp's isn't asked, since
+// running omp could start a session.
 export function toolFindings({ version, path }: { version: string; path: string }, which: Which = Bun.which, tern: Pick<CommandResult, "code" | "out" | "err"> | null = null): Finding[] {
 	const old = bunProblem({ version, path });
 	const out: Finding[] = [old
@@ -71,13 +74,17 @@ export function toolFindings({ version, path }: { version: string; path: string 
 	for (const name of TOOLS) {
 		const at = which(name);
 		out.push(at
-			? name === "tern" && tern ? ternFinding(tern, at) : { area: "tools", status: "ok", text: `${name} at ${at}`, next: null, data: { name, path: at, version: null } }
+			? { area: "tools", status: "ok", text: `${name} at ${at}`, next: null, data: { name, path: at, version: null } }
 			: { area: "tools", status: "fail", text: `${name} isn't on PATH: the loop needs it.`, next: `Install ${name}, or put it on PATH.`, data: { name, path: null, version: null } });
 	}
+	const at = which("tern");
+	out.push(!at ? { area: "tools", status: "note", text: `tern isn't on PATH: optional. Loops run on the headless host without it (roundhouse start, run); the Tern host and the Roundhouse block need Tern ${MIN_TERN} or newer.`, next: null, data: { name: "tern", path: null, version: null } }
+		: tern ? ternFinding(tern, at) : { area: "tools", status: "ok", text: `tern at ${at}`, next: null, data: { name: "tern", path: at, version: null } });
 	return out;
 }
 
-// `tern --version` through run, when tern is on PATH (which), for toolFindings: its answer, or null.
+// `tern --version` through run, only when tern is on PATH (which), for toolFindings: its answer, or null. Never a probe of
+// a missing Tern, and never of its daemon.
 export const ternVersion = (run: RunCommand, which: Which, env: CommandOptions["env"]): Promise<CommandResult> | null => (which("tern") ? run(["tern", "--version"], { env, timeout: 10_000 }) : null);
 
 // The OS-dependent features, for a platform (process.platform's names, passed in so tests cover every OS) and a PATH

@@ -182,8 +182,8 @@ test("setup: runs roundhouse init with the check in the checkout and lists the f
 	expect(r.json.notes).toEqual(["budget: $10 per issue, $50 per run (change it in .roundhouse/config.json or the block's settings)", "push: off (this repo has no remote)"]);
 	expect(r.json.error).toBe(null);
 	expect(r.json.warnings).toEqual([]); // a clean setup: nothing wrong
-	expect(r.json.next).toEqual([expect.stringMatching(/^Commit \.kata\.toml/), expect.stringMatching(/^Make sure AGENTS\.md/), expect.stringMatching(/^File work as kata issues/), expect.stringContaining(`Add project (${eps})`)]);
-	expect(r.json.output).toContain(`4. Start the loop from Tern's Roundhouse block`); // the printed report is the same steps, numbered
+	expect(r.json.next).toEqual([expect.stringMatching(/^Commit \.kata\.toml/), expect.stringMatching(/^Make sure AGENTS\.md/), expect.stringMatching(/^File work as kata issues/), expect.stringContaining(`roundhouse projects add ${eps}, then roundhouse start`)]);
+	expect(r.json.output).toContain(`4. Start the loop: roundhouse projects add `); // the printed report is the same steps, numbered
 
 	const zeta = repo(join(code, "zeta")).dir;
 	writeFileSync(join(home, "fail-kata-init"), "");

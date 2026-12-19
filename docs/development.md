@@ -64,7 +64,7 @@ For example, the dashboard's table is `tern/ui/dashboard/main.luau`, its cases `
 
 ### Tern versions and named UI entries
 
-The plugin needs Tern 0.9.55 or newer (`MIN_TERN` in `src/runtime/platform.ts`, the SDK the Luau cases pin); `roundhouse doctor` and `roundhouse init` (and so the block's Set up) report an older `tern` as a failure with the update step.
+The plugin needs Tern 0.9.55 or newer (`MIN_TERN` in `src/runtime/platform.ts`, the SDK the Luau cases pin); `roundhouse doctor` and `roundhouse init` (and so the block's Set up) report an older `tern` as a failure with the update step; a missing one is an optional note (the CLI and the headless host need no Tern).
 
 What 0.9.55's named UI entries (`[ui.<name>]`, `tern docs reference/manifest`) mean for this package:
 

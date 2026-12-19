@@ -68,7 +68,7 @@
 // Runs alone). Each Run has its own controls (`roundhouse --run <id> --pause | --resume | --workers N | --stop --confirm`,
 // controlScope in src/loop/scopes.ts), applied on the loop's next round; a loop's own stop or detach never ends a Run.
 import { paneless, parseArgs, usage } from "../cli/args.ts";
-import { CONFIG, heldWithoutDetection, judgeTypeOf, userConfigFile, readConfig, routeRoles } from "../config/load.ts";
+import { CONFIG, heldWithoutDetection, judgeTypeOf, userConfigFile, readConfig, routeRoles, settingsDigest } from "../config/load.ts";
 import { readOmpModels, presetRefusal, presetRoles, resolvePresets, resolveModel, resolveModels, routableRoles } from "../config/models.ts";
 import { checkJudges, gatewayModels, makeGateway, selectorListed } from "../integrations/gateway.ts";
 import { OMP_LOGIN, OMP_MISSING, ompMissing, ompSignedOut, probeTransient, gatewayProbe, makeJudge, ompPrint, ompWorktreeProblem, probeModels, ompMcpProblem } from "../integrations/omp.ts";
@@ -94,6 +94,7 @@ import { judgeTier, makeRouter } from "./routing.ts";
 
 import { loopRunning, signalLoop, takeSignals } from "./signals.ts";
 import { trunkRefusal } from "../projects/setup.ts";
+import { readRegistry } from "../projects/registry.ts";
 import { precheckDir, verifyDir, verifyState } from "../publish/checks.ts";
 
 import { atomicWrite, readJson, readJsonSafe } from "../runtime/files.ts";
@@ -498,6 +499,14 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	if (!isRun && !args.boost) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here; --boost is a control, below
 	// Only doctor and init checked the Bun version; an old Bun starts the loop into the subprocess-wait bug the minimum exists for.
 	{ const old = bunProblem(bun); if (old) fail(`${old.text} ${old.next} Nothing was claimed.`); }
+	// run --issue|--epic with neither --session nor --host (parsed as headless): the host is the project's saved preference, else
+	// headless, the CLI's own. A saved tern needs the Tern session its tabs open in, which only --session names: refused, never
+	// run on another host instead.
+	if (args.issue && !args.session && !args.hostGiven) {
+		let saved: string | null = null;
+		try { saved = readRegistry(env, platform).projects.find((p) => p.id === st.id)?.host ?? null; } catch (e) { refuse(`No Run started: can't read the project registry for this project's saved host (${messageOf(e)}): pass --host headless or --session <name>.`); }
+		if (saved === "tern") refuse("No Run started: this project's saved host is tern, whose sessions open in a Tern session: pass --session <name> to run it there, or --host headless.");
+	}
 	// The headless host needs its compiled process helper (macOS only): learned before anything is claimed.
 	if (args.host === "headless") try { ensureHelper(env, platform); } catch (e) { fail(`${messageOf(e)} Nothing was claimed.`); }
 
@@ -660,7 +669,7 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 		const claimed = args.paused ? () => { try { atomicWrite(pauseFile, JSON.stringify({ run: runStart })); } catch (e) { pauseError = e; throw e; } } : undefined;
 		let got: LockResult;
 		try {
-			got = acquireLock(lockDir, { pid, now: time.now, claimed, info: { slots, session: args.session, host: args.host, run: runStart, hash: startHash, continuous, launch: args.launch } }); // roundhouse status --json reads slots, session, host, hash and continuous; --pause names run
+			got = acquireLock(lockDir, { pid, now: time.now, claimed, info: { slots, session: args.session, host: args.host, run: runStart, hash: startHash, settings: settingsDigest(config), continuous, launch: args.launch } }); // roundhouse status --json reads slots, session, host, hash, settings and continuous; --pause names run
 		} catch (e) { if (pauseError) fail(`Couldn't start paused: ${messageOf(e)}. Nothing was claimed.`); throw e; }
 		if (!got.ok) fail(`Another loop is running${got.pid ? ` (pid ${got.pid})` : ""}${got.why ? `: ${got.why}` : ""}.`);
 		lockToken = got.token;

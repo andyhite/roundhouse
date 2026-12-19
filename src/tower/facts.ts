@@ -45,7 +45,7 @@ export interface Waiter { id: string; title?: string; why?: string }
 export interface Status {
 	active: ActiveRun[]; pending: ActiveRun[]; main: { status?: string; repair?: { issue?: string } };
 	recent?: LogRow[]; waitingOnYou?: Waiter[]; slots?: number | null; running?: boolean | null; draining?: boolean; paused?: boolean; continuous?: boolean;
-	pid?: number; run?: number; session?: string; hash?: string; startError?: { at?: number; error?: unknown }; checking?: string; verify?: VerifyState;
+	pid?: number; run?: number; session?: string; hash?: string; settingsChanged?: boolean | null; startError?: { at?: number; error?: unknown }; checking?: string; verify?: VerifyState;
 	precheck?: { holders: Holder[]; waiting: Waiting[] }; runs?: RunScope[]; endedRuns?: RunScope[]; merging?: MergeEntry[]; boost?: Boost; waits?: Wait[];
 	source?: Source; budget?: { issues?: Record<string, Budget> }; issues?: Record<string, LogRow[]>; unpushed?: { sha: string; remote?: string; push?: string }[];
 	config?: { effective?: unknown }; unreadable?: string[]; error?: string;
