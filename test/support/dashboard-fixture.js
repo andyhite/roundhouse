@@ -49,7 +49,9 @@ export function world(root, { empty = false, crowd = 0 } = {}) {
 	const names = empty || crowd ? [] : ["alpha", "bravo", "charlie", "delta", "echo"];
 	const many = crowdOf(root, crowd);
 	const state = { revision: 1, members: [...names.map((n) => member(n, `${root}/${n}`)), ...many.members], loops: { ...(crowd ? {} : loops()), ...many.loops }, acts: [] };
-	const nameOf = (id) => state.members.find((m) => m.id === id)?.path.split("/").pop();
+	// Each project's loop, by the folder it was made with (a test may move its checkout since).
+	const keys = Object.fromEntries(state.members.map((m) => [m.id, m.path.split("/").pop()]));
+	const nameOf = (id) => keys[id];
 	const act = (kind, id) => {
 		const l = state.loops[nameOf(id)], d = l.desired;
 		Object.assign(d, { revision: d.revision + 1 });
@@ -59,7 +61,7 @@ export function world(root, { empty = false, crowd = 0 } = {}) {
 		if (kind === "restart") Object.assign(l.observed, { owner: "o3" });
 	};
 	return {
-		state, act,
+		state, act, nameOf,
 		list: async () => ({ revision: state.revision, projects: state.members }),
 		loops: async () => ({ loops: state.members.map((m) => ({ id: m.id, ...state.loops[nameOf(m.id)] })) }),
 		read: async (path) => {

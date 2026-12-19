@@ -12,7 +12,7 @@ import { BAD_MODEL, crowdId, IDS, repoOf, world } from "../../support/dashboard-
 const NOW = Date.parse("2026-12-18T15:00:00Z");
 // The daemon's views of w now: echo's read failed, so it shows its last one, stale.
 const viewsOf = (w) => w.state.members.map((m, i) => {
-	const loop = w.state.loops[m.path.split("/").pop()];
+	const loop = w.state.loops[w.nameOf(m.id)];
 	return projectView({ instance: "i1", member: m, order: i, loop, repo: repoOf(m.name, m.path, loop, NOW), readError: m.name === "echo" ? "can't read echo: kata list failed" : null, receipts: [] }, 1, NOW, "/home");
 });
 const byName = (views) => Object.fromEntries(views.map((v) => [v.settings.name, v]));
