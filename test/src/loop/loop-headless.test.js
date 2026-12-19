@@ -4,9 +4,11 @@
 import { afterAll, describe, expect } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { startLoop as startMain } from "../../../src/loop/loop.ts";
+import { readScopes } from "../../../src/loop/scopes.ts";
 import { stateDir } from "../../../src/runtime/platform.ts";
 import { fixture, startLoop } from "../../support/loop-harness.js";
-import { cleanup, exited, concurrent as test, waitFor } from "../../support/loop-fixture.js";
+import { cleanup, exited, concurrent as test, setKata, waitFor, within } from "../../support/loop-fixture.js";
 
 afterAll(() => cleanup());
 
@@ -70,4 +72,54 @@ describe("headless host", () => {
 		expect(loop.err.trim()).toBe("No Run started: this project's saved host is tern, whose sessions open in a Tern session: pass --session <name> to run it there, or --host headless.");
 		expect([existsSync(join(fx.state, "loop.lock")), existsSync(join(fx.state, "scopes")), existsSync(join(fx.state, "start-error.json"))]).toEqual([false, false, false]);
 	}, 30_000);
+
+	// `roundhouse run <args>` with neither --session nor --host (as the CLI and the Project view start a Run) while loop runs,
+	// in this process: its SIGUSR2 reaches that loop. run: its commands (the fixture's by default).
+	async function bareRun(fx, loop, args, { platform = "darwin", run = fx.loopRun } = {}) {
+		const out = [], err = [];
+		const h = startMain({ argv: ["run", ...args], cwd: fx.repo, env: fx.env, run, spawn: fx.loopSpawn, clock: fx.clock, exit: () => {}, platform,
+			kill: (pid, signal) => loop.handle.signal(signal), stdout: (t) => out.push(String(t)), stderr: (t) => err.push(String(t?.stack ?? t)) });
+		const code = await fx.track(within(h.exited, 15_000, `run ${args.join(" ")}`));
+		return { code, out: out.join("\n"), err: err.join("\n") };
+	}
+	// A Tern loop (run --session pane) holding g1 in its one slot, g2 ready beside it.
+	async function ternLoop(saved) {
+		const fx = await fixture({});
+		savedHost(fx, saved);
+		setKata(fx, (s) => { s.issues.g2 = { ...s.issues.g1, short_id: "g2", title: "Issue two", priority: 3 }; });
+		writeFileSync(fx.f("linger-g1"), "");
+		const loop = startLoop(fx, ["--slots", "1"]);
+		await waitFor(fx, "g1 in the Tern loop's slot", () => existsSync(fx.f("omp-g1.started")));
+		return { fx, loop, run: String(JSON.parse(readFileSync(join(fx.state, "loop.lock/owner.json"), "utf8")).run) };
+	}
+	const detach = async (fx, loop) => { loop.p.kill("SIGUSR1"); expect(await exited(fx, loop, "the loop to detach")).toBe(0); };
+
+	for (const [what, saved, platform] of [["a saved tern host", "tern", "darwin"], ["no headless helper (off macOS)", null, "linux"]]) {
+		test(`a Run with neither --session nor --host goes to the running Tern loop with ${what}: no other host's prerequisite is asked`, async () => {
+			const { fx, loop, run } = await ternLoop(saved);
+			const r = await bareRun(fx, loop, ["--issue", "g2", "--owner", run], { platform });
+			expect(r).toMatchObject({ code: 0, out: expect.stringContaining(`Handed to loop ${process.pid}: it runs in none of its slots.`) });
+			expect(r.err).toBe("");
+			expect(readScopes(fx.state).scopes.map((s) => s.issue)).toEqual(["g2"]);
+			expect(JSON.parse(readFileSync(join(fx.state, "loop.lock/owner.json"), "utf8"))).toMatchObject({ host: "tern", pid: process.pid }); // the same owner: none competes
+			await detach(fx, loop);
+		}, 60_000);
+	}
+
+	test("a Run decided under another loop, one whose loop changed while it started, or one naming another host than the running loop's is refused, nothing saved", async () => {
+		const { fx, loop, run } = await ternLoop(null);
+		const none = async (r, text) => { expect(r).toMatchObject({ code: 1, err: expect.stringContaining(text) }); expect(readScopes(fx.state).scopes).toEqual([]); };
+		// confirmed in the Project view while no loop ran, or under a loop that has been replaced since
+		await none(await bareRun(fx, loop, ["--issue", "g2", "--owner", "none"]), `No Run started: the repo's loop changed since (you saw no loop; loop run ${run} runs now): read it again.`);
+		await none(await bareRun(fx, loop, ["--issue", "g2", "--owner", String(Number(run) + 1)]), "the repo's loop changed since");
+		// the loop exits between the Run's first read of it and the hand-off: refused, never a second owner started on headless
+		let ps = 0;
+		const gone = (cmd, o) => (cmd[0] === "ps" && ++ps > 1 ? Promise.resolve({ code: 1, signal: null, out: "", err: "", timedOut: false }) : fx.loopRun(cmd, o));
+		await none(await bareRun(fx, loop, ["--issue", "g2"], { run: gone, platform: "linux" }), `No Run started: the repo's loop changed while the Run was being started (loop ${process.pid} then, no loop now): start it again.`);
+		// an explicit host that isn't the running loop's: never switched
+		const h = await bareRun(fx, loop, ["--host", "headless", "--issue", "g2"]);
+		await none(h, `No Run started: loop ${process.pid} runs this repo on host tern, not headless`);
+		expect(existsSync(join(fx.state, "start-error.json"))).toBe(false);
+		await detach(fx, loop);
+	}, 60_000);
 });

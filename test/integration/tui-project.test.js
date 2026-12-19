@@ -27,7 +27,8 @@ afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = 
 // working beside the three regular ones) and three requests wait on you, as tower reads them from `status --json` and
 // `roundhouse waiting`: n601's question under a hold since replaced, w4's question already answered (kata no longer has
 // it waiting) and kn1's proposal whose patch changed since. The temp checkout has an identity but no loop running.
-async function world({ work = false } = {}) {
+// stopped: the status read says no loop runs either.
+async function world({ work = false, stopped = false } = {}) {
 	const home = mkdtempSync("/tmp/rh-tuip-"), repo = join(home, "ballast"), bin = join(home, "bin");
 	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
 	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
@@ -58,7 +59,7 @@ async function world({ work = false } = {}) {
 		status: { ...r.status, run: 171, boost: { slots: 3, starts: [{ id: "w1", role: "generator" }], waits: [], plan: "fedcba9876543210" },
 			active: [...r.status.active, { runId: "r4", id: "w3", role: "generator", title: "w3", state: "running", start: NOW - 60_000, tab: "10", scope: "r1a" }],
 			runs: [{ id: "r1a", kind: "issue", issue: "w3", revision: 2, paused: false, stopping: false, models: { generator: null, evaluator: null }, plan: { base: "main" } }] } };
-	const read = () => { const r = extra(ballastRepo(issueTree)); return { ...r, issues: r.issues.filter((i) => !gone.has(i.id)) }; };
+	const read = () => { const r = extra(ballastRepo(issueTree)); return { ...r, issues: r.issues.filter((i) => !gone.has(i.id)), ...(stopped && { status: { ...r.status, running: false, active: [] } }) }; };
 	const views = makeViews({
 		instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000,
 		list: async () => ({ revision: 1, projects }),
@@ -535,12 +536,33 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send("R");
 		await t.waitFor("Start an epic Run of win");
 		await t.send(KEY.enter);
-		await t.waitFor("No Run started:"); // past the checkout, the loop's own check of win in ballast (the fake kata answers no ready list)
+		await t.waitFor("No Run started:"); // past the checkout, the loop's own check: the Run was confirmed under loop run 171, and no loop runs now
+		expect(dialog()).toContain("therepo'sloopchangedsince(yousawlooprun171;nolooprunsnow)");
 		expect(dialog()).not.toContain("itscheckoutmovedorwasreplaced");
 		expect(existsSync(join(w.state, "scopes"))).toBe(false);
 		expect(w.kata.read().writes).toEqual([]);
 		await close();
 		await t.send("q");
 		expect(await t.exited).toBe(0);
+	}, 60_000);
+
+	test("with no loop running and a saved tern host, R says why before anything is sent; with headless saved the Run dialog opens", async () => {
+		const w = await world({ stopped: true });
+		await w.member({ host: "tern" });
+		const t = await w.open(140, 42);
+		await t.waitFor("[1 Issues]");
+		await t.send("R");
+		await t.waitFor("its saved host is tern");
+		shot(t, "wide-run-saved-tern");
+		expect(t.screen()).not.toContain("Start an epic Run of win");
+		expect(existsSync(join(w.state, "scopes"))).toBe(false);
+		await w.member({ host: "headless" });
+		let opened = false; // the view's next push carries the new host: R once it has arrived
+		for (let i = 0; i < 10 && !opened; i++) { await t.send("R"); opened = await t.waitFor("Start an epic Run of win", 1_000).then(() => true, () => false); }
+		expect(opened).toBe(true);
+		await t.send(KEY.esc);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(w.kata.read().writes).toEqual([]);
 	}, 60_000);
 });

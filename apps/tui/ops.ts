@@ -46,7 +46,8 @@ export const launchDetached = (spawn: SpawnFn = nodeSpawn): Launch => (cmd, { cw
 	return promise;
 };
 
-export interface RunStart { issue: string; epic: boolean; workers: number; generator: string | null; evaluator: string | null }
+// owner: the loop the dialog was opened under (--owner: the CLI refuses the Run if another runs now), null when it names no run
+export interface RunStart { issue: string; epic: boolean; workers: number; generator: string | null; evaluator: string | null; owner: string | null }
 export type RunOp = "pause" | "resume" | "workers" | "stop";
 
 export interface Rel { id: string; title: string | null; open: boolean }
@@ -195,7 +196,7 @@ export function issueOps({ run, cwd, project, env, bin, launch = launchDetached(
 		link: (op, blocker, dependent) => done([dependent, "blocked-by", op, blocker]),
 		publication: (id, rev, changes) => done([id, "publication", "--rev", rev, ...Object.entries(FLAGS).flatMap(([k, flag]) => { const v = changes[k as keyof typeof FLAGS]; return v === undefined ? [] : [flag, v]; })]),
 		runStart: (r) => launch([bin, "run", r.epic ? "--epic" : "--issue", r.issue, ...(r.epic ? ["--workers", String(r.workers)] : []),
-			...(r.generator ? ["--generator-model", r.generator] : []), ...(r.evaluator ? ["--evaluator-model", r.evaluator] : []), "--checkout", project], { cwd, env }),
+			...(r.generator ? ["--generator-model", r.generator] : []), ...(r.evaluator ? ["--evaluator-model", r.evaluator] : []), ...(r.owner !== null ? ["--owner", r.owner] : []), "--checkout", project], { cwd, env }),
 		runControl: (id, op, revision, owner, workers) => cli(["--run", id, ...(op === "stop" ? ["--stop", "--confirm"] : op === "workers" ? ["--workers", String(workers)] : [`--${op}`]),
 			"--revision", String(revision), "--owner", owner, "--checkout", project]),
 		// the loop answers a boost in its next admission: the command waits up to a minute for it

@@ -35,7 +35,11 @@ describe("Queue and Runs", () => {
 		// scheduling off: no loop runs, and a control is saved for the next loop under --owner none
 		expect(runNow(issues({ runs: { ...issues().runs, owner: "none" } }), "e1")).toMatchObject({ owner: "none" });
 		expect(runNow(issues({ runs: { ...issues().runs, owner: null } }), "e1")).toEqual({ why: expect.stringContaining("predates Run controls") });
-		expect(runNow(issues(), "b2")).toEqual({ epic: false, open: 1, models: ["m-fast"] });
+		expect(runNow(issues(), "b2")).toEqual({ epic: false, open: 1, models: ["m-fast"], owner: "171" });
+		// a saved tern host: a running loop takes the Run on its own host; with none running it is said before anything is sent
+		expect(runNow(issues(), "b2", "tern")).toMatchObject({ owner: "171" });
+		expect(runNow(issues({ runs: { ...issues().runs, owner: "none" } }), "b2", "headless")).toMatchObject({ owner: "none" });
+		expect(runNow(issues({ runs: { ...issues().runs, owner: "none" } }), "b2", "tern")).toEqual({ why: expect.stringContaining("No loop runs this project and its saved host is tern") });
 		expect(runNow(issues(), "a1")).toEqual({ why: "It is part of the Run of e1: R on that issue controls it." });
 		expect(runNow(issues(), "c3")).toEqual({ why: expect.stringContaining("can't start a Run now") });
 	});
@@ -91,7 +95,8 @@ describe("the commands the dialogs run", () => {
 		await w.ops.reply("q1", "Old", "h1");
 		await w.ops.approve("p1", "d1", null);
 		await w.ops.approve("p1", "d1", "too wide");
-		await w.ops.runStart({ issue: "e1", epic: true, workers: 2, generator: "m-fast", evaluator: null });
+		await w.ops.runStart({ issue: "e1", epic: true, workers: 2, generator: "m-fast", evaluator: null, owner: "171" });
+		await w.ops.runStart({ issue: "b2", epic: false, workers: 1, generator: null, evaluator: null, owner: null });
 		expect(w.calls.map((c) => c.cmd)).toEqual([
 			["--run", "R1", "--pause", "--revision", "3", "--owner", "171", "--checkout", "P1"],
 			["--run", "R1", "--stop", "--confirm", "--revision", "3", "--owner", "none", "--checkout", "P1"],
@@ -100,7 +105,7 @@ describe("the commands the dialogs run", () => {
 			["approve", "p1", "--patch", "d1", "--checkout", "P1"],
 			["approve", "p1", "--reject", "-m", "too wide", "--patch", "d1", "--checkout", "P1"],
 		]);
-		expect(w.launched).toEqual([["run", "--epic", "e1", "--workers", "2", "--generator-model", "m-fast", "--checkout", "P1"]]);
+		expect(w.launched).toEqual([["run", "--epic", "e1", "--workers", "2", "--generator-model", "m-fast", "--owner", "171", "--checkout", "P1"], ["run", "--issue", "b2", "--checkout", "P1"]]);
 		expect(await world(1, "", "No slots added: the plan changed.").ops.boost("batch", "b2", "p", "171", null)).toEqual({ ok: false, error: "No slots added: the plan changed." });
 	});
 

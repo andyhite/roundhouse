@@ -61,14 +61,18 @@ export function runBlocks(iv: ShellIssues | null, issue: string): Block[] {
 }
 
 // What R does on issue: the active Run's controls under the loop's owner token, else the Run it may start, else why not.
-export function runNow(iv: ShellIssues | null, issue: string): RunNow {
+// host: the project's saved host. With no loop running a Run starts the project's loop, and a saved tern needs a Tern
+// session this view can't name: said before anything is sent, never run on another host.
+export function runNow(iv: ShellIssues | null, issue: string, host: string | null = null): RunNow {
 	const runs = iv?.runs;
 	if (!runs) return { why: "This project's Runs aren't read yet." };
 	const r = runs.active.find((x) => x.issue === issue);
 	if (r) return runs.owner === null ? { why: "Its loop predates Run controls: stop and start it to control this Run." }
 		: { run: r.id, epic: r.kind === "epic", revision: r.revision, owner: runs.owner, paused: r.state === "paused", workers: r.workers };
 	const o = runs.offers[issue];
-	if (o) return { epic: o.kind === "epic", open: o.open, models: runs.models };
+	if (o) return runs.owner === "none" && host === "tern"
+		? { why: "No loop runs this project and its saved host is tern, whose sessions open in a Tern session: start its loop to hand the Run to it, or save headless as its host (roundhouse projects set <project> --host headless)." }
+		: { epic: o.kind === "epic", open: o.open, models: runs.models, owner: runs.owner };
 	const inside = runs.active.find((x) => iv?.rows.find((y) => y.issue === issue)?.path?.includes(x.issue));
 	return { why: inside ? `It is part of the Run of ${inside.issue}: R on that issue controls it.` : "It can't start a Run now: only an open, ready, unowned issue (or a parent with open work) that waits on no one and is in no other Run can." };
 }

@@ -245,8 +245,8 @@ export function startLoop({ argv, cwd = process.cwd(), env = process.env, run = 
 	}) as Promise<void>;
 	return handle;
 }
-// What the loop reads of loop.lock/owner.json: its pid, the run it is (a ms timestamp), the token that says the lock is its own, its slot count.
-interface Owner extends LoopOwner { token?: unknown; slots?: unknown }
+// What the loop reads of loop.lock/owner.json: its pid, the run it is (a ms timestamp), the token that says the lock is its own, its slot count, its host.
+interface Owner extends LoopOwner { token?: unknown; slots?: unknown; host?: unknown }
 const ownerOf = (v: unknown): Owner | null => (isObject(v) && typeof v.pid === "number" ? { ...v, pid: v.pid } : null);
 type Shown = Awaited<ReturnType<ShowIssue>>;
 type Submitted = NonNullable<ReturnType<typeof submittedWork>>;
@@ -499,16 +499,26 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	if (!isRun && !args.boost) { stderr(paneless); quit(2); } // bin/roundhouse refuses this before it gets here; --boost is a control, below
 	// Only doctor and init checked the Bun version; an old Bun starts the loop into the subprocess-wait bug the minimum exists for.
 	{ const old = bunProblem(bun); if (old) fail(`${old.text} ${old.next} Nothing was claimed.`); }
-	// run --issue|--epic with neither --session nor --host (parsed as headless): the host is the project's saved preference, else
-	// headless, the CLI's own. A saved tern needs the Tern session its tabs open in, which only --session names: refused, never
-	// run on another host instead.
-	if (args.issue && !args.session && !args.hostGiven) {
+	// run --issue|--epic: a loop that already runs this repo takes the Run on its own host, so the prerequisites of another host
+	// (a saved tern's --session, the headless helper) are never asked of it. ownerCheck refuses one decided under another loop
+	// (--owner) and one whose explicit --host or --session names another host than the running loop's: never run there instead.
+	const ownerToken = (o: Owner | null) => (o ? String(o.run ?? "") : "none");
+	const ownerCheck = (o: Owner | null) => {
+		if (args.owner !== null && args.owner !== ownerToken(o)) refuse(`No Run started: the repo's loop changed since (you saw ${args.owner === "none" ? "no loop" : `loop run ${args.owner}`}; ${o ? `loop run ${ownerToken(o)} runs now` : "no loop runs now"}): read it again.`);
+		if (o && (args.hostGiven || args.session) && typeof o.host === "string" && o.host !== args.host) refuse(`No Run started: loop ${o.pid} runs this repo on host ${o.host}, not ${args.host}, and a Run goes to the loop that runs: leave out --host and --session to hand it to that loop, or stop it first.`);
+	};
+	const runOwner = args.issue ? await liveOwner() : null;
+	if (args.issue) ownerCheck(runOwner);
+	// run --issue|--epic with no loop running and neither --session nor --host (parsed as headless): the host is the project's
+	// saved preference, else headless, the CLI's own. A saved tern needs the Tern session its tabs open in, which only --session
+	// names: refused, never run on another host instead.
+	if (args.issue && !runOwner && !args.session && !args.hostGiven) {
 		let saved: string | null = null;
 		try { saved = readRegistry(env, platform).projects.find((p) => p.id === st.id)?.host ?? null; } catch (e) { refuse(`No Run started: can't read the project registry for this project's saved host (${messageOf(e)}): pass --host headless or --session <name>.`); }
 		if (saved === "tern") refuse("No Run started: this project's saved host is tern, whose sessions open in a Tern session: pass --session <name> to run it there, or --host headless.");
 	}
 	// The headless host needs its compiled process helper (macOS only): learned before anything is claimed.
-	if (args.host === "headless") try { ensureHelper(env, platform); } catch (e) { fail(`${messageOf(e)} Nothing was claimed.`); }
+	if (args.host === "headless" && !runOwner) try { ensureHelper(env, platform); } catch (e) { fail(`${messageOf(e)} Nothing was claimed.`); }
 
 	const { config, sources } = (() => { try { return readConfig(root, env); } catch (e) { return fail(messageOf(e)); } })();
 	// Before anything is claimed: main must hold the config its checks and merges read (trunkRefusal in src/projects/setup.ts).
@@ -603,8 +613,12 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 
 	}
 	if (args.issue) {
-		// A loop already owns this repo: the Run is handed to it (it reads the scopes each round; SIGUSR2 makes that now).
+		// A loop already owns this repo: the Run is handed to it (it reads the scopes each round; SIGUSR2 makes that now),
+		// checked again. One that exited or changed since the read above, which spared this start another host's
+		// prerequisites, refuses it; one that started since takes it, as the read above would have.
 		const owner = await liveOwner();
+		if (runOwner && (ownerToken(owner) !== ownerToken(runOwner) || owner?.pid !== runOwner.pid)) refuse(`No Run started: the repo's loop changed while the Run was being started (loop ${runOwner.pid} then, ${owner ? `loop ${owner.pid}` : "no loop"} now): start it again.`);
+		ownerCheck(owner);
 		if (owner) {
 			const board = readJsonSafe(join(lockDir, "board.json"), null);
 			if (isObject(board) && board.draining) refuse(`No Run started: loop ${owner.pid} is draining. Start the Run once it has exited.`);

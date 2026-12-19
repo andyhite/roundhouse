@@ -36,7 +36,7 @@ export type Dialog = { busy: number | null; error: string | null } & (
 	| { kind: "unlink"; pairs: [string, string][]; pick: number }
 	| { kind: "pub"; issue: string; rev: string; draft: Record<string, string>; field: number }
 	// Start a Run: models are the choices beside the project's routing (null), max an epic's workers
-	| { kind: "run"; issue: string; epic: boolean; max: number; workers: number; models: string[]; generator: string | null; evaluator: string | null; field: number }
+	| { kind: "run"; issue: string; epic: boolean; max: number; workers: number; models: string[]; generator: string | null; evaluator: string | null; owner: string | null; field: number }
 	// a Run's controls, on the revision and loop owner shown; confirm: Stop asks first
 	| { kind: "runctl"; run: string; issue: string; revision: number; owner: string; epic: boolean; paused: boolean; workers: number; field: number; confirm: boolean }
 	| { kind: "boost"; plan: string; expect: string; owner: string; add: number; to: number; mode: "batch" | "keep"; field: number }
@@ -96,8 +96,8 @@ export function selected(page: Page, region: Region, keys: string[]): number {
 export const selectedKey = (page: Page, region: Region, keys: string[]): string | null => keys[selected(page, region, keys)] ?? null;
 
 // What the R key finds on an issue: its active Run's controls (owner: the loop's run, as --owner takes it), the Run it
-// may start (open: an epic's open work, its workers' ceiling), or why neither.
-export type RunNow = { run: string; epic: boolean; revision: number; owner: string; paused: boolean; workers: number } | { epic: boolean; open: number; models: string[] } | { why: string };
+// may start (open: an epic's open work, its workers' ceiling; owner: the loop it goes to, null when that loop names no run), or why neither.
+export type RunNow = { run: string; epic: boolean; revision: number; owner: string; paused: boolean; workers: number } | { epic: boolean; open: number; models: string[]; owner: string | null } | { why: string };
 // A request's answer: its issue, the question, hold and patch it is answered against, a structured question's options
 // (their answers), and its buttons in order (the inbox's, src/tower/needs.ts inboxAnswer: reject, approve, send) with
 // off: why Approve can't apply (no patch), else null.
@@ -143,7 +143,7 @@ export type Edit =
 	| { kind: "label"; sent: number; project: string; issue: string; op: "add" | "rm"; name: string }
 	| { kind: "link"; sent: number; project: string; op: "add" | "rm"; blocker: string; dependent: string }
 	| { kind: "pub"; sent: number; project: string; issue: string; rev: string; draft: Record<string, string> }
-	| { kind: "runStart"; sent: number; project: string; issue: string; epic: boolean; workers: number; generator: string | null; evaluator: string | null }
+	| { kind: "runStart"; sent: number; project: string; issue: string; epic: boolean; workers: number; generator: string | null; evaluator: string | null; owner: string | null }
 	| { kind: "runCtl"; sent: number; project: string; run: string; issue: string; op: RunOp; revision: number; owner: string; workers: number }
 	| { kind: "boost"; sent: number; project: string; mode: "batch" | "keep"; expect: string; plan: string; owner: string; to: number }
 	| { kind: "reply"; sent: number; project: string; need: string; issue: string; text: string; hold: string | null; rev: number }
@@ -312,7 +312,7 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 		const r = pc.run(issue);
 		if ("why" in r) return { nav: put({ ...page, notice: r.why }) };
 		if ("run" in r) return { nav: dialog({ kind: "runctl", issue, ...r, field: 0, confirm: false, ...fresh }) };
-		return { nav: dialog({ kind: "run", issue, epic: r.epic, max: Math.max(1, r.open), workers: 1, models: r.models, generator: null, evaluator: null, field: 0, ...fresh }) };
+		return { nav: dialog({ kind: "run", issue, epic: r.epic, max: Math.max(1, r.open), workers: 1, models: r.models, generator: null, evaluator: null, owner: r.owner, field: 0, ...fresh }) };
 	}
 	if (s === "b") {
 		const o = pc.boost();
@@ -484,7 +484,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (by && f === "workers") return setD({ workers: Math.max(1, Math.min(d.max, d.workers + by)), error: null });
 			if (by && (f === "generator" || f === "evaluator")) return setD({ [f]: cycle([null, ...d.models], d[f], by), error: null });
 			if (key.name !== "return") return { nav };
-			return send({ kind: "runStart", sent, project, issue: d.issue, epic: d.epic, workers: d.workers, generator: d.generator, evaluator: d.evaluator });
+			return send({ kind: "runStart", sent, project, issue: d.issue, epic: d.epic, workers: d.workers, generator: d.generator, evaluator: d.evaluator, owner: d.owner });
 		}
 		case "runctl": { // Pause or Resume, an epic's Workers, Stop… (which asks first: Stop Run or Cancel)
 			const fields = d.confirm ? ["stop", "cancel"] : [d.paused ? "resume" : "pause", ...(d.epic ? ["workers"] : []), "stop"], f = fields[d.field];

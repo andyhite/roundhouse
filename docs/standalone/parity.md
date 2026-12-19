@@ -41,7 +41,7 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Labels | `issue <id> label add\|rm`, `issue --labels` | None | Label chips |
 | Dependencies (Graph Link) | `issue <id> blocked-by add\|rm` | None | Link flow on the Graph |
 | Publication editor | `issue <id> publication --rev … [--integration] [--publish] [--auto-merge] [--branch]` | None | Edit beside the Publication summary |
-| Run issue / epic | `run [--session <name> \| --host headless] --issue <id>` or `--epic <id> [--workers N]`; models via flags. Without `--session` or `--host`: the saved host, else headless; a saved `tern` asks for `--session` (S17) | None | Run dialog: scope, workers, models, Publication |
+| Run issue / epic | `run [--session <name> \| --host headless] --issue <id>` or `--epic <id> [--workers N]`; models via flags. A running loop takes it on its own host (another explicit host is refused); with no loop: `--session` or `--host`, else the saved host, else headless; a saved `tern` asks for `--session` (S17). `--owner` refuses a Run decided under another loop | None | Run dialog: scope, workers, models, Publication |
 | Run controls | `roundhouse --run <id> --pause\|--resume\|--workers N\|--stop --confirm [--revision] [--owner]` | None | Manual Run dialog; Stop Run asks first |
 | Decisions: answer a question, unblock | `reply <id> [-m] [--hold] [--accept] [--budget]`; `waiting` | None | Answer… dialog; send only against the shown `hold` |
 | Decisions: proposals | `approve <id> --patch <sha256>`, `--reject -m`, `--show` | None | Approve… and Reject… name the patch digest |

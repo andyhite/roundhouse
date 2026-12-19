@@ -200,7 +200,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			},
 			comment: (k) => k.startsWith("c:"),
 			toggles: (k) => k.startsWith("criterion:"),
-			run: (i) => runNow(iv, i),
+			run: (i) => runNow(iv, i, viewOf(page.id)?.settings.host ?? null),
 			boost: () => { const b = iv?.boost; return b ? { plan: b.plan, expect: b.expect, owner: b.owner, add: b.add, to: b.to } : null; },
 			need: (id) => needNow(nv, id),
 		};

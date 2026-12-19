@@ -92,6 +92,8 @@ describe("args", () => {
 		expect(parseArgs(["run", "--issue", "a1"])).toMatchObject({ issue: "a1", host: "headless", hostGiven: false, session: null, foreground: false });
 		expect(parseArgs(["run", "--epic", "w1", "--workers", "2"])).toMatchObject({ issue: "w1", epic: true, workers: 2, host: "headless", hostGiven: false });
 		expect(parseArgs(["run", "--host", "headless", "--issue", "a1"])).toMatchObject({ host: "headless", hostGiven: true });
+		expect(parseArgs(["run", "--issue", "a1", "--owner", "17"])).toMatchObject({ issue: "a1", owner: "17" });
+		refused([[["run", "--session", "T", "--owner", "17"], "--owner goes with --run <run id>, --boost or run --issue|--epic"]]);
 	});
 	test("a Run's control: --run <id> with exactly one of --pause, --resume, --workers N or --stop --confirm; --revision and --owner only with it; --runs alone with run", () => {
 		expect(parseArgs(["--run", "ab12", "--workers", "3", "--revision", "2", "--owner", "none"])).toMatchObject({ runId: "ab12", workers: 3, revision: 2, owner: "none", epic: false });
@@ -105,7 +107,8 @@ describe("args", () => {
 			[["--run", "ab12", "--stop", "--now", "--confirm"], "a Run's stop always lets its sessions finish"],
 			[["--run", "Ab-1", "--pause"], "--run takes a Run's id"],
 			[["--run", "ab12", "--pause", "--owner", "x"], "--owner takes the loop's run"],
-			[["--pause", "--revision", "1"], "--confirm, --revision and --owner go with --run"],
+			[["--pause", "--revision", "1"], "--confirm and --revision go with --run"],
+			[["--pause", "--owner", "1"], "--owner goes with --run <run id>, --boost or run --issue|--epic"],
 			[["run", "--session", "T", "--run", "ab12", "--pause"], "--run is a control"],
 			[["run", "--session", "T", "--runs", "--issue", "a1"], "--runs runs the saved Runs alone"],
 			[["--runs"], "--runs goes with run"],

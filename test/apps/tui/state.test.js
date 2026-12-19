@@ -318,7 +318,7 @@ const NEEDS = {
 };
 const wctx = (over = {}, width = "wide") => {
 	const lists = { issues: ["i1", "i2", "i3"], queue: ["run:R1", "next:i2"], needs: Object.keys(NEEDS), detail: [] };
-	const project = { ...pctx().c.project, run: (i) => (i === "i1" ? RUN : i === "i2" ? { epic: false, open: 1, models: ["m-fast", "m-deep"] } : { why: "It can't start a Run now." }),
+	const project = { ...pctx().c.project, run: (i) => (i === "i1" ? RUN : i === "i2" ? { epic: false, open: 1, models: ["m-fast", "m-deep"], owner: "171" } : { why: "It can't start a Run now." }),
 		boost: () => ({ plan: "p1", expect: "i2,i3", owner: "171", add: 2, to: 4 }), need: (id) => NEEDS[id] ?? null, ...over };
 	const c = { width, keys: (r) => lists[r] ?? [], open: () => null, project };
 	const issueOf = { "run:R1": "i1", "next:i2": "i2", ...Object.fromEntries(Object.entries(NEEDS).map(([k, n]) => [k, n.issue])) };
@@ -344,7 +344,7 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		expect(top(nav).dialog).toMatchObject({ kind: "run", issue: "i2", epic: false, models: ["m-fast", "m-deep"] });
 		nav = go(nav, ["right"], p); // Generator: the first model
 		let out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "runStart", sent: out.effect.sent, project: "P", issue: "i2", epic: false, workers: 1, generator: "m-fast", evaluator: null });
+		expect(out.effect).toEqual({ kind: "runStart", sent: out.effect.sent, project: "P", issue: "i2", epic: false, workers: 1, generator: "m-fast", evaluator: null, owner: "171" });
 		nav = settled(out.nav, out.effect, { ok: false, error: "No Run started: i2 is waiting on you." });
 		expect([top(nav).dialog.error, top(nav).dialog.busy, top(nav).dialog.generator]).toEqual(["No Run started: i2 is waiting on you.", null, "m-fast"]);
 		out = press(nav, { name: "return" }, p.at(nav));
