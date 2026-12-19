@@ -308,6 +308,10 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		mkdirSync(other);
 		await w.repoOf(other, OTHER);
 		await w.member({ path: other });
+		// the path isn't drawn: an issue leaving in the next read shows the view has the new path before Enter sends
+		const before = t.line(" issues");
+		await w.drop("chk");
+		await t.waitFor(() => t.line(" issues") !== before);
 		await t.send(KEY.enter);
 		await t.waitFor("then try again. Nothing was read or changed."); // the CLI's refusal, wrapped in the dialog
 		expect(t.screen()).toContain(`/other is project ${OTHER.slice(0, 14)}`);
