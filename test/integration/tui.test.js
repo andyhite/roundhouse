@@ -174,10 +174,10 @@ describe("roundhouse dashboard and project in a terminal", () => {
 // (empty) folders; the registry's writes are fakes that change its list (projects.move) and refresh every client. hold(name)
 // keeps a start's preview in that checkout waiting (its dry run's first git call, through a git on the clients' PATH)
 // until release(name).
-async function fleet({ empty = false } = {}) {
+async function fleet({ empty = false, crowd = 0 } = {}) {
 	const home = mkdtempSync("/tmp/rh-tui-dash-");
 	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
-	const fx = dashWorld(join(home, "co"), { empty });
+	const fx = dashWorld(join(home, "co"), { empty, crowd });
 	for (const m of fx.state.members) mkdirSync(m.path, { recursive: true });
 	mkdirSync(join(home, "bin"));
 	writeFileSync(join(home, "bin/git"), `#!/bin/sh\nwhile [ -e "${home}/hold-$(basename "$(pwd)")" ]; do sleep 0.05; done\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
@@ -305,15 +305,66 @@ describe("the Dashboard operates every project", () => {
 		w.fx.act("start", w.fx.state.members.find((m) => m.name === "delta").id); // delta is started elsewhere meanwhile
 		await t.send(KEY.enter);
 		await t.waitFor("Start all: results");
-		expect(t.screen()).toContain("charlie: started");
-		expect(t.screen()).toMatch(/delta: not started: the view of delta this start was taken from isn't current/);
-		expect(t.screen()).toContain("echo: started");
+		expect(t.screen()).toContain("charlie (cccccccc): started");
+		expect(t.screen().replace(/[\s│]/g, "")).toContain("delta(dddddddd):notstarted:theviewofdeltathisstartwastakenfromisn'tcurrent"); // wrapped in the sheet
+		expect(t.screen()).toContain("echo (eeeeeeee): started");
 		shot(t, "bulk-results");
 		expect(w.fx.state.acts).toEqual([["start", "charlie"], ["start", "echo"]]);
 		await t.send(KEY.enter); // Close
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 30_000);
+
+	test("All loops at 80×24 with 30 projects: every target and the results scroll into view, Confirm and Cancel stay through resizes; Esc acts on none, a refusal near the end is named", async () => {
+		const w = await fleet({ crowd: 30 }), t = await w.open({ cols: 80, rows: 24 });
+		const KEYS = { pgdn: "\x1b[6~", home: "\x1b[H", end: "\x1b[F" };
+		const controls = () => expect([t.line("Start all (30)") !== "", t.line("Cancel") !== "", /\d+–\d+ of 31 · PgUp PgDn Home End scroll/.test(t.screen())]).toEqual([true, true, true]);
+		const preview = async () => {
+			await t.waitFor("30 projects");
+			await t.send("A");
+			await t.waitFor("Start all (30)");
+			await t.send(KEY.enter);
+			await t.waitFor("Start all: exactly these 30?");
+		};
+		await preview();
+		controls();
+		expect(t.screen()).toContain("crowd 00 (00000000) · on host tern, 1 slot");
+		expect(t.screen()).toContain("twin (00000003) · /tmp/"); // a shared name: told apart by id and checkout
+		shot(t, "crowd-preview-top");
+		const seen = new Set();
+		for (let i = 0; i < 3; i++) { for (const l of t.screen().split("\n")) seen.add(l.match(/(crowd \d\d|twin) \(\d{8}\)/)?.[0]); await t.send(KEYS.pgdn); }
+		await t.waitFor("crowd 29 (00000029) · on host headless, 2 slots");
+		for (const l of t.screen().split("\n")) seen.add(l.match(/(crowd \d\d|twin) \(\d{8}\)/)?.[0]);
+		expect(seen.size - 1).toBe(29); // every target but the long-named one (its name wraps) read by paging; undefined counted once
+		controls();
+		shot(t, "crowd-preview-end");
+		await t.resize(130, 36);
+		await t.waitFor((s) => s.includes("130×36") && s.includes("crowd 29 (00000029)"));
+		expect([t.line("Start all (30)") !== "", t.line("Cancel") !== ""]).toEqual([true, true]);
+		await t.resize(80, 24);
+		await t.waitFor((s) => s.includes("80×24") && s.includes("crowd 29 (00000029)"));
+		controls();
+		await t.send(KEYS.home);
+		await t.waitFor("crowd 00 (00000000)");
+		await t.send(KEY.esc);
+		await t.waitFor((s) => !s.includes("exactly these 30"));
+		expect(w.fx.state.acts).toEqual([]); // cancelled: nothing acted on
+		await preview();
+		w.fx.act("start", w.fx.state.members[28].id); // crowd 28, near the end, is started elsewhere meanwhile
+		await t.send(KEY.enter);
+		await t.waitFor("Start all: results, 29 of 30 started", 20_000);
+		expect(t.screen()).toContain("Not started (1): crowd 28 (00000028)"); // named as the results open
+		expect(t.line("Close")).not.toBe("");
+		await t.send(KEYS.end);
+		await t.waitFor(/crowd 28 \(00000028\): not started: the view of crowd 28/);
+		expect(t.line("Close")).not.toBe("");
+		shot(t, "crowd-results-end");
+		expect(w.fx.state.acts.length).toBe(29);
+		expect(w.fx.state.acts.some(([, k]) => k === "c28")).toBe(false);
+		await t.send(KEY.enter); // Close
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 45_000);
 
 	test("Set up stays bound to its project: a checkout replaced while the form is open is refused untouched, the check kept; set up where it is now", async () => {
 		const home = mkdtempSync("/tmp/rh-tui-setup-"), bin = join(home, "bin"), ID = "ffffffff-6666-4666-8666-666666666666";

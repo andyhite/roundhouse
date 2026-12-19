@@ -25,7 +25,7 @@ import type { ShellNeeds } from "../../src/tower/needs.ts";
 import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
-import { activityRows, allDialog, cellsOf, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, rowsOf, sessionLine, type Dialog as DashDialog, type Op } from "./dashboard.ts";
+import { activityRows, allDialog, cellsOf, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
@@ -47,8 +47,8 @@ const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060",
 
 export const KEYS = [
 	["↑ ↓  j k", "move the selection; in the inspector, its items, then scroll"],
-	["PgUp PgDn", "move by ten; in the inspector, scroll a page"],
-	["Home End", "first, last; in the inspector, top, bottom"],
+	["PgUp PgDn", "move by ten; in the inspector or a dialog, scroll a page"],
+	["Home End", "first, last; in the inspector or a dialog, top, bottom"],
 	["Tab", "next region (Shift-Tab: the previous one)"],
 	["Enter", "open the selected project, session or request; inspect the issue"],
 	["Esc", "back: a dialog, the inspector, a Project"],
@@ -228,6 +228,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				return moveWhy(views(), v.id, delta, d.sort) ?? moveOp(views(), v, delta);
 			},
 			finds: (q) => found(views(), q).map(({ v, f }) => ({ id: v.id, issue: f.kind === "session" || f.kind === "issue" ? f.issue ?? null : null })),
+			sheet,
 			...(p ? { project: p.pc } : {}),
 		};
 	};
@@ -366,26 +367,21 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		return () => { if (chosen) sc.scrollChildIntoView(chosen); n(); a(); };
 	}
 
-	// The open dialog, over the page: its lines, then its choices (the selected one marked; a disabled one muted, with
-	// why) or its input (and Find's results).
+	// The open dialog, over the page, as sheetOf lays it out: its lines (scrolled), then its choices (the selected one
+	// marked; a disabled one muted, with why) or its input (and Find's results), then the keys.
+	const sheet = (d: DashDialog) => sheetOf(d, d.kind === "input" && d.purpose === "find" ? found(views(), d.text).slice(0, 12).map(({ f }) => `${f.label} · ${f.detail}`) : [], r.width, r.height);
 	function dashDialogBox(d: DashDialog): BoxRenderable {
-		const w = Math.min(84, r.width - 4), iw = w - 4;
-		const lines: [string, Record<string, unknown>][] = d.lines.map((l) => [l, { fg: C.muted }]);
-		if (d.kind === "choices") d.choices.forEach((c, i) => lines.push([`${i === d.at ? "▌" : " "}${fit(`${c.label}${c.enabled ? "" : ` — ${c.why ?? "not available now"}`}`, iw - 1)}`, { ...(c.enabled ? {} : { fg: C.muted }), ...(i === d.at ? { bg: C.sel } : {}) }]));
-		else {
-			lines.push([`> ${fit(d.text, iw - 3)}▏`, { bg: C.selDim }]);
-			if (d.purpose === "find") {
-				const hits = found(views(), d.text).slice(0, 12);
-				if (!hits.length) lines.push([d.text ? "Nothing matches." : "Type to find a project, session, queued or held issue.", { fg: C.muted }]);
-				hits.forEach(({ f }, i) => lines.push([`${i === d.at ? "▌" : " "}${fit(`${f.label} · ${f.detail}`, iw - 1)}`, i === d.at ? { bg: C.sel } : {}]));
-			}
-		}
-		const h = Math.min(r.height - 2, lines.reduce((n, [l]) => n + Math.max(1, Math.ceil(Bun.stringWidth(l) / iw)), 0) + 3);
-		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.max(1, Math.floor((r.height - h) / 2)), width: w, height: h, border: true, borderColor: C.accent,
-			backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${fit(d.title, w - 6)} ` });
-		for (const [l, o] of lines) sheet.add(wrapped(l, o));
-		sheet.add(text(d.kind === "choices" ? "↑↓ choose · Enter · Esc closes" : d.purpose === "find" ? "type · ↑↓ choose · Enter opens · Esc closes" : "type or paste · Enter · Esc closes", { fg: C.muted }));
-		return sheet;
+		const s = sheet(d);
+		const sheetBox = box({ position: "absolute", left: Math.floor((r.width - s.w) / 2), top: Math.max(1, Math.floor((r.height - s.h) / 2)), width: s.w, height: s.h, border: true, borderColor: C.accent,
+			backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${fit(d.title, s.w - 6)} ` });
+		for (const l of s.body) sheetBox.add(text(l, { fg: C.muted }));
+		s.controls.forEach((rows, i) => {
+			const on = d.kind === "choices" ? i === d.at : i > 0 && i - 1 === d.at && d.purpose === "find";
+			const style = d.kind === "choices" ? { ...(d.choices[i]?.enabled === false ? { fg: C.muted } : {}), ...(on ? { bg: C.sel } : {}) } : i === 0 ? { bg: C.selDim } : on ? { bg: C.sel } : {};
+			rows.forEach((l, j) => sheetBox.add(text(d.kind === "choices" || i > 0 ? `${on && j === 0 ? "▌" : " "}${l}` : l, style)));
+		});
+		sheetBox.add(text(fit(s.hint, s.iw), { fg: C.muted }));
+		return sheetBox;
 	}
 
 	// One issue as a list row in w cells: indent, fold glyph, title, then its state and priority in fixed columns.

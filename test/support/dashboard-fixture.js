@@ -35,11 +35,21 @@ export function repoOf(name, path, loop, now) {
 	return { dir: path, name, listed: true, status, error: null, waiting, feed };
 }
 
-// A mutable world of the five (or none: empty), rooted at root (each checkout root/<name>).
-export function world(root, { empty = false } = {}) {
-	const names = empty ? [] : ["alpha", "bravo", "charlie", "delta", "echo"];
-	const state = { revision: 1, members: names.map((n) => member(n, `${root}/${n}`)), loops: loops(), acts: [] };
-	const nameOf = (id) => Object.keys(IDS).find((n) => IDS[n] === id);
+// The crowd: n stopped projects for the bulk dialogs at 80×24, their names long (one wraps a line) and two shared
+// ("twin": told apart by id and checkout), on both hosts and several slot counts.
+export const crowdId = (i) => `${String(i).padStart(8, "0")}-cccc-4ccc-8ccc-cccccccccccc`;
+function crowdOf(root, n) {
+	const name = (i) => (i === 3 || i === 27 ? "twin" : i === 5 ? "a project with a deliberately long name that wraps across the dialog's width on a narrow screen" : `crowd ${String(i).padStart(2, "0")}`);
+	const members = Array.from({ length: n }, (_, i) => ({ id: crowdId(i), name: name(i), slots: 1 + (i % 4), host: i % 3 ? "headless" : "tern", added: "x", shown: name(i), path: `${root}/c${i}`, status: "ok", why: null, intent: null }));
+	return { members, loops: Object.fromEntries(members.map((m) => [m.path.split("/").pop(), loops().charlie])) };
+}
+
+// A mutable world of the five (or none: empty; or crowd stopped projects), rooted at root (each checkout root/<name>).
+export function world(root, { empty = false, crowd = 0 } = {}) {
+	const names = empty || crowd ? [] : ["alpha", "bravo", "charlie", "delta", "echo"];
+	const many = crowdOf(root, crowd);
+	const state = { revision: 1, members: [...names.map((n) => member(n, `${root}/${n}`)), ...many.members], loops: { ...(crowd ? {} : loops()), ...many.loops }, acts: [] };
+	const nameOf = (id) => state.members.find((m) => m.id === id)?.path.split("/").pop();
 	const act = (kind, id) => {
 		const l = state.loops[nameOf(id)], d = l.desired;
 		Object.assign(d, { revision: d.revision + 1 });

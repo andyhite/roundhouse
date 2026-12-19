@@ -3,15 +3,16 @@
 // Find, the actions menu as each view's own availability says, bulk targets with their basis, and the dialogs' keys.
 import { describe, expect, test } from "bun:test";
 import { runOp } from "../../../apps/tui/actions.ts";
-import { activityRows, allDialog, cellsOf, failureOf, footerOf, found, menuOf, moveWhy, rowsOf, sessionLine, startDialog } from "../../../apps/tui/dashboard.ts";
+import { activityRows, allDialog, cellsOf, failureOf, footerOf, found, menuOf, moveWhy, resultsDialog, rowsOf, sessionLine, sheetOf, startDialog } from "../../../apps/tui/dashboard.ts";
 import { dashboard, press, start, top } from "../../../apps/tui/state.ts";
+import { wrap } from "../../../apps/tui/text.ts";
 import { projectView } from "../../../src/views/model.ts";
-import { BAD_MODEL, IDS, repoOf, world } from "../../support/dashboard-fixture.js";
+import { BAD_MODEL, crowdId, IDS, repoOf, world } from "../../support/dashboard-fixture.js";
 
 const NOW = Date.parse("2026-12-18T15:00:00Z");
 // The daemon's views of w now: echo's read failed, so it shows its last one, stale.
 const viewsOf = (w) => w.state.members.map((m, i) => {
-	const loop = w.state.loops[m.name];
+	const loop = w.state.loops[m.path.split("/").pop()];
 	return projectView({ instance: "i1", member: m, order: i, loop, repo: repoOf(m.name, m.path, loop, NOW), readError: m.name === "echo" ? "can't read echo: kata list failed" : null, receipts: [] }, 1, NOW, "/home");
 });
 const byName = (views) => Object.fromEntries(views.map((v) => [v.settings.name, v]));
@@ -74,11 +75,70 @@ describe("the Dashboard's actions", () => {
 		const start = allDialog(Object.values(before)).choices[0];
 		expect(start.label).toBe("Start all (3)");
 		const op = start.next.choices[0].op;
-		expect(op.targets.map((t) => t.name)).toEqual(["charlie", "delta", "echo"]);
+		expect(op.targets.map((t) => t.name)).toEqual(["charlie (cccccccc)", "delta (dddddddd)", "echo (eeeeeeee)"]);
+		expect(start.next.lines).toEqual(["charlie (cccccccc) · on host headless, 3 slots", "delta (dddddddd) · on host headless, 3 slots", "echo (eeeeeeee) · on host headless, 3 slots"]);
+		expect(start.next.choices.map((c) => c.label)).toEqual(["Start all (3)", "Cancel"]);
 		w.act("start", IDS.delta); // started elsewhere after the preview
 		const after = byName(viewsOf(w));
-		expect(op.targets.map((t) => t.basis === after[t.name].actions.start.basis)).toEqual([true, false, true]); // the daemon refuses delta's as stale
+		expect(op.targets.map((t) => t.basis === Object.values(after).find((v) => v.id === t.id).actions.start.basis)).toEqual([true, false, true]); // the daemon refuses delta's as stale
 		expect(allDialog(Object.values(after)).choices.map((c) => c.label)).toEqual(["Start all (2)", "Restart all (3)", "Stop all, letting sessions finish (3)", "Cancel"]);
+	});
+
+	// 30 stopped projects, one with a long name and two named twin, previewed on an 80×24 screen, then wide, then narrow again.
+	test("a 30-project preview at 80×24: Confirm and Cancel always on the sheet, every target reached by PgDn and End, its place kept across resizes, Esc sends nothing", () => {
+		const views = viewsOf(world("/r", { crowd: 30 }));
+		let size = [80, 24];
+		const ctx = { width: "narrow", keys: () => [], open: () => null, all: () => allDialog(views), sheet: (d) => sheetOf(d, [], ...size) };
+		const key = (nav, name, sequence = name) => press(nav, { name, sequence }, ctx);
+		let out = key(key(start(dashboard()), "A", "A").nav, "return"); // Start all (30)
+		const d0 = out.nav.dialog, targets = d0.choices[0].op.targets;
+		expect([d0.title, targets.length, d0.choices.map((c) => c.label)]).toEqual(["Start all: exactly these 30?", 30, ["Start all (30)", "Cancel"]]);
+		expect(d0.lines[3]).toBe("twin (00000003) · /r/c3 · on host tern, 4 slots"); // a shared name: told apart by id and checkout
+		expect(d0.lines[27]).toBe("twin (00000027) · /r/c27 · on host tern, 4 slots");
+		expect(d0.lines[0]).toBe("crowd 00 (00000000) · on host tern, 1 slot");
+		const seen = new Set();
+		for (let i = 0; i < 8; i++) {
+			const s = sheetOf(out.nav.dialog, [], ...size);
+			expect(s.h).toBeLessThanOrEqual(22); // inside the 24 rows, under the title line
+			expect(s.controls.map((c) => c.join(" "))).toEqual(["Start all (30)", "Cancel"]);
+			expect(s.hint).toBe(`${s.top + 1}–${s.top + s.body.length} of ${s.total} · PgUp PgDn Home End scroll · ↑↓ choose · Enter · Esc closes`);
+			for (const l of s.body) seen.add(l);
+			out = key(out.nav, "pagedown");
+		}
+		const all = d0.lines.flatMap((l) => wrap(l, sheetOf(d0, [], 80, 24).iw));
+		expect(all.length).toBe(31); // the long name wraps once
+		expect(all.every((l) => seen.has(l))).toBe(true);
+		let s = sheetOf(out.nav.dialog, [], ...size);
+		expect(s.body.at(-1)).toBe("crowd 29 (00000029) · on host headless, 2 slots"); // PgDn stops at the last
+		size = [130, 36]; // wide: more rows, the place bounded again
+		s = sheetOf(out.nav.dialog, [], ...size);
+		expect([s.top + s.body.length, s.total, s.controls.length]).toEqual([31, 31, 2]);
+		out = key(out.nav, "home");
+		expect(sheetOf(out.nav.dialog, [], ...size).body[0]).toBe("crowd 00 (00000000) · on host tern, 1 slot");
+		out = key(out.nav, "end");
+		size = [80, 24];
+		s = sheetOf(out.nav.dialog, [], ...size);
+		expect([s.top + s.body.length, s.h <= 22, s.controls.length]).toEqual([31, true, 2]);
+		out = key(out.nav, "pageup");
+		expect(sheetOf(out.nav.dialog, [], ...size).top).toBe(Math.max(0, s.top - s.body.length));
+		expect(out.nav.dialog.choices[0].op.targets).toEqual(targets); // scrolling leaves the reviewed set as it was
+		const esc = key(out.nav, "escape"), cancel = key(key(out.nav, "down").nav, "return");
+		expect([esc.nav.dialog, esc.op, cancel.nav.dialog, cancel.op]).toEqual([null, undefined, null, undefined]);
+	});
+
+	test("a restart's preview says the host and slots it relaunches with; results name every refusal first, wherever it is", () => {
+		const w = world("/r", { crowd: 3 });
+		for (const i of [0, 1, 2]) w.act("start", crowdId(i));
+		Object.assign(w.state.loops.c1.desired, { host: "tern", slots: 5, paused: true });
+		w.state.members[1].slots = null; // no saved count: the loop's own
+		Object.assign(w.state.loops.c2.desired, { mode: "runs" });
+		const restart = allDialog(viewsOf(w)).choices[1].next;
+		expect(restart.lines).toEqual(["crowd 00 (00000000) · on host tern, 1 slot", "crowd 01 (00000001) · on host tern, 5 slots, paused", "crowd 02 (00000002) · on host headless, its saved Runs alone"]);
+		const out = Array.from({ length: 30 }, (_, i) => ({ name: `p${i}`, error: i === 28 ? "the view isn't current" : null }));
+		const r = resultsDialog("Start all", "started", out);
+		expect([r.title, r.lines[0], r.lines[29], r.lines.length]).toEqual(["Start all: results, 29 of 30 started", "Not started (1): p28", "p28: not started: the view isn't current", 31]);
+		expect(sheetOf(r, [], 80, 24).body[0]).toBe("Not started (1): p28"); // on screen as the results open
+		expect(resultsDialog("Stop all", "draining", out.slice(0, 2)).lines[0]).toBe("Every one draining.");
 	});
 
 	test("Start's preview: host, slots, what it would launch, and why not when the dry run fails", () => {

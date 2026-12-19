@@ -16,7 +16,7 @@ import { DaemonError, type Connection } from "../../src/daemon/client.ts";
 import type { RunCommand } from "../../src/runtime/command.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { ProjectView } from "../../src/views/model.ts";
-import { setupDialog, startDialog, type Dialog, type Op } from "./dashboard.ts";
+import { resultsDialog, setupDialog, startDialog, type Dialog, type Op } from "./dashboard.ts";
 
 export interface OpsDeps {
 	write: () => Promise<Connection>; // a writer connection to the daemon
@@ -47,15 +47,15 @@ export async function runOp(op: Op, deps: OpsDeps): Promise<Done> {
 				return { notice: `${op.target.name}: ${PAST[op.action]}.` };
 			}
 			case "bulk": {
-				const lines = await on(deps, async (c) => {
-					const out: string[] = [];
+				const out = await on(deps, async (c) => {
+					const out: { name: string; error: string | null }[] = [];
 					for (const t of op.targets) {
-						try { await c.call("views.act", { id: t.id, action: op.action, basis: t.basis }); out.push(`${t.name}: ${PAST[op.action]}`); }
-						catch (e) { out.push(`${t.name}: not ${PAST[op.action]}: ${why(e)}`); }
+						try { await c.call("views.act", { id: t.id, action: op.action, basis: t.basis }); out.push({ name: t.name, error: null }); }
+						catch (e) { out.push({ name: t.name, error: why(e) }); }
 					}
 					return out;
 				});
-				return { dialog: { kind: "choices", title: `${op.label}: results`, lines, at: 0, choices: [{ label: "Close", enabled: true, why: null }] } };
+				return { dialog: resultsDialog(op.label, PAST[op.action] ?? op.action, out) };
 			}
 			case "move": {
 				await on(deps, async (c) => {

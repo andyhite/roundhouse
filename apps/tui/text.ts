@@ -27,6 +27,25 @@ export function fit(s: string, width: number, pad = false): string {
 	return pad ? out + " ".repeat(Math.max(0, width - Bun.stringWidth(out))) : out;
 }
 
+// s word-wrapped into lines at most width cells wide (a word longer than a line is cut across lines), at least one line.
+export function wrap(s: string, width: number): string[] {
+	const out: string[] = [];
+	let cur = "", used = 0;
+	for (const word of oneLine(s).split(" ")) {
+		const w = Bun.stringWidth(word);
+		if (used && used + 1 + w <= width) { cur += ` ${word}`; used += 1 + w; continue; }
+		if (used) out.push(cur);
+		cur = ""; used = 0;
+		for (const { segment } of segmenter.segment(word)) {
+			const g = Bun.stringWidth(segment);
+			if (used + g > width && used) { out.push(cur); cur = ""; used = 0; }
+			cur += segment; used += g;
+		}
+	}
+	out.push(cur);
+	return out;
+}
+
 // s right-aligned in width cells.
 export const right = (s: string, width: number) => {
 	const t = fit(s, width);

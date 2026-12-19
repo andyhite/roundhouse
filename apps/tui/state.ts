@@ -17,7 +17,7 @@
 // Each submission has its own number: its answer acts only on the dialog still waiting on that number, never on one
 // opened since.
 import { browse0, groupsFor, LAYOUTS, SORTS, CLOSED, type Browse, type ViewOpts } from "./browser.ts";
-import { SORTS as COLUMNS, addDialog, findDialog, type Dialog as DashDialog, type Op, type Sort } from "./dashboard.ts";
+import { SORTS as COLUMNS, addDialog, findDialog, scrolled, type Dialog as DashDialog, type Op, type Sheet, type Sort } from "./dashboard.ts";
 import { TABS, type PubField, type Tab } from "./inspector.ts";
 import { oneLine } from "./text.ts";
 import type { RunOp } from "./ops.ts";
@@ -134,6 +134,7 @@ export interface Ctx {
 	all?: () => DashDialog; // All loops (allDialog over the views now)
 	move?: (key: string, delta: number) => Op | string; // reorder a project row: the op, or why not
 	finds?: (text: string) => { id: string; issue: string | null }[]; // Find's results, in order: what each opens
+	sheet?: (d: DashDialog) => Sheet; // how the open Dashboard dialog is laid out on the screen now
 }
 // An edit the app runs for a Project page (./ops.ts), whose answer it hands back to settled() with its submission's
 // number (sent); rev: the draft revision it sends, the only one its success clears.
@@ -169,10 +170,12 @@ const clamp = (n: number, len: number) => Math.max(0, Math.min(len - 1, n));
 const cycle = <T>(list: readonly T[], at: T, by: number): T => list[(list.indexOf(at) + by + list.length) % list.length] ?? at;
 
 // A Dashboard dialog's keys: choices move and pick (a disabled one says why), an input takes text (a paste's line breaks
-// become spaces: a field is one line); Esc closes either.
+// become spaces: a field is one line); PgUp PgDn Home End scroll its lines as laid out now; Esc closes either.
 function inDialog(nav: Nav, d: DashDialog, key: Key, ctx: Ctx): Outcome {
 	const set = (x: DashDialog | null): Nav => ({ ...nav, dialog: x });
 	if (key.name === "escape") return { nav: set(null) };
+	const moved = ctx.sheet ? scrolled(d, key.name, ctx.sheet(d)) : null;
+	if (moved) return { nav: set(moved) };
 	const step = key.name === "down" || key.name === "tab" ? 1 : key.name === "up" ? -1 : 0;
 	if (d.kind === "choices") {
 		if (step) return { nav: set({ ...d, at: (d.at + step + d.choices.length) % d.choices.length }) };

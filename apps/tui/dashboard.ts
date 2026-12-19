@@ -7,6 +7,7 @@
 import type { Action, ProjectView } from "../../src/views/model.ts";
 import type { ActivityRow, ShellSession } from "../../src/tower/overview.ts";
 import type { FindRow } from "../../src/tower/window.ts";
+import { fit, wrap } from "./text.ts";
 
 export const SORTS = ["order", "name", "loop", "slots", "ready", "needs", "today"] as const;
 export type SortCol = (typeof SORTS)[number];
@@ -24,9 +25,34 @@ export type Op =
 	| { kind: "add"; path: string }
 	| { kind: "setup"; id: string; name: string; dir: string; check: string; project: string };
 export interface Choice { label: string; enabled: boolean; why: string | null; op?: Op; next?: Dialog }
+// top: the first of the lines' wrapped rows shown (PgUp PgDn Home End move it; sheetOf bounds it to the size drawn).
 export type Dialog =
-	| { kind: "choices"; title: string; lines: string[]; choices: Choice[]; at: number }
-	| { kind: "input"; purpose: "add" | "find" | "setup"; title: string; lines: string[]; text: string; at: number; setup?: Omit<Op & { kind: "setup" }, "check" | "kind"> };
+	| { kind: "choices"; title: string; lines: string[]; choices: Choice[]; at: number; top?: number }
+	| { kind: "input"; purpose: "add" | "find" | "setup"; title: string; lines: string[]; text: string; at: number; top?: number; setup?: Omit<Op & { kind: "setup" }, "check" | "kind"> };
+
+// A dialog laid out on a cols×rows screen: the sheet's width, height and inner width; the rows of its lines shown (from
+// top, of total) and its controls (each choice; or the field, then Find's results), each wrapped into rows; the key hint.
+// The controls and the hint always fit: only the lines scroll, so what Enter does is always on screen beside the
+// position in what it applies to.
+export interface Sheet { w: number; h: number; iw: number; body: string[]; top: number; total: number; controls: string[][]; hint: string }
+export function sheetOf(d: Dialog, hits: string[], cols: number, rows: number): Sheet {
+	const w = Math.min(84, cols - 4), iw = w - 4;
+	const all = d.lines.flatMap((l) => wrap(l, iw));
+	const controls = d.kind === "choices" ? d.choices.map((c) => wrap(`${c.label}${c.enabled ? "" : ` — ${c.why ?? "not available now"}`}`, iw - 1))
+		: [wrap(`> ${d.text}▏`, iw), ...(d.purpose !== "find" ? [] : hits.length ? hits.map((h) => [fit(h, iw - 1)]) : [[d.text ? "Nothing matches." : "Type to find a project, session, queued or held issue."]])];
+	const fixed = controls.reduce((n, c) => n + c.length, 0);
+	const shown = Math.min(all.length, Math.max(1, rows - 2 - 2 - fixed - 1)), top = Math.max(0, Math.min(d.top ?? 0, all.length - shown));
+	const keys = d.kind === "choices" ? "↑↓ choose · Enter · Esc closes" : d.purpose === "find" ? "type · ↑↓ choose · Enter opens · Esc closes" : "type or paste · Enter · Esc closes";
+	const hint = shown < all.length ? `${top + 1}–${top + shown} of ${all.length} · PgUp PgDn Home End scroll · ${keys}` : keys;
+	return { w, iw, h: shown + fixed + 3, body: all.slice(top, top + shown), top, total: all.length, controls, hint };
+}
+// d's lines scrolled by key (pageup, pagedown, home, end) on its sheet; null for any other key. End keeps the last line
+// shown at any size (a resize rewraps the lines); a page keeps its first line's row.
+export function scrolled(d: Dialog, key: string, sheet: Sheet): Dialog | null {
+	const page = sheet.body.length, last = sheet.total - page;
+	const top = key === "home" ? 0 : key === "end" ? Infinity : key === "pageup" ? sheet.top - page : key === "pagedown" ? sheet.top + page : null;
+	return top === null ? null : { ...d, top: top === Infinity ? top : Math.max(0, Math.min(last, top)) };
+}
 
 export type Row =
 	| { kind: "project"; key: string; v: ProjectView; open: boolean }
@@ -183,19 +209,43 @@ export function moveOp(views: ProjectView[], v: ProjectView, delta: number): Op 
 }
 
 // All loops: start, restart or stop every project that action is enabled for now, previewed as exactly those projects,
-// each acted on with the basis shown here (one that changed since is refused stale, never swapped for another).
+// each acted on with the basis shown here (one that changed since is refused stale, never swapped for another). Each is
+// named with its id's first 8 (and its checkout when another project shares its name); a start or restart says the host
+// and slots it runs with, as `roundhouse start|restart --all` computes them.
 export function allDialog(views: ProjectView[]): Dialog {
-	const set = (action: Action) => views.filter((v) => v.actions[action].enabled).map((v) => target(v, action));
-	const preview = (action: Action, label: string, extra: Choice[] = []): Choice => {
-		const targets = set(action);
-		return { label: `${label} (${targets.length})`, enabled: targets.length > 0, why: targets.length ? null : `no project can ${action === "drain" ? "stop" : action} now`,
-			next: { kind: "choices", title: `${label}: exactly these ${targets.length}?`, at: 0, lines: targets.map((t) => `${t.name}  ${t.id.slice(0, 8)}`),
-				choices: [{ label, enabled: true, why: null, op: { kind: "bulk", action, label, targets } }, ...extra, cancel] } };
+	const slots = (n: number) => `${n} slot${n === 1 ? "" : "s"}`;
+	const launch = (v: ProjectView, action: Action) => {
+		const d = v.loop.desired;
+		if (action === "start") return ` · on host ${v.settings.host ?? "headless"}, ${slots(v.settings.slots ?? 2)}`;
+		if (action !== "restart" || !d) return "";
+		const host = typeof d.host === "string" ? d.host : v.settings.host ?? "headless";
+		return ` · on host ${host}, ${d.mode === "runs" ? "its saved Runs alone" : `${slots(v.settings.slots ?? (typeof d.slots === "number" ? d.slots : 2))}${d.paused === true ? ", paused" : ""}`}`;
 	};
-	const stopNow = set("detach");
+	const set = (action: Action) => views.filter((v) => v.actions[action].enabled).map((v) => {
+		const twin = views.some((x) => x !== v && x.settings.name === v.settings.name);
+		const name = `${v.settings.name} (${v.id.slice(0, 8)})${twin ? ` · ${v.settings.path ?? "checkout missing"}` : ""}`;
+		return { target: { ...target(v, action), name }, line: `${name}${launch(v, action)}` };
+	});
+	const preview = (action: Action, label: string, extra: Choice[] = []): Choice => {
+		const shown = set(action), targets = shown.map((x) => x.target);
+		return { label: `${label} (${targets.length})`, enabled: targets.length > 0, why: targets.length ? null : `no project can ${action === "drain" ? "stop" : action} now`,
+			next: { kind: "choices", title: `${label}: exactly these ${targets.length}?`, at: 0, lines: shown.map((x) => x.line),
+				choices: [{ label: `${label} (${targets.length})`, enabled: true, why: null, op: { kind: "bulk", action, label, targets } }, ...extra, cancel] } };
+	};
+	const stopNow = set("detach").map((x) => x.target);
 	return { kind: "choices", title: "All loops", at: 0, lines: ["Each acts on the projects listed in its preview, one at a time; the results are shown per project."],
 		choices: [preview("start", "Start all"), preview("restart", "Restart all"),
-			preview("drain", "Stop all, letting sessions finish", [{ label: "Stop all now instead", enabled: stopNow.length > 0, why: null, op: { kind: "bulk", action: "detach", label: "Stop all now", targets: stopNow } }]), cancel] };
+			preview("drain", "Stop all, letting sessions finish", [{ label: `Stop all now instead (${stopNow.length})`, enabled: stopNow.length > 0, why: null, op: { kind: "bulk", action: "detach", label: "Stop all now", targets: stopNow } }]), cancel] };
+}
+
+// A bulk's results, per project in the order acted on: a title with how many it was done to, a first line naming every
+// one it wasn't (so a refusal anywhere in a long list shows without scrolling), then each with its outcome.
+export function resultsDialog(label: string, past: string, out: { name: string; error: string | null }[]): Dialog {
+	const not = out.filter((x) => x.error !== null);
+	return { kind: "choices", title: `${label}: results, ${out.length - not.length} of ${out.length} ${past}`, at: 0,
+		lines: [not.length ? `Not ${past} (${not.length}): ${not.map((x) => x.name).join(", ")}` : `Every one ${past}.`,
+			...out.map((x) => (x.error === null ? `${x.name}: ${past}` : `${x.name}: not ${past}: ${x.error}`))],
+		choices: [{ label: "Close", enabled: true, why: null }] };
 }
 
 export const addDialog = (): Dialog => ({ kind: "input", purpose: "add", title: "Add project", text: "", at: 0, lines: ["The folder of a checkout (~ and relative paths expand). A worktree adds its main checkout. Adding starts no loop."] });
