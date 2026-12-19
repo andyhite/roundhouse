@@ -802,8 +802,9 @@ async function loop({ argv, cwd, env, run: exec, spawn, clock: time, pid, flock,
 	startupDone();
 	const whoami: unknown = JSON.parse(await must(["kata", "whoami", "--json"], as()));
 	const human = isObject(whoami) && typeof whoami.actor === "string" ? whoami.actor : ""; // whose comments are the human's
-	// run --issue with no loop running: its Run is saved now, with the lock held and startup checked, before recovery.
-	if (args.issue) say(runLine((await startRun(null)).scope));
+	// run --issue with no loop running: its Run is saved now, with the lock held and startup checked, before recovery. Its
+	// line on stdout too is the start's receipt (this process never exits to say so): printed only once the Run is active.
+	if (args.issue) { const scope = (await startRun(null)).scope; say(runLine(scope)); stdout(`${runLine(scope)}. This process is the repo's loop now, its scheduling off: it runs in none of its slots.`); }
 	else if (args.runs) for (const s of readScopes(statusDir).scopes) say(runLine(s));
 
 	const records = makeRecords(join(statusDir, "runs"));

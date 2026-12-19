@@ -109,8 +109,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (finished) return;
 		try { fn(); } catch (e) { quit(1, `roundhouse: ${e instanceof Error ? e.stack ?? e.message : String(e)}`); }
 	};
-	// A view changed: a dialog bound to what left it closes (state.ts reconcile), a Run start it now lists is settled, then
-	// the page redraws.
+	// A view changed: a dialog bound to what left it closes (state.ts reconcile), a Run start whose process printed its
+	// receipt is settled, then the page redraws.
 	const redraw = guard(() => {
 		nav = reconcile(nav, (pid, kind, key) => {
 			const v = viewOf(pid), iv = v?.issues;
@@ -120,7 +120,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			if (kind === "run") return !iv?.runs || iv.runs.active.some((r) => r.id === key);
 			return !iv || Boolean(iv.boost);
 		});
-		starting.listed((pid, issue) => Boolean(viewOf(pid)?.issues?.runs?.active.some((r) => r.issue === issue)));
+		starting.checked();
 		draw();
 	});
 
@@ -246,7 +246,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (e.kind === "comment") void ops.comment(e.issue, e.text, e.reply).then(answer);
 		else if (e.kind === "label") void ops.label(e.issue, e.op, e.name).then(answer);
 		else if (e.kind === "link") void ops.link(e.op, e.blocker, e.dependent).then(answer);
-		else if (e.kind === "runStart") void ops.runStart(e).then(starting.add(e.sent, e.project, e.issue, answer));
+		else if (e.kind === "runStart") starting.add(e.sent, ops.runStart(e), answer);
 		else if (e.kind === "runCtl") void ops.runControl(e.run, e.op, e.revision, e.owner, e.workers).then(answer);
 		else if (e.kind === "boost") void ops.boost(e.mode, e.expect, e.plan, e.owner, e.mode === "keep" ? { project: e.project, to: e.to } : null).then(answer);
 		else if (e.kind === "reply") void ops.reply(e.issue, e.text, e.hold).then(answer);

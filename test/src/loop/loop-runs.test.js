@@ -58,6 +58,8 @@ test("with no loop running, a Run starts the loop with its scheduling off, takes
 	expect(existsSync(fx.f("omp-g2.started"))).toBe(false);
 	expect(issues(fx).g3.metadata).toEqual({});
 	expect(loop.out).toContain("No Run is left");
+	// its receipt on stdout (the Project view settles the start on it), naming the Run that ran
+	expect(loop.out).toContain(`Run ${runId} of g1: generator on the project's model, evaluator on good/eval, issue integration, merge into main. This process is the repo's loop now, its scheduling off: it runs in none of its slots.`);
 	expect(existsSync(fx.lockDir)).toBe(false);
 }, 90_000);
 

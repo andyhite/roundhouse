@@ -23,16 +23,19 @@ import type { Feed } from "./feeds.ts";
 
 export type Result = { ok: true; message: string } | { ok: false; error: string };
 type Read<K extends string, T> = { ok: true } & { [P in K]: T } | { ok: false; error: string };
-export type Launch = (cmd: string[], o: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<Result>;
+// done: its exit's result; said: what it has written so far ("" once it ended: done says it then)
+export type Launched = { done: Promise<Result>; said: () => string };
+export type Launch = (cmd: string[], o: { cwd: string; env: NodeJS.ProcessEnv }) => Launched;
 
 // cmd in a process group of its own (on Windows, none: not detached there), its stdout and stderr in a file, never
-// waited on by this process's exit. Settles when it exits: 0 with what it said, else its output as the refusal. A loop it
-// became never settles here: the caller settles on the view listing the Run.
+// waited on by this process's exit. done settles when it exits: 0 with what it said, else its output as the refusal. A loop
+// it became never exits here: said() reads its receipt (the Run line it prints once the Run is its own, src/loop/loop.ts).
 export const launchDetached = (spawn: SpawnFn = nodeSpawn): Launch => (cmd, { cwd, env }) => {
 	const { promise, resolve } = Promise.withResolvers<Result>();
 	const dir = mkdtempSync(join(tmpdir(), "rh-run-")), log = join(dir, "out");
 	const fd = openSync(log, "w");
-	const end = (r: Result) => { rmSync(dir, { recursive: true, force: true }); resolve(r); };
+	let ended = false;
+	const end = (r: Result) => { ended = true; rmSync(dir, { recursive: true, force: true }); resolve(r); };
 	try {
 		const child = spawn(cmd[0] ?? "", cmd.slice(1), { cwd, env, detached: process.platform !== "win32", stdio: ["ignore", fd, fd], windowsHide: true });
 		child.unref();
@@ -43,7 +46,7 @@ export const launchDetached = (spawn: SpawnFn = nodeSpawn): Launch => (cmd, { cw
 			end(code === 0 ? { ok: true, message: out } : { ok: false, error: out || `exit ${code}` });
 		});
 	} finally { closeSync(fd); }
-	return promise;
+	return { done: promise, said: () => { if (ended) return ""; try { return readFileSync(log, "utf8"); } catch { return ""; } } };
 };
 
 // owner: the loop the dialog was opened under (--owner: the CLI refuses the Run if another runs now), null when it names no run
@@ -150,7 +153,7 @@ export interface Ops {
 	link(op: "add" | "rm", blocker: string, dependent: string): Promise<Result>;
 	// values as the CLI flags take them (autoMerge "true"/"false"), "inherit" to unset
 	publication(id: string, rev: string, changes: Partial<Record<"integration" | "publish" | "autoMerge" | "branch", string>>): Promise<Result>;
-	runStart(r: RunStart): Promise<Result>;
+	runStart(r: RunStart): Launched;
 	runControl(run: string, op: RunOp, revision: number, owner: string, workers: number): Promise<Result>;
 	// keep: the project's saved slots become to as well (projects set), as the Tern block saves them
 	boost(mode: "batch" | "keep", expect: string, plan: string, owner: string, keep: { project: string; to: number } | null): Promise<Result>;

@@ -84,7 +84,7 @@ describe("the commands the dialogs run", () => {
 	const world = (code = 0, out = "done", err = "") => {
 		const calls = [], launched = [];
 		const ops = issueOps({ run: async (cmd, o) => { calls.push({ cmd: cmd.slice(1), timeout: o?.timeout }); return { code, signal: null, out, err, timedOut: false }; },
-			cwd: "/repo", project: "P1", env: {}, roundhouse: ["rh"], launch: async (cmd) => { launched.push(cmd.slice(1)); return { ok: true, message: "" }; } });
+			cwd: "/repo", project: "P1", env: {}, roundhouse: ["rh"], launch: (cmd) => { launched.push(cmd.slice(1)); return { done: Promise.resolve({ ok: true, message: "" }), said: () => "" }; } });
 		return { ops, calls, launched };
 	};
 	test("each carries the token shown; a refusal is what the command said", async () => {
@@ -95,8 +95,8 @@ describe("the commands the dialogs run", () => {
 		await w.ops.reply("q1", "Old", "h1");
 		await w.ops.approve("p1", "d1", null);
 		await w.ops.approve("p1", "d1", "too wide");
-		await w.ops.runStart({ issue: "e1", epic: true, workers: 2, generator: "m-fast", evaluator: null, owner: "171" });
-		await w.ops.runStart({ issue: "b2", epic: false, workers: 1, generator: null, evaluator: null, owner: null });
+		w.ops.runStart({ issue: "e1", epic: true, workers: 2, generator: "m-fast", evaluator: null, owner: "171" });
+		w.ops.runStart({ issue: "b2", epic: false, workers: 1, generator: null, evaluator: null, owner: null });
 		expect(w.calls.map((c) => c.cmd)).toEqual([
 			["--run", "R1", "--pause", "--revision", "3", "--owner", "171", "--checkout", "P1"],
 			["--run", "R1", "--stop", "--confirm", "--revision", "3", "--owner", "none", "--checkout", "P1"],
@@ -120,26 +120,80 @@ describe("the commands the dialogs run", () => {
 
 	test("a Run start runs detached: its refusal is its output, its exit 0 what it said", async () => {
 		const launch = launchDetached();
-		expect(await launch(["sh", "-c", "echo 'No Run started: b2 is owned.' >&2; exit 1"], { cwd: "/", env: process.env })).toEqual({ ok: false, error: "No Run started: b2 is owned." });
-		expect(await launch(["sh", "-c", "echo 'Run R3 of b2. Handed to loop 9.'"], { cwd: "/", env: process.env })).toEqual({ ok: true, message: "Run R3 of b2. Handed to loop 9." });
+		expect(await launch(["sh", "-c", "echo 'No Run started: b2 is owned.' >&2; exit 1"], { cwd: "/", env: process.env }).done).toEqual({ ok: false, error: "No Run started: b2 is owned." });
+		expect(await launch(["sh", "-c", "echo 'Run R3 of b2. Handed to loop 9.'"], { cwd: "/", env: process.env }).done).toEqual({ ok: true, message: "Run R3 of b2. Handed to loop 9." });
 	});
 
-	test("a Run start settles once: listed in the view before its process exits, the exit adds nothing; a second start of the issue settles on its own", () => {
-		const s = runStarts(), got = [], listed = new Set();
-		const a = s.add(1, "P", "b2", (r) => got.push(["a", r]));
-		const b = s.add(2, "P", "b2", (r) => got.push(["b", r]));
-		const c = s.add(3, "P", "c3", (r) => got.push(["c", r]));
-		b({ ok: false, error: "No Run started: b2 is owned." }); // the start sent again after Esc is refused first
-		s.listed((p, i) => listed.has(`${p}/${i}`)); // nothing listed yet: nothing settles
-		listed.add("P/b2");
-		s.listed((p, i) => listed.has(`${p}/${i}`));
-		s.listed((p, i) => listed.has(`${p}/${i}`)); // listed again on the next update
-		a({ ok: true, message: "Run R3 of b2. Handed to loop 9." }); // its process exits later
-		c({ ok: false, error: "kata: offline" });
-		expect(got).toEqual([
-			["b", { ok: false, error: "No Run started: b2 is owned." }],
-			["a", { ok: true, message: "The Run of b2 started, in none of the regular slots." }],
-			["c", { ok: false, error: "kata: offline" }],
-		]);
+	test("a start that became the loop is read while it runs: said() is its output so far, empty once it exited", async () => {
+		const l = launchDetached()(["sh", "-c", "echo 'Run R4 of b2: generator on x. This process is the repo’s loop now'; sleep 0.3"], { cwd: "/", env: process.env });
+		while (!l.said().includes("Run R4 of b2")) await Bun.sleep(10);
+		expect((await l.done).ok).toBe(true);
+		expect(l.said()).toBe("");
+	});
+
+	// A start as launchDetached gives it: its exit and its output, both moved by the case.
+	const start = () => {
+		const { promise, resolve } = Promise.withResolvers();
+		const s = { out: "", done: promise, said: () => s.out, exit: async (r) => { resolve(r); await promise; } };
+		return s;
+	};
+	const receipt = (id, issue, more = "") => `Run ${id} of ${issue}${more}. This process is the repo's loop now, its scheduling off: it runs in none of its slots.`;
+	const OK = (message) => ({ ok: true, message });
+	const NO = (error) => ({ ok: false, error });
+
+	test("two starts of one epic at once, different workers: each settles once, on its own receipt or refusal, never on the other's Run", async () => {
+		const s = runStarts(), got = [], one = start(), four = start();
+		s.add(1, one, (r) => got.push(["1 worker", r]));
+		s.add(2, four, (r) => got.push(["4 workers", r]));
+		one.out = `${receipt("R5", "the issues under e1 (1 worker)")}\n`; // the first became the loop: the view now lists R5 of e1
+		s.checked();
+		s.checked(); // the next view update: nothing again
+		expect(got).toEqual([["1 worker", OK(receipt("R5", "the issues under e1 (1 worker)"))]]);
+		await four.exit(NO("No Run started: e1 overlaps other Runs, so none of its issues was taken: a1 (R5)."));
+		await one.exit(NO("exit 1")); // the loop's later exit adds nothing
+		s.checked();
+		expect(got.map(([k, r]) => [k, r.ok])).toEqual([["1 worker", true], ["4 workers", false]]);
+	});
+
+	test("another client's Run of the issue, or a private one being started, settles nothing: the start waits for its own process", async () => {
+		const s = runStarts(), got = [], mine = start();
+		s.add(1, mine, (r) => got.push(r));
+		mine.out = "roundhouse: probing models…\n"; // the view lists another client's Run of b2 meanwhile: no receipt here
+		s.checked();
+		expect(got).toEqual([]);
+		await mine.exit(NO("No Run started: b2 is in Run R7."));
+		expect(got).toEqual([NO("No Run started: b2 is in Run R7.")]);
+	});
+
+	test("the feed before the child's exit settles on the receipt; after it, the exit already did; each once", async () => {
+		const s = runStarts(), got = [], before = start(), after = start();
+		s.add(1, before, (r) => got.push(["before", r]));
+		s.add(2, after, (r) => got.push(["after", r]));
+		before.out = receipt("R8", "b2");
+		s.checked();
+		await before.exit(OK(receipt("R8", "b2")));
+		await after.exit(OK("Run R9 of c3: generator on m-fast, …. Handed to loop 9: it runs in none of its slots."));
+		after.out = ""; // launchDetached's said() once it ended
+		s.checked();
+		expect(got).toEqual([["before", OK(receipt("R8", "b2"))], ["after", OK("Run R9 of c3: generator on m-fast, …. Handed to loop 9: it runs in none of its slots.")]]);
+	});
+
+	test("each refusal settles its start as refused, even with a Run of the issue in the view while it ran", async () => {
+		const refusals = [
+			"/repo is project 9f0e, not P1: its checkout moved or was replaced. Nothing was started or changed. Point P1 at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again.", // wrong --checkout
+			"No Run started: the repo's loop changed since (you saw loop run 171; loop run 172 runs now): read it again.", // --owner: decided under another loop
+			"No Run started: the repo's loop changed while the Run was being started (loop 171 then, no loop now): start it again.", // the loop exited mid-start
+			"No Run started: the repo's loop changed while the Run was being started (loop 171 then, loop 200 now): start it again.", // replaced mid-start
+			"No Run started: loop 171 is draining. Start the Run once it has exited.", // vd9p: withdrawn after its private Run was saved
+		];
+		const s = runStarts(), got = [];
+		for (const [i, why] of refusals.entries()) {
+			const p = start();
+			s.add(i, p, (r) => got.push(r));
+			s.checked(); // the private Run (starting) the feed may show: no receipt, nothing settles
+			await p.exit(NO(why));
+		}
+		s.checked();
+		expect(got).toEqual(refusals.map(NO));
 	});
 });

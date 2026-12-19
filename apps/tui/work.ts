@@ -12,7 +12,7 @@ import type { ShellNeeds } from "../../src/tower/needs.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { Block } from "./inspector.ts";
 import type { NeedNow, RunNow } from "./state.ts";
-import type { Result } from "./ops.ts";
+import type { Launched, Result } from "./ops.ts";
 
 export interface QLine { key: string | null; issue: string | null; text: string; style?: "head" | "muted" | "warn" }
 const HELD: Record<string, string> = { collision: "Collision", blocker: "Blocked", schedule: "Scheduled", someday: "Someday", intake: "Intake", you: "Needs you", source: "Ticket" };
@@ -118,15 +118,20 @@ export function needBlocks(nv: ShellNeeds | null | undefined, id: string): Block
 	return out;
 }
 
-// Run starts waiting to settle, each submission once: by its command's answer, or (a start that made its process the
-// project's loop never exits) by the view listing a Run of its issue, whichever comes first.
+// Run starts waiting to settle, each submission once and only by its own process: by its exit's answer, or (a start that
+// made its process the project's loop never exits) by the receipt it printed, `Run <id> of …`, which the CLI prints only
+// once that Run is active and can no longer be withdrawn. Another Run of the same issue in the view (another client's, or
+// a private one being started) settles nothing. checked() reads the receipts; the caller runs it on each view update.
 export function runStarts() {
-	const waiting = new Map<number, { project: string; issue: string; answer: (r: Result) => void }>();
+	const waiting = new Map<number, { said: () => string; answer: (r: Result) => void }>();
 	const fin = (sent: number, r: Result) => { const w = waiting.get(sent); if (!w) return; waiting.delete(sent); w.answer(r); };
 	return {
-		add: (sent: number, project: string, issue: string, answer: (r: Result) => void) => { waiting.set(sent, { project, issue, answer }); return (r: Result) => fin(sent, r); },
-		listed: (has: (project: string, issue: string) => boolean) => {
-			for (const [sent, w] of waiting) if (has(w.project, w.issue)) fin(sent, { ok: true, message: `The Run of ${w.issue} started, in none of the regular slots.` });
+		add: (sent: number, started: Launched, answer: (r: Result) => void) => {
+			waiting.set(sent, { said: started.said, answer });
+			void started.done.then((r) => fin(sent, r));
+		},
+		checked: () => {
+			for (const [sent, w] of waiting) { const line = /^Run \S+ of .*$/m.exec(w.said())?.[0]; if (line) fin(sent, { ok: true, message: line }); }
 		},
 	};
 }
