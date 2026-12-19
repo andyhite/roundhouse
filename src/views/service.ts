@@ -245,7 +245,7 @@ export function makeViews(deps: ViewsDeps) {
 			if (p.basis !== view.actions[action].basis) throw new MethodError(rpcError("stale", `the view of ${view.settings.name} this ${action} was taken from isn't current (the daemon, its checkout, its loop or what the ${action} would run with changed since)`, "Take the fresh snapshot (views.snapshot) and decide again."));
 			if (!view.actions[action].enabled) throw new MethodError(rpcError("refused", `can't ${action} ${view.settings.name}: ${view.actions[action].why}`, null));
 			const revision = typeof view.loop.desired?.revision === "number" ? view.loop.desired.revision : 0;
-			const expect = expectOf(e.facts, action);
+			const expect = expectOf(e.facts.member, e.facts.loop, action);
 			let result: unknown = null, receipt: Receipt;
 			try {
 				result = await deps.act(action, { id, op: typeof p.op === "string" ? p.op : undefined, revision, client: s.hello.client, expect });

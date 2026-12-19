@@ -797,6 +797,9 @@ describe("daemon restart, stop and stale data", () => {
 		expect(x).toEqual(y);
 		const stop = await c.call("daemon.stop").catch((e) => e);
 		expect([stop.kind, stop.next]).toEqual(["refused", expect.stringContaining("loops.drain")]);
+		for (const expect_ of [{}, { owner: 1 }, { owner: null, launch: { host: "x", slots: null, name: null } }, { owner: null, launch: { host: null, slots: 0, name: null } }])
+			expect(await c.call("loops.drain", { id: b.id, expect: expect_ }).catch((e) => e.kind)).toBe("params");
+		expect(w.loops()[b.id].run).toBe(true);
 		const before = w.loops()[b.id];
 		c.close();
 		await s.reconcile(b.id);

@@ -456,12 +456,16 @@ const realSpawn: Spawn = (argv, { cwd, env, stderr }) => {
 
 // loops.* for the daemon. Every param is validated here (the socket's input is untrusted); actions need a writer.
 //   loops.list {}                                                    → { loops: [{ id, desired, observed }] }
-//   loops.start { id, mode?, host?, paused?, models?, op?, revision? } → { id, did, revision, desired } (op needs revision)
-//   loops.pause|resume|drain|detach|restart { id, op?, revision? }    → the same
+//   loops.start { id, mode?, host?, paused?, models?, op?, revision?, expect? } → { id, did, revision, desired } (op needs revision)
+//   loops.pause|resume|drain|detach|restart { id, op?, revision?, expect? }    → the same
+// expect: what the action was reviewed on (Expect, see the header), as views.act sends it and the CLI's bulk actions do.
+const strOrNull = (v: unknown) => v === null || typeof v === "string";
+const validExpect = (v: unknown): v is Expect => isRecord(v) && strOrNull(v.owner) && (v.checkout === undefined || strOrNull(v.checkout))
+	&& (v.launch === undefined || (isRecord(v.launch) && (v.launch.host === null || validHost(v.launch.host)) && (v.launch.slots === null || (int(v.launch.slots) && v.launch.slots > 0)) && strOrNull(v.launch.name)));
 function loopMethods(list: () => Promise<unknown>, act: (kind: OpKind, ask: Ask) => Promise<unknown>): Record<string, Method> {
 	const bad = (why: string) => new MethodError(rpcError("params", why));
 	const ask = (p: Record<string, unknown>, hello: Hello, start: boolean): Ask => {
-		const { id, op, revision, mode, host, paused, models } = p;
+		const { id, op, revision, mode, host, paused, models, expect } = p;
 		if (!isUuid(id)) throw bad("id must be a project's uuid");
 		if (op !== undefined && (typeof op !== "string" || !/^[\x21-\x7e]{1,128}$/.test(op))) throw bad("op must be an id of 1 to 128 printable characters");
 		if (revision !== undefined && (!int(revision) || revision < 0)) throw bad("revision must be a whole number");
@@ -470,7 +474,8 @@ function loopMethods(list: () => Promise<unknown>, act: (kind: OpKind, ask: Ask)
 		if (host !== undefined && !validHost(host)) throw bad("host must be tern or headless");
 		if (paused !== undefined && typeof paused !== "boolean") throw bad("paused must be true or false");
 		if (models !== undefined && !validModels(models)) throw bad("models must map model, generatorModel, evaluatorModel or judgeModel to a model selector");
-		return { id, op, revision, mode, host, paused, models, client: hello.client };
+		if (expect !== undefined && !validExpect(expect)) throw bad("expect must be { owner, checkout?, launch? } as a loop action was reviewed on");
+		return { id, op, revision, mode, host, paused, models, client: hello.client, ...(expect !== undefined && { expect }) };
 	};
 	const action = (kind: OpKind): Method => ({ access: "write", run: (p, s) => act(kind, ask(p, s.hello, kind === "start")) });
 	return {

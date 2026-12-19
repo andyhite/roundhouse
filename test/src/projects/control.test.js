@@ -2,8 +2,9 @@
 // real in-process daemon (src/daemon/server.ts) serving the real registry and supervisor over its socket, on a fake
 // clock and fake loops: a loop is a pid the fake spawn hands out, and a loop.lock the case writes as that loop would.
 // Covered: targeting (ambiguous names, ids, paths), host precedence without Tern and an unavailable preferred host, a
-// repeated start, a conflicting host, a paused restart, a Runs-only loop, stale bulk targets with the no-terminal
-// confirmation, and the foreground run's follow, signals and exit. Nothing starts a process apart from git.
+// repeated start, a conflicting host, a paused restart, a Runs-only loop, bulk targets bound to their reviewed basis
+// (revision, owner, launch settings, membership, the action and options asked) on the no-terminal and the terminal
+// paths, and the foreground run's follow, signals and exit. Nothing starts a process apart from git.
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,8 +45,7 @@ async function world({ ready = () => null } = {}) {
 	const d = await startDaemon({ env, release: "1.0.0", methods: { ...registryMethods({ env, run: runCommand }), ...sup.methods } });
 	expect(d.code).toBe(0);
 	cleanup.push(() => d.stop());
-	const out = [], err = [];
-	const io = { env, alive: (pid) => live.has(pid), connect: (o) => connect({ ...o, release: "1.0.0", start: false, timeout: 5000 }), stdout: (s) => out.push(s), stderr: (s) => err.push(s) };
+	const io = { env, alive: (pid) => live.has(pid), connect: (o) => connect({ ...o, release: "1.0.0", start: false, timeout: 5000 }) };
 	// A git checkout with a roundhouse identity, under parent/name.
 	const checkout = (name, parent = "src") => {
 		const dir = join(root, parent, name);
@@ -54,9 +54,10 @@ async function world({ ready = () => null } = {}) {
 		const st = identify(dir, env);
 		return { dir, st, id: JSON.parse(readFileSync(join(dir, ".roundhouse/state.json"), "utf8")).id };
 	};
+	// each call its own output, so a case can run one inside another's terminal question
 	const cli = async (argv, { cwd = root, ...more } = {}) => {
-		out.length = 0; err.length = 0;
-		const code = await (argv[0] === "projects" ? projects : control)({ ...io, argv, cwd, ...more });
+		const out = [], err = [];
+		const code = await (argv[0] === "projects" ? projects : control)({ ...io, stdout: (s) => out.push(s), stderr: (s) => err.push(s), argv, cwd, ...more });
 		return { code, out: out.join("\n"), err: err.join("\n") };
 	};
 	const loops = () => { try { return JSON.parse(readFileSync(join(home, "loops.json"), "utf8")).loops; } catch { return {}; } };
@@ -179,14 +180,14 @@ describe("loop controls", () => {
 		expect(preview.code).toBe(2);
 		expect(preview.out).toContain("Nothing was done");
 		const set = /--confirm (\S+)/.exec(preview.out)[1];
-		expect(set.split(",")).toEqual([`${a.id}@1`, `${b.id}@1`]);
+		expect(set.split(",").map((t) => t.replace(/:[0-9a-f]{16}$/, ""))).toEqual([`${a.id}@1`, `${b.id}@1`]);
 		expect([w.loops()[a.id].run, w.loops()[b.id].run]).toEqual([true, true]);
 		// meanwhile: beta changes, gamma joins and starts
 		await w.cli(["pause", "beta"]);
 		await w.cli(["projects", "add", c.dir]);
 		await w.cli(["start", "gamma"]);
 		const gone = "00000000-0000-4000-8000-000000000000";
-		const r = await w.cli(["stop", "--all", "--confirm", `${set},${gone}@0`, "--json"]);
+		const r = await w.cli(["stop", "--all", "--confirm", `${set},${gone}@0:0123456789abcdef`, "--json"]);
 		expect(r.code).toBe(1);
 		expect(JSON.parse(r.out).results.map((x) => [x.id, x.outcome, x.did])).toEqual([[a.id, "done", "draining"], [b.id, "skipped", null], [gone, "skipped", null]]);
 		expect([w.loops()[a.id].run, w.loops()[b.id].run, w.loops()[c.id].run]).toEqual([false, true, true]);
@@ -195,6 +196,97 @@ describe("loop controls", () => {
 		expect((await w.cli(["stop", "--all"], { ask: async (q) => { asked.push(q); return true; } })).code).toBe(0);
 		expect(asked).toEqual(["Stop these? [y/N] "]);
 		expect([w.loops()[b.id].run, w.loops()[c.id].run]).toEqual([false, false]);
+	});
+
+	// started loop of p whose lock its launch l has taken, reconciled
+	const running = async (w, p) => {
+		await w.cli(["start", p.dir]);
+		await w.settle(p);
+		const l = w.launches.findLast((x) => x.cwd === p.dir);
+		w.takeLock(p, l);
+		await w.settle(p);
+		return l;
+	};
+	// the supervisor brings a crashed loop back: a new owner at the same loop revision
+	const crashAndReplace = async (w, p, l) => {
+		const rev = w.loops()[p.id].revision;
+		w.exitLoop(p, l, 1, false);
+		const n = w.launches.length;
+		for (let i = 0; i < 10 && w.launches.length === n; i++) { await w.settle(p); await w.advance(5_000); }
+		const next = w.launches.at(-1);
+		expect([w.launches.length, next.cwd]).toEqual([n + 1, p.dir]);
+		w.takeLock(p, next);
+		await w.settle(p);
+		expect(w.loops()[p.id].revision).toBe(rev);
+	};
+
+	test("stop --all: a token is the reviewed drain of that owner; a replaced owner or --now on it is skipped, the rest act once", async () => {
+		const w = await world(), a = w.checkout("alpha"), b = w.checkout("beta");
+		for (const p of [a, b]) await w.cli(["projects", "add", p.dir]);
+		const la = await running(w, a);
+		const lb = await running(w, b);
+		const preview = await w.cli(["stop", "--all", "--json"], { ask: null });
+		const pv = JSON.parse(preview.out);
+		expect([preview.code, pv.applied, pv.targets.map((t) => [t.id, t.pid !== null])]).toEqual([2, false, [[a.id, true], [b.id, true]]]);
+		const set = pv.targets.map((t) => t.token).join(",");
+		expect(pv.confirm).toContain(`--confirm ${set}`);
+		// the same tokens on another action: nothing is done
+		const now = await w.cli(["stop", "--all", "--now", "--confirm", set, "--json"]);
+		expect([now.code, JSON.parse(now.out).results.map((x) => x.outcome)]).toEqual([1, ["skipped", "skipped"]]);
+		expect(w.signals).toEqual([]);
+		await crashAndReplace(w, a, la);
+		const r = await w.cli(["stop", "--all", "--confirm", set, "--json"]);
+		expect(JSON.parse(r.out).results.map((x) => [x.id, x.outcome, x.did])).toEqual([[a.id, "skipped", null], [b.id, "done", "draining"]]);
+		expect([w.loops()[a.id].run, w.loops()[b.id].run]).toEqual([true, false]);
+		expect(w.signals.map((s) => s.pid)).toEqual([lb.pid + 500_000]); // beta's drain alone, once
+		expect((await w.cli(["stop", "--all", "--confirm", set, "--json"])).code).toBe(1); // spent: beta's loop moved on
+		expect(w.signals).toHaveLength(1);
+		w.exitLoop(b, lb, 0);
+		await w.settle(b);
+
+		// a terminal: the owner replaced while the question is open
+		const c = w.checkout("gamma");
+		await w.cli(["projects", "add", c.dir]);
+		const lc = await running(w, c);
+		const sent = w.signals.length;
+		const asked = await w.cli(["stop", "--all"], { ask: async () => { await crashAndReplace(w, c, lc); return true; } });
+		expect(asked.code).toBe(1);
+		expect(asked.out).toMatch(/Stop 2 loops \(no new sessions; each exits once its running sessions are finalized\):\n {2}alpha .* pid \d+\n {2}gamma .* pid \d+/);
+		expect(asked.out).toContain(`alpha (${a.id.slice(0, 8)}): draining`);
+		expect(asked.out).toContain(`gamma (${c.id.slice(0, 8)}): skipped: it changed since the preview`);
+		expect([w.loops()[a.id].run, w.loops()[c.id].run]).toEqual([false, true]);
+		expect(w.signals.length - sent).toBe(1);
+	});
+
+	test("start --all: a token binds the options and the host and slots shown; a changed or removed project is skipped, the rest launch once", async () => {
+		const w = await world(), a = w.checkout("alpha"), b = w.checkout("beta"), c = w.checkout("gamma"), d = w.checkout("delta");
+		for (const p of [a, b, c, d]) await w.cli(["projects", "add", p.dir]);
+		await w.cli(["projects", "set", "beta", "--slots", "3", "--host", "headless"]);
+		const preview = await w.cli(["start", "--all"], { ask: null });
+		expect(preview.code).toBe(2);
+		expect(preview.out).toContain("Start 4 loops (each launched as shown):");
+		expect(preview.out).toMatch(/ {2}alpha .* on host headless, 2 slots\n {2}beta .* on host headless, 3 slots\n/);
+		const set = /--confirm (\S+)/.exec(preview.out)[1];
+		// other options than the reviewed ones: nothing starts
+		const other = await w.cli(["start", "--all", "--paused", "--confirm", set, "--json"]);
+		expect(JSON.parse(other.out).results.map((x) => x.outcome)).toEqual(["skipped", "skipped", "skipped", "skipped"]);
+		await w.cli(["projects", "set", "beta", "--slots", "5"]);
+		await w.cli(["projects", "set", "gamma", "--host", "tern"]);
+		await w.cli(["projects", "remove", "delta"]);
+		const r = await w.cli(["start", "--all", "--confirm", set, "--json"]);
+		expect(r.code).toBe(1);
+		expect(JSON.parse(r.out).results.map((x) => [x.id, x.outcome, x.did])).toEqual([[a.id, "done", "started"], [b.id, "skipped", null], [c.id, "skipped", null], [d.id, "skipped", null]]);
+		await w.settle(a, b, c);
+		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir]);
+		expect([w.loops()[b.id], w.loops()[c.id]]).toEqual([undefined, undefined]);
+
+		// a terminal: slots changed while the question is open
+		const asked = await w.cli(["start", "--all"], { ask: async () => { await w.cli(["projects", "set", "gamma", "--slots", "4"]); return true; } });
+		expect(asked.out).toMatch(/ {2}beta .* on host headless, 5 slots\n {2}gamma .* on host tern, 2 slots\n/);
+		expect(asked.out).toContain(`beta (${b.id.slice(0, 8)}): started`);
+		expect(asked.out).toContain(`gamma (${c.id.slice(0, 8)}): skipped: it changed since the preview`);
+		await w.settle(a, b, c);
+		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir, b.dir]);
 	});
 });
 

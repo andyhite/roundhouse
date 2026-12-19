@@ -47,7 +47,7 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["stop [<project> | --all] [--now] [--json]", "the daemon stops the loop: it drains (no new sessions, exits once the running ones are finalized), or with --now exits at once leaving them for the next loop; it stays stopped"],
 	["restart [<project> | --all] [--json]", "stop the loop now and start it again on the same host, slots, pause and mode; the new loop takes over its sessions"],
 	["pause [<project>] | resume [<project>] [--json]", "the daemon's loop starts no new sessions (running ones finish) until resume, across restarts; a Runs-only loop has no scheduling to pause"],
-	["start|restart|stop --all [--confirm <id>@<revision>,...]", "every project the action applies to now, previewed with ids and loop revisions; a terminal asks before acting; with no terminal it prints the preview and the --confirm command and does nothing (exit 2); --confirm acts on exactly that set, skipping and reporting a project removed or changed since (exit 1 when any was skipped or refused)"],
+	["start|restart|stop --all [--confirm <id>@<revision>:<basis>,...]", "every project the action applies to now, previewed with ids, loop revisions and how each would run; a terminal asks before acting; with no terminal it prints the preview and the --confirm command and does nothing (exit 2); each token binds the action and options asked, the loop's owner and the checkout and launch settings shown; --confirm acts on exactly that set, skipping and reporting a project removed or changed since (exit 1 when any was skipped or refused)"],
 ]);
 
 const LESS_OFTEN = helpGroup("Less often:", [

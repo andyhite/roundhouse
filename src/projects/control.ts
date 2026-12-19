@@ -2,8 +2,11 @@
 // src/daemon/supervisor.ts) from the CLI. main(deps) (argv as after `roundhouse`) returns the exit code.
 // - Each acts on one registered project (./target.ts: an id, a path, a display name only one project has, or the
 //   checkout it runs in) or, for start, restart and stop, on --all: the projects that action applies to now, previewed
-//   as exact ids at their loop revisions. A terminal asks before acting; with none, --confirm <id@revision>,… names the
-//   previewed set (exit 2 without it: nothing done). Only that set is acted on, each at its revision: a target removed
+//   with how each would run, as tokens id@revision:basis. The basis binds the action as asked (stop or stop --now, and
+//   start's options), the loop revision, the owner generation it reaches and the checkout and launch settings it runs
+//   with (src/views/model.ts expectOf, as a view's action). A terminal asks before acting; with none, --confirm
+//   <token>,… names the previewed set (exit 2 without it: nothing done). Only that set is acted on: each target is
+//   reviewed again and sent with what it expects, which the supervisor checks in its checkout's queue; a target removed
 //   or changed since is skipped and reported, never replaced by another project of the same name.
 // - start [--host tern|headless] [--slots N] [--paused] [--runs]: the host is the explicit one, else the project's saved
 //   preference, else headless (the CLI's interface); a host that can't run here is refused, never swapped. --slots
@@ -13,6 +16,7 @@
 //   first Ctrl-C or SIGTERM drains it, a second Ctrl-C detaches it (its sessions left for the next loop); a hangup (the
 //   terminal closed) ends only the following, exit 129: the daemon keeps the loop.
 // Exit: 0 done (or already so), 1 refused, stale or unavailable (said with the next step), 2 a usage error.
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { DaemonError, connect as daemonConnect, type ConnectOptions, type Connection } from "../daemon/client.ts";
@@ -25,8 +29,9 @@ import { pidAlive } from "../runtime/process.ts";
 import { isUuid, projectsDir } from "../runtime/project-state.ts";
 import { RegistryError, type Listed } from "./registry.ts";
 import { resolveTarget } from "./target.ts";
+import { expectOf, type Action } from "../views/model.ts";
 
-export const USAGE = "usage: roundhouse start [PROJECT | --all [--confirm ID@REV,...]] [--host tern|headless] [--slots N] [--paused] [--runs] [--json] | restart|stop [PROJECT | --all [--confirm ID@REV,...]] [--json] (stop: [--now]) | pause|resume [PROJECT] [--json]";
+export const USAGE = "usage: roundhouse start [PROJECT | --all [--confirm ID@REV:BASIS,...]] [--host tern|headless] [--slots N] [--paused] [--runs] [--json] | restart|stop [PROJECT | --all [--confirm ID@REV:BASIS,...]] [--json] (stop: [--now]) | pause|resume [PROJECT] [--json]";
 
 type Sig = "SIGINT" | "SIGTERM" | "SIGHUP";
 export interface ControlDeps {
@@ -43,7 +48,7 @@ export interface ControlDeps {
 	sleep?: (ms: number) => Promise<void>;
 }
 
-interface Loop { desired: { run: boolean; revision: number; host: Host; mode: string; slots: number; paused: boolean; stop: string | null; error: string | null; launch: unknown } | null; observed: { act: string | null; alive: boolean; pid: number | null; error: string | null; child: number | null } }
+interface Loop { desired: { run: boolean; revision: number; host: Host; mode: string; slots: number; paused: boolean; stop: string | null; error: string | null; launch: unknown } | null; observed: { act: string | null; alive: boolean; pid: number | null; owner: string | null; error: string | null; child: number | null } }
 interface Result { id: string; did: string; revision: number; desired: Loop["desired"] }
 const METHOD = { start: "loops.start", stop: "loops.drain", restart: "loops.restart", pause: "loops.pause", resume: "loops.resume" } as const;
 type Verb = keyof typeof METHOD;
@@ -64,10 +69,12 @@ async function lists(c: Connection): Promise<{ revision: number; projects: Liste
 	return { revision: p.revision, projects: p.projects as Listed[], loops: new Map((l.loops as (Loop & { id: string })[]).map((x) => [x.id, x])) }; // the daemon's own answers
 }
 
+// How a loop runs, in words.
+const onHost = (d: { host: string; mode: string; slots: number; paused: boolean }) => `on host ${d.host}, ${d.mode === "runs" ? "its saved Runs alone" : `${d.slots} slot${d.slots === 1 ? "" : "s"}${d.paused ? ", paused" : ""}`}`;
 // What a loop action did, in words.
 function said(verb: Verb | "stop --now", p: Listed, r: Result): string {
 	const d = r.desired, name = `${p.shown} (${short(p.id)})`;
-	const how = d ? `on host ${d.host}, ${d.mode === "runs" ? "its saved Runs alone" : `${d.slots} slot${d.slots === 1 ? "" : "s"}${d.paused ? ", paused" : ""}`}` : "";
+	const how = d ? onHost(d) : "";
 	switch (r.did) {
 		case "started": return `Started ${name}'s loop ${how}.`;
 		case "adopted": return `${name}'s loop was already running: the daemon keeps it now, ${how}.`;
@@ -113,7 +120,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 		else if (a === "--runs" && verb === "start") runs = true;
 		else if (a === "--host" && verb === "start") { const v = rest[++i]; if (!validHost(v)) return usage("--host takes tern or headless"); host = v; }
 		else if (a === "--slots" && verb === "start") { const v = rest[++i] ?? ""; if (!/^\d+$/.test(v) || +v < 1 || +v > 1000) return usage("--slots takes a whole number from 1 to 1000"); slots = +v; }
-		else if (a === "--confirm") { const v = rest[++i]; if (!v) return usage("--confirm takes the previewed ID@REV list"); confirm = v; }
+		else if (a === "--confirm") { const v = rest[++i]; if (!v) return usage("--confirm takes the previewed ID@REV:BASIS list"); confirm = v; }
 		else if (!a.startsWith("-") && target === undefined) target = a;
 		else return usage(`unknown option ${JSON.stringify(a)}`);
 	}
@@ -123,6 +130,20 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 	if (runs && paused) return usage("a Runs-only loop has no scheduling to pause");
 	const method = now ? "loops.detach" : METHOD[verb];
 	const params = (id: string): Record<string, unknown> => ({ id, ...(host && { host }), ...(runs && { mode: "runs" }), ...(paused && { paused: true }) });
+	// What a bulk target is reviewed on, and checked against again before it acts: the action as asked (its method and
+	// options), the loop revision, what it reaches and runs with (expectOf, as a view's action binds it: the owner
+	// generation; a start's checkout, host, slots and session name; a restart's checkout) and a restart's saved launch.
+	// launch: how it would run, shown in the preview (a start's effective host, mode and slots; a restart's saved ones).
+	const action: Action = now ? "detach" : verb === "stop" ? "drain" : verb;
+	const review = (p: Listed, l: Loop | undefined) => {
+		const d = l?.desired ?? null, revision = d?.revision ?? 0;
+		const expect = expectOf(p, { desired: d, observed: l?.observed ?? null }, action);
+		const launch = verb === "start" ? { host: host ?? p.host ?? "headless", mode: runs ? "runs" : "continuous", slots: p.slots ?? 2, paused }
+			: verb === "restart" && d ? { host: d.host, mode: d.mode, slots: d.slots, paused: d.paused } : null;
+		const basis = createHash("sha256").update(JSON.stringify([method, host ?? null, runs, paused, p.id, revision, expect, launch])).digest("hex").slice(0, 16);
+		return { id: p.id, name: p.shown, revision, basis, launch, pid: l?.observed.pid ?? null, expect };
+	};
+	const token = (t: { id: string; revision: number; basis: string }) => `${t.id}@${t.revision}:${t.basis}`;
 	try {
 		const c = await writer();
 		try {
@@ -134,46 +155,56 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 				stdout(json ? JSON.stringify({ project: { id: p.id, name: p.shown }, ...r }) : said(now ? "stop --now" : verb, p, r));
 				return 0;
 			}
-			// --all: what the action applies to now, at each loop's revision
+			// --all: what the action applies to now, each reviewed on its own basis (review), checked again before it acts
 			const applies = (p: Listed) => {
 				const l = loops.get(p.id), wanted = l?.desired?.run === true, alive = l?.observed.alive === true;
 				return verb === "start" ? p.status === "ok" && !wanted && !alive : verb === "restart" ? wanted : wanted || alive;
 			};
-			const preview = projects.filter(applies).map((p) => ({ id: p.id, name: p.shown, revision: loops.get(p.id)?.desired?.revision ?? 0 }));
-			let set = preview;
 			const what = now ? "stop now" : verb;
+			const preview = projects.filter(applies).map((p) => review(p, loops.get(p.id)));
+			let set: { id: string; name: string; revision: number; basis: string }[] = preview;
 			if (confirm === undefined) {
 				if (!preview.length) { stdout(json ? JSON.stringify({ verb: what, targets: [], results: [] }) : `No loops to ${what}.`); return 0; }
-				const list = preview.map((t) => `${t.id}@${t.revision}`).join(",");
+				const list = preview.map(token).join(",");
 				const again = ["roundhouse", verb, "--all", ...(now ? ["--now"] : []), ...(host ? ["--host", host] : []), ...(paused ? ["--paused"] : []), ...(runs ? ["--runs"] : []), "--confirm", list].join(" ");
-				const lines = [`${what[0]?.toUpperCase()}${what.slice(1)} ${preview.length} loop${preview.length === 1 ? "" : "s"}:`, ...preview.map((t) => `  ${t.name}  ${t.id}  revision ${t.revision}`)];
+				const does = verb === "start" ? "each launched as shown" : verb === "restart" ? "each detached, then launched again as shown, the new loop taking over its sessions"
+					: now ? "each exits at once; its running sessions are left for the next loop" : "no new sessions; each exits once its running sessions are finalized";
+				const lines = [`${what[0]?.toUpperCase()}${what.slice(1)} ${preview.length} loop${preview.length === 1 ? "" : "s"} (${does}):`,
+					...preview.map((t) => `  ${t.name}  ${t.id}  revision ${t.revision}${t.launch ? `  ${onHost(t.launch)}` : t.pid ? `  pid ${t.pid}` : ""}`)];
+				const targets = preview.map(({ expect: _, ...t }) => ({ ...t, token: token(t) }));
 				const terminal = ask === undefined ? (process.stdin.isTTY && process.stdout.isTTY ? realAsk : null) : ask;
 				if (!terminal) {
-					stdout(json ? JSON.stringify({ verb: what, targets: preview, applied: false, confirm: again }) : [...lines, `Nothing was done. To act on exactly these, run:\n  ${again}`].join("\n"));
+					stdout(json ? JSON.stringify({ verb: what, targets, applied: false, confirm: again }) : [...lines, `Nothing was done. To act on exactly these, run:\n  ${again}`].join("\n"));
 					return 2;
 				}
 				stdout(lines.join("\n"));
 				if (!(await terminal(`${what[0]?.toUpperCase()}${what.slice(1)} these? [y/N] `))) { stdout("Nothing was done."); return 0; }
 			} else {
-				const parsed = confirm.split(",").map((s) => /^([0-9a-f-]{36})@(\d+)$/.exec(s));
-				if (parsed.some((m) => !m || !isUuid(m[1]))) return usage("--confirm takes ID@REV,… as the preview printed it");
-				set = parsed.map((m) => ({ id: m?.[1] ?? "", name: "", revision: Number(m?.[2]) }));
+				const parsed = confirm.split(",").map((s) => /^([0-9a-f-]{36})@(\d+):([0-9a-f]{16})$/.exec(s));
+				if (parsed.some((m) => !m || !isUuid(m[1]))) return usage("--confirm takes ID@REV:BASIS,… as the preview printed it");
+				set = parsed.map((m) => ({ id: m?.[1] ?? "", name: "", revision: Number(m?.[2]), basis: m?.[3] ?? "" }));
 			}
-			// acted on one at a time, each checked again: membership here, its revision at the supervisor
-			const listed = (await lists(c)).projects;
+			// acted on one at a time, each reviewed again: membership and its basis here, what it reaches and runs with
+			// (expect) at the supervisor, in the checkout's queue
+			const live = await lists(c);
 			const results: { id: string; name: string; outcome: "done" | "skipped" | "refused"; did: string | null; why: string | null }[] = [];
 			for (const t of set) {
-				const p = listed.find((x) => x.id === t.id), name = p?.shown ?? (t.name || short(t.id));
+				const p = live.projects.find((x) => x.id === t.id), name = p?.shown ?? (t.name || short(t.id));
 				if (!p) { results.push({ id: t.id, name, outcome: "skipped", did: null, why: "it is no longer a registered project" }); continue; }
+				const cur = review(p, live.loops.get(p.id));
+				if (cur.revision !== t.revision || cur.basis !== t.basis) {
+					results.push({ id: t.id, name, outcome: "skipped", did: null, why: `it changed since the preview (${cur.revision !== t.revision ? `its loop is at revision ${cur.revision}, not ${t.revision}` : `its loop's owner, checkout or launch settings, or the ${what} and its options asked, differ`}); nothing was done to it` });
+					continue;
+				}
 				try {
-					const r = await c.call(method, { ...params(t.id), revision: t.revision }) as Result;
+					const r = await c.call(method, { ...params(t.id), revision: t.revision, expect: cur.expect }) as Result;
 					results.push({ id: t.id, name, outcome: "done", did: r.did, why: null });
 				} catch (e) {
 					if (!(e instanceof DaemonError)) throw e;
 					results.push({ id: t.id, name, outcome: e.kind === "stale" ? "skipped" : "refused", did: null, why: e.kind === "stale" ? `it changed since the preview (${e.message})` : `${e.message}${e.next ? `. ${e.next}` : ""}` });
 				}
 			}
-			stdout(json ? JSON.stringify({ verb: what, targets: set, results }) : results.map((r) => `${r.name} (${short(r.id)}): ${r.outcome === "done" ? r.did : `${r.outcome}: ${r.why}`}`).join("\n"));
+			stdout(json ? JSON.stringify({ verb: what, targets: set.map((t) => ({ id: t.id, name: t.name, revision: t.revision, basis: t.basis, token: token(t) })), results }) : results.map((r) => `${r.name} (${short(r.id)}): ${r.outcome === "done" ? r.did : `${r.outcome}: ${r.why}`}`).join("\n"));
 			return results.every((r) => r.outcome === "done") ? 0 : 1;
 		} finally { c.close(); }
 	} catch (e) { return fail(e); }

@@ -81,16 +81,16 @@ export function actionsOf(loop: Loop, location: { ok: boolean; why: string | nul
 
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
 // What action reaches and runs with, which the supervisor checks again when it acts: the owner generation and, for a
-// start, the checkout and launch settings (a restart: the checkout it relaunches in).
-export function expectOf(f: Facts, action: Action): Expect {
-	const m = f.member, owner = typeof f.loop.observed?.owner === "string" ? f.loop.observed.owner : null;
+// start, the checkout and launch settings (a restart: the checkout it relaunches in). The CLI's bulk actions bind to it too.
+export function expectOf(m: Listed, loop: Loop, action: Action): Expect {
+	const owner = typeof loop.observed?.owner === "string" ? loop.observed.owner : null;
 	if (action === "start") return { owner, checkout: m.path, launch: { host: m.host, slots: m.slots, name: m.name } };
 	return action === "restart" ? { owner, checkout: m.path } : { owner };
 }
 // What action on f's project is decided from: a view whose basis for it differs from this can't authorize it.
 export const basisOf = (f: Facts, action: Action) => {
 	const { desired: d, observed: o } = f.loop;
-	return digest([f.instance, f.member.id, f.member.status, action, d?.revision ?? null, d?.run ?? null, o?.stale ?? null, o?.alive ?? null, o?.act ?? null, expectOf(f, action)]);
+	return digest([f.instance, f.member.id, f.member.status, action, d?.revision ?? null, d?.run ?? null, o?.stale ?? null, o?.alive ?? null, o?.act ?? null, expectOf(f.member, f.loop, action)]);
 };
 
 // The facts a view is made from. repo: the last read (transcripts stripped), null before the first; readError: why
