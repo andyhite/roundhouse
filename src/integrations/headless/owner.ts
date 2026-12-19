@@ -30,8 +30,9 @@
 //   frame that doesn't fit whole goes from journal.jsonl in pieces as the socket drains, never truncated: a reply waits
 //   for its last byte, and a client cut off mid-frame has only a torn line, no frame. A client that falls behind, and every
 //   attach's replay, is fed from the journal the same way; frames the journal doesn't hold reach it as a gap frame
-//   (gapFrame, whose after/next is where it resumes). A healthy client gets every frame that fits live, kept or not. A
-//   client whose replies alone pass clientCap is disconnected.
+//   (gapFrame, whose after/next is where it resumes). A healthy client gets every frame that fits live, kept or not. Replies
+//   held behind a frame are limited to clientCap minus half, so a frame always has room to progress. A client whose replies
+//   alone pass that limit, or clientCap, is disconnected.
 // - Write order, so a reader of a dead owner's files knows what it may have left: owner.lock appears whole; owner.json is
 //   saved before omp is spawned (a record means omp may have run); `ended` is saved before owner.lock is removed.
 import { appendFileSync, chmodSync, closeSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
@@ -290,7 +291,7 @@ function ownerMain(spec: OwnerSpec): void {
 					if (!got) return;
 					d.pos += got;
 					push(s, piece.subarray(0, got));
-					if (d.pos === d.end) { d.cursor = d.line; for (const b of d.held.splice(0)) push(s, b); d.heldBytes = 0; }
+					if (d.pos === d.end) { d.cursor = d.line; while (d.held.length) { const b = d.held.shift()!; d.heldBytes -= b.length; push(s, b); } } // moved, not counted twice
 					continue;
 				}
 				if (d.pos >= journalBytes) { gap(seq + 1); return; }
@@ -308,8 +309,10 @@ function ownerMain(spec: OwnerSpec): void {
 	}
 	function reply(s: Client, o: Frame): void {
 		const d = s.data, b = enc.encode(`${JSON.stringify({ reply: true, ...o })}\n`);
-		if (d.queued + d.heldBytes + b.length > spec.clientCap) { clients.delete(s); s.terminate(); return; } // it sends and never reads
-		if (d.pos < d.end) { d.held.push(b); d.heldBytes += b.length; d.peak = Math.max(d.peak, d.queued + d.heldBytes); } // never inside a frame
+		// Held replies take the half frames don't use, so a frame always has room to progress and queued + held never passes clientCap.
+		const inFrame = d.pos < d.end;
+		if (d.queued + d.heldBytes + b.length > spec.clientCap || (inFrame && d.heldBytes + b.length > spec.clientCap - half)) { clients.delete(s); s.terminate(); return; } // it sends and never reads
+		if (inFrame) { d.held.push(b); d.heldBytes += b.length; d.peak = Math.max(d.peak, d.queued + d.heldBytes); } // never inside a frame
 		else push(s, b);
 	}
 	const refuse = (s: Client, op: string, why: string): void => { journal({ owner: "refused", op, why }); reply(s, { op, ok: false, why }); };

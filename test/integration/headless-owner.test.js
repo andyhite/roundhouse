@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { connect } from "node:net";
 import { makeHeadlessHost } from "../../src/integrations/headless-host.ts";
 import { follow, request } from "../../src/integrations/headless/client.ts";
 import { ensureHelper } from "../../src/integrations/headless/helper.ts";
@@ -227,6 +228,83 @@ d("the headless stdio owner", () => {
 			expect(frames.filter((f) => f.omp?.text === big)).toHaveLength(1);
 			expect(frames.at(-1)).toMatchObject({ owner: "end", status: "finished" });
 		}
+	}, 60_000);
+
+	// A follower that reads nothing asks for status while a frame many times clientCap is part way to it: its replies are held
+	// behind the frame, and queued + held stays within clientCap (measured by the owner's own peak) and arrive whole, in order,
+	// after the frame. One that asks for more than the replies' half is disconnected; a healthy follower never notices.
+	test("replies held behind a large frame count against clientCap, and a flood of them is cut off", async () => {
+		const small = "é漢🙂".repeat(100), big = "é漢🙂".repeat(100_000), clientCap = 60_000, half = clientCap / 2;
+		const release = join(tmp, "held.release");
+		const o = start("held", { steps: [{ do: "sleep", ms: 1000 }, { do: "frames", count: 200, text: small }, { do: "frames", count: 1, text: big }, { do: "frames", count: 100, text: "tail" }, { do: "sh", cmd: `while [ ! -e ${release} ]; do sleep 0.1; done` }] }, { journalCap: 8 << 20, clientCap, sampleMs: 60_000 });
+		const socket = o.spec.socket;
+		await waitFor(() => existsSync(socket), 10_000, "the owner's socket");
+		const done = (fs) => fs.some((f) => f.omp?.text === "tail" && f.omp.n === 99);
+		const healthy = [];
+		const h = follow(socket, "held", 0, (f) => { if (f.reply !== true) healthy.push(f); });
+		const status = async () => (await request(socket, "held", { op: "status" })).followers;
+		const attachJustBefore = () => `${JSON.stringify({ op: "attach", attempt: "held", from: o.journal().find((f) => f.omp?.text === big).seq - 1 })}\n`; // the big frame is the first thing it is sent
+		const statusLine = `${JSON.stringify({ op: "status" })}\n`;
+		// A raw connection that reads nothing until read(): its socket is the only thing that holds the owner's bytes back.
+		const raw = (first) => {
+			const s = connect(socket), chunks = [];
+			s.write(first);
+			return { s, chunks, closed: new Promise((r) => s.once("close", r)), read: () => { s.on("data", (c) => chunks.push(c)); s.resume(); }, frames: () => Buffer.concat(chunks).toString().split("\n").slice(0, -1).map((l) => JSON.parse(l)) };
+		};
+		try {
+			await waitFor(() => done(healthy), 20_000, "the healthy follower to get the last frame");
+			const size = Buffer.byteLength(JSON.stringify({ reply: true, ...(await request(socket, "held", { op: "status" })) })) + 150; // a reply's size, with room for the followers listed
+			const fit = Math.floor((half - 500) / size);
+			expect(fit).toBeGreaterThan(1);
+
+			// A few status requests, together within the replies' half: held, then delivered after the frame.
+			const slow = raw(attachJustBefore());
+			await waitFor(async () => (await status()).some((f) => f.queued > half - 5000), 10_000, "the big frame to fill the follower's queue");
+			slow.s.write(statusLine.repeat(fit));
+			await waitFor(async () => (await status()).some((f) => f.queued > half), 10_000, "replies held behind the frame (queued + held over the frames' half)");
+			for (const f of await status()) { expect(f.queued).toBeLessThanOrEqual(clientCap); expect(f.peak).toBeLessThanOrEqual(clientCap); }
+			slow.read();
+			await waitFor(() => (Buffer.concat(slow.chunks).toString().match(/"op":"status"/g) ?? []).length >= fit, 20_000, "the held replies to arrive after the frame");
+			for (const f of await status()) expect(f.peak).toBeLessThanOrEqual(clientCap); // moving the held replies into the queue counted them once
+			writeFileSync(release, "");
+			await Promise.race([slow.closed, pause(30_000)]);
+			const got = slow.frames();
+			const seqs = got.filter((f) => f.reply !== true).map((f) => f.seq);
+			const all = o.journal().map((f) => f.seq);
+			expect(seqs).toEqual(all.slice(all.length - seqs.length)); // every frame from the big one on, once, in order, the end last
+			expect(got.filter((f) => f.omp?.text === big)).toHaveLength(1);
+			expect(got.filter((f) => f.reply === true && f.op === "status" && f.ok)).toHaveLength(fit);
+			expect(got.filter((f) => f.reply === true).map((f) => f.op)).toEqual(["attach", ...Array(fit).fill("status")]);
+			expect(got.indexOf(got.find((f) => f.omp?.text === big))).toBeLessThan(got.findIndex((f) => f.reply === true && f.op === "status")); // never inside a frame
+			expect(await o.exit).toBe(0);
+		} finally { h.close(); }
+		expect(healthy.map((f) => f.seq)).toEqual(o.journal().map((f) => f.seq)); // the healthy follower got every frame
+	}, 60_000);
+
+	test("a follower whose held replies pass the replies' half is disconnected; a healthy one is unaffected", async () => {
+		const small = "é漢🙂".repeat(100), big = "é漢🙂".repeat(100_000), clientCap = 60_000, half = clientCap / 2;
+		const release = join(tmp, "heldflood.release");
+		const o = start("heldflood", { steps: [{ do: "sleep", ms: 1000 }, { do: "frames", count: 200, text: small }, { do: "frames", count: 1, text: big }, { do: "frames", count: 100, text: "tail" }, { do: "sh", cmd: `while [ ! -e ${release} ]; do sleep 0.1; done` }] }, { journalCap: 8 << 20, clientCap, sampleMs: 60_000 });
+		const socket = o.spec.socket;
+		await waitFor(() => existsSync(socket), 10_000, "the owner's socket");
+		const healthy = [];
+		const h = follow(socket, "heldflood", 0, (f) => { if (f.reply !== true) healthy.push(f); });
+		const statusLine = `${JSON.stringify({ op: "status" })}\n`;
+		const s = connect(socket);
+		const closed = new Promise((r) => s.once("close", r));
+		try {
+			await waitFor(() => healthy.some((f) => f.omp?.text === "tail" && f.omp.n === 99), 20_000, "the healthy follower to get the last frame");
+			s.write(`${JSON.stringify({ op: "attach", attempt: "heldflood", from: o.journal().find((f) => f.omp?.text === big).seq - 1 })}\n`);
+			await waitFor(async () => (await request(socket, "heldflood", { op: "status" })).followers.some((f) => f.queued > half - 5000), 10_000, "the frame to fill the flooder's queue");
+			s.write(statusLine.repeat(200)); // far more than the replies' half
+			s.resume(); // reads what was sent, then sees the owner hang up
+			await Promise.race([closed, pause(10_000)]);
+			expect(s.destroyed || s.readyState === "closed").toBe(true);
+			for (const f of (await request(socket, "heldflood", { op: "status" })).followers) expect(f.peak).toBeLessThanOrEqual(clientCap);
+			writeFileSync(release, "");
+			expect(await o.exit).toBe(0);
+		} finally { h.close(); s.destroy(); }
+		expect(healthy.map((f) => f.seq)).toEqual(o.journal().map((f) => f.seq));
 	}, 60_000);
 
 	test("a killed owner: the lock stays, omp exits, a second owner is refused", async () => {

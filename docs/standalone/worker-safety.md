@@ -260,8 +260,9 @@ loop refuses to start, nothing claimed). It keeps the contract above, with these
   record (`dropped`), not kept, and the first drop is journaled once (`journal-full`). Each client has at most 4 MiB
   outstanding (`clientCap`), frames at most half of that, however large one frame is: a frame that doesn't fit whole,
   a client that falls behind, and every attach's replay are fed from the journal in pieces as its socket drains, never
-  all at once and never truncated (a reply waits for the frame's last byte; a client cut off mid-frame has only a torn
-  line, which is no frame), and frames the journal doesn't hold reach it as a gap frame naming where it resumes. A
+  all at once and never truncated (a reply waits for the frame's last byte, and replies held that way count against
+  `clientCap` and take at most half of it, so a frame can always progress; a client that asks for more is disconnected; a
+  client cut off mid-frame has only a torn line, which is no frame), and frames the journal doesn't hold reach it as a gap frame naming where it resumes. A
   client that keeps up gets every frame that fits live, kept or not; a slow one never slows omp, the owner or another
   client.
 - **Outcomes.** A clean exit finalizes as any session does. An uncertain exit whose cleanup was proven (`replaceable`)
