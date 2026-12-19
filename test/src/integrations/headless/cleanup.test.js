@@ -1,8 +1,8 @@
-// The worker-safety owner's cleanup (cleanup.js) on a fake process table: every command it runs (ps, the responsibility
-// helper, lsof), every signal and the services registry are answered in-process, so each lookup failure is injected
-// deterministically and no real process is ever signalled.
+// The headless owner's cleanup (src/integrations/headless/cleanup.ts) on a fake process table: every command it runs (ps, the
+// responsibility helper, lsof), every signal and the services registry are answered in-process, so each lookup failure is
+// injected deterministically and no real process is ever signalled.
 import { describe, expect, test } from "bun:test";
-import { makeCleanup, refuseRecover } from "./cleanup.js";
+import { makeCleanup, refuseRecover } from "../../../../src/integrations/headless/cleanup.ts";
 
 const OWNER = 500, CWD = "/work/repo", LAUNCHED = Date.parse("2026-12-18T10:00:00");
 const start = (s) => `Fri Dec 18 10:00:${String(s).padStart(2, "0")} 2026`;

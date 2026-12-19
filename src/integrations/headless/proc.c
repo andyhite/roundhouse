@@ -1,4 +1,4 @@
-// The worker-safety probe's process helper (macOS only; docs/standalone/worker-safety.md). Two commands:
+// The headless host's process helper (macOS only; docs/standalone/worker-safety.md). Two commands:
 //
 //   proc exec-disclaimed <program> [args…]   replaces itself with program, which becomes responsible for itself: every process
 //                                            it then starts, at any depth, through setsid, setpgid and reparenting to launchd,
@@ -6,7 +6,7 @@
 //   proc responsible <pid>…                  prints "<pid> <responsible pid>" per pid, 0 when the pid is gone
 //
 // The kernel answers a process's own pid once its responsible process has exited, so the attribution holds only while the
-// responsible process (the probe's per-attempt owner) is alive. Private libsystem calls: the probe compiles this with cc.
+// responsible process (the per-attempt owner) is alive. Private libsystem calls: helper.ts compiles this with cc.
 #include <errno.h>
 #include <signal.h>
 #include <spawn.h>
