@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { DaemonError } from "../../../src/daemon/client.ts";
 import { MethodError, rpcError } from "../../../src/daemon/protocol.ts";
-import { subscribe, watchViews } from "../../../src/views/client.ts";
+import { HELD_MAX, subscribe, watchViews } from "../../../src/views/client.ts";
 import { makeViews } from "../../../src/views/service.ts";
 
 const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222";
@@ -75,6 +75,20 @@ function wire(views, { instance = "inst-1", client = "cli", role = "writer" } = 
 	return { conn, sink, got, lose: (n) => { lost = n; }, drain: () => { sink.full = false; for (const f of drains.splice(0)) f(); } };
 }
 const kindOf = (p) => p.then(() => null, (e) => e.kind ?? e.message);
+// Holds each views.snapshot answer (computed when asked, as the daemon would) until release(), or fails it with fail.
+function gateSnapshots(c) {
+	const call = c.conn.call, gate = { asked: 0, fail: null, waiting: [] };
+	c.conn.call = async (method, params) => {
+		if (method !== "views.snapshot") return call(method, params);
+		gate.asked++;
+		if (gate.fail) { const e = gate.fail; gate.fail = null; throw e; }
+		const answer = await call(method, params);
+		await new Promise((r) => gate.waiting.push(r));
+		return answer;
+	};
+	gate.release = async () => { await flush(); for (const r of gate.waiting.splice(0)) r(); await flush(); };
+	return gate;
+}
 const strip = (s) => s.projects.map(({ at, ...p }) => p);
 
 describe("shared views", () => {
@@ -283,5 +297,99 @@ describe("shared views", () => {
 		expect(s.state().projects.map((p) => p.id)).toEqual([C]);
 		// an id the registry doesn't hold is still refused
 		expect(await kindOf(c.conn.call("views.subscribe", { scope: "project", id: "44444444-4444-4444-8444-444444444444" }))).toBe("refused");
+	});
+
+	test("a fresh snapshot that fails on a still-open connection, with no later change, is reported and recovered by reconnecting", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const opened = [], seen = [], downs = [], waits = [];
+		const ac = new AbortController();
+		const done = watchViews({
+			connect: async () => { const c = wire(v); opened.push(c); if (opened.length === 1) gateSnapshots(c).fail = new DaemonError("unavailable", "views.snapshot got no answer in 3000 ms"); return c.conn; },
+			scope: { scope: "dashboard" }, signal: ac.signal, sleep: async (ms) => { waits.push(ms); }, onDown: (e) => downs.push(e.message),
+			onState: (s, why) => seen.push([why, s.projects.map((p) => p.loop.observed.act)]),
+		});
+		await flush();
+		opened[0].lose(1);
+		w.loops[A].observed.act = "starting"; await v.refresh(A); // lost
+		w.loops[B].observed.act = "starting"; await v.refresh(B); // a gap: its snapshot times out, and nothing more arrives
+		await flush();
+		expect(downs).toEqual(["views.snapshot got no answer in 3000 ms"]);
+		expect(waits).toEqual([100]);
+		expect(opened.length).toBe(2);
+		expect(seen).toEqual([["snapshot", [null, null]], ["snapshot", ["starting", "starting"]]]); // never the stale one again as fresh
+		const fresh = await subscribe(wire(v).conn, { scope: "dashboard" }, () => {});
+		expect(seen.at(-1)[1]).toEqual(fresh.state().projects.map((p) => p.loop.observed.act));
+		ac.abort();
+		await done;
+	});
+
+	test("a reset that arrives while a fresh snapshot is awaited reads again, ending equal to the daemon's", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), gate = gateSnapshots(c), whys = [];
+		const s = await subscribe(c.conn, { scope: "dashboard" }, (_, why) => whys.push(why));
+		c.lose(1);
+		w.loops[A].observed.act = "starting"; await v.refresh(A); // lost
+		w.loops[B].observed.act = "starting"; await v.refresh(B); // a gap: a snapshot is asked for and held back
+		expect(gate.asked).toBe(1);
+		c.sink.full = true;
+		w.loops[A].observed.act = "running"; await v.refresh(A); // dropped: the held snapshot predates it
+		c.drain(); await flush(); // the reset arrives during the snapshot
+		await gate.release();
+		expect(gate.asked).toBe(2);
+		await gate.release();
+		expect(s.state().projects.map((p) => p.loop.observed.act)).toEqual(["running", "starting"]);
+		expect(whys).toEqual(["snapshot", "snapshot", "snapshot"]);
+	});
+
+	test("more changes than can be held during a snapshot are dropped for one more fresh read", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), gate = gateSnapshots(c);
+		const s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		c.sink.notify("views.reset", { sub: s.sub, instance: "inst-1", reason: "slow" });
+		for (let i = 0; i <= HELD_MAX; i++) c.sink.notify("views.changed", { sub: s.sub, instance: "inst-1", seq: 1000 + i, project: { id: A, removed: true } });
+		await gate.release();
+		expect(gate.asked).toBe(2);
+		await gate.release();
+		expect(s.state().projects.map((p) => p.id)).toEqual([A, B]); // none of the dropped changes applied
+	});
+
+	test("a frame-limit refusal ends the watch with that error, at subscribe or at a fresh snapshot, without retrying", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const tooLarge = () => new DaemonError("too-large", "the answer is over the frame limit", "Ask for a narrower scope.");
+		let connects = 0;
+		const refused = wire(v);
+		refused.conn.call = async () => { throw tooLarge(); };
+		const first = watchViews({ connect: async () => { connects++; return refused.conn; }, scope: { scope: "dashboard" }, sleep: async () => {}, onState: () => {} });
+		expect(await kindOf(first)).toBe("too-large");
+		expect(connects).toBe(1);
+		const c = wire(v), downs = [];
+		gateSnapshots(c).fail = tooLarge();
+		const later = watchViews({ connect: async () => { connects++; return c.conn; }, scope: { scope: "dashboard" }, sleep: async () => {}, onDown: (e) => downs.push(e), onState: () => {} });
+		await flush();
+		w.loops[A].observed.act = "starting"; c.lose(1); await v.refresh(A);
+		w.loops[B].observed.act = "starting"; await v.refresh(B);
+		expect(await kindOf(later)).toBe("too-large");
+		expect([connects, downs]).toEqual([2, []]);
+	});
+
+	test("aborting a watch while its fresh snapshot is awaited ends it cleanly: nothing is reported after", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), gate = gateSnapshots(c), seen = [], downs = [];
+		const ac = new AbortController();
+		const done = watchViews({ connect: async () => c.conn, scope: { scope: "dashboard" }, signal: ac.signal, sleep: async () => {}, onDown: (e) => downs.push(e), onState: (_, why) => seen.push(why) });
+		await flush();
+		c.lose(1);
+		w.loops[A].observed.act = "starting"; await v.refresh(A);
+		w.loops[B].observed.act = "starting"; await v.refresh(B);
+		expect(gate.asked).toBe(1);
+		ac.abort();
+		await done;
+		await gate.release();
+		expect([seen, downs]).toEqual([["snapshot"], []]);
 	});
 });
