@@ -9,6 +9,8 @@
 //   --user writes the user config through a temp file and a rename, key order kept, 2-space JSON.
 //   Every set and unset reads, checks and writes under config.lock beside the user config (waited for up to 10 s), so two
 //   writes at once, to the user config or a task draft, apply one after the other and neither loses the other's change.
+//   With neither lockf nor flock on PATH (powershell on Windows) a write is refused before it reads anything, exit 1, nothing
+//   changed; reads (config, view, doctor) need no lock.
 //   --project changes main's committed .roundhouse/config.json (verify, merge and the main check read that copy): one commit
 //   built on main's tree (approve.ts commitToMain), main fast-forwarded where it is checked out or the ref moved by
 //   compare-and-swap; a main checkout with local changes to .roundhouse/config.json is refused, and so is a write when
@@ -322,14 +324,14 @@ export async function main({ argv: given0, cwd = process.cwd(), env = process.en
 			return 0;
 		}
 
-		// one write at a time (see the header): everything it reads is read with the lock held. No lock tool (127): unlocked.
+		// one write at a time (see the header): everything it reads is read with the lock held. No lock tool (127) is a refusal like any other failure: unlocked writes could lose changes.
 		const lock = join(dirname(userConfigFile(env)), "config.lock");
 		mkdirSync(dirname(lock), { recursive: true });
 		flock ??= (f) => fileLock(f, (name) => Bun.which(name, { PATH: env.PATH ?? "" }));
 		for (const until = Date.now() + 10_000; ;) {
 			const held = await flock(lock);
 			if ("release" in held) { unlock = held.release; break; }
-			if (held.code === 127) break;
+			// (127 falls to the failure below: its error names the tools and the next step)
 			if (held.code !== 75) fail(`couldn't take ${lock}: ${"error" in held && held.error ? held.error : `status ${held.code}`}. Nothing changed.`);
 			if (Date.now() > until) fail(`another roundhouse config write still holds ${lock}. Nothing changed: run it again once that one is done.`);
 			await sleep(25);

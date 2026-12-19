@@ -9,6 +9,7 @@ import { mergeConfig } from "../../../src/config/load.ts";
 import { bashRefusal } from "../../../src/integrations/session-guard.ts";
 import { cli, fixture, gitIn as fakeGit, memLock, status } from "../../support/loop-harness.js";
 import { cleanup, concurrent as test } from "../../support/loop-fixture.js";
+import { fileLock } from "../../../src/runtime/file-lock.ts";
 import { gitIn } from "../../support/git.js";
 
 afterAll(() => cleanup());
@@ -625,5 +626,24 @@ describe("roundhouse config --project: one commit on main", () => {
 		expect(project(fx).tasks).toEqual({ half: { every: 300, command: "exit 0", timeout: 30 } });
 		const keys = await config(fx);
 		expect([keys["tasks.half.every"].draft, keys["tasks.other.every"]]).toEqual([undefined, expect.objectContaining({ draft: true, projectValue: 60 })]);
+	});
+
+	test("with no lock tool on PATH a user edit, a project write and a task draft are refused naming the tools, nothing changed; a read still works", async () => {
+		const fx = await fixture({}, { realGit: true });
+		putUser(fx, { limits: { rounds: 4 } });
+		const run = (args) => {
+			const out = [], err = [];
+			return configMain({ argv: ["config", ...args], cwd: fx.repo, env: fx.env, run: fx.loopRun, alive: fx.alive, flock: (f) => fileLock(f, () => null), stdout: (t) => out.push(t), stderr: (t) => err.push(t) })
+				.then((code) => ({ code, out: out.join("\n"), err: err.join("\n") }));
+		};
+		const before = async () => [read(userFile(fx)), read(join(fx.repo, ".roundhouse/config.json")), await git(fx, "rev-parse", "main"), read(join(fx.env.HOME, ".config/roundhouse/config.lock"))];
+		const was = await before();
+		for (const args of [["set", "--user", "limits.rounds", "9"], ["unset", "--user", "limits.rounds"], ["set", "--project", "limits.rounds", "3"], ["set", "tasks.half.every", "300"]]) {
+			const r = await run(args);
+			expect([args.join(" "), r.code, r.out, r.err]).toEqual([args.join(" "), 1, "", expect.stringMatching(/neither lockf nor flock is on PATH.*Install flock.*Nothing changed\./s)]);
+		}
+		expect(await before()).toEqual(was);
+		const view = await run(["--json"]);
+		expect([view.code, JSON.parse(view.out).keys.find((k) => k.key === "limits.rounds").value]).toEqual([0, 4]);
 	});
 });
