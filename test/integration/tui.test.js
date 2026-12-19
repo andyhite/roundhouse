@@ -62,6 +62,9 @@ async function world() {
 const restored = (t) => expect(t.modes()).toEqual({ buffer: "normal", mouse: "none", bracketedPaste: false, cursorHidden: false, cooked: true });
 // The focused region's selected row, its first words without a fold glyph (a focused region's title is marked ▌ too, and isn't a row).
 const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector|Projects|Needs you|Activity)/.test(l))?.split("▌")[1]?.replace(/^[\s▾▸◫]+/, "").slice(0, 28).trim() ?? "";
+// A lone Esc, then the screen change it makes. A key sent while the Esc is unseen can arrive in the same read, and the
+// terminal parser then reads ESC + key as Alt+key, which no view binds: the Esc is dropped and the key acts alone.
+const esc = async (t, done) => { await t.send(KEY.esc); await t.waitFor(done); };
 
 describe("roundhouse dashboard and project in a terminal", () => {
 	test("Dashboard → Project → Back keeps the selection; resize, the floor and the keys; q quits and stops nothing", async () => {
@@ -84,10 +87,8 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		const picked = chosen(t);
 		await t.send(KEY.tab); // into the inspector: the issue stays selected, unfocused
 		await t.waitFor((s) => s.includes("▌Inspector") && t.line(picked).includes("▏")); // both at once, in one frame
-		await t.send(KEY.esc); // inspector → list
-		await t.waitFor(() => t.line(picked).includes("▌"));
-		await t.send(KEY.esc); // Project → Dashboard
-		await t.waitFor("Roundhouse · Dashboard");
+		await esc(t, () => t.line(picked).includes("▌")); // inspector → list
+		await esc(t, "Roundhouse · Dashboard"); // Project → Dashboard
 		expect(t.line("ballast")).toStartWith("│▌▾ ballast");
 		await t.resize(90, 30); // narrow: no Slots column, same selection
 		await t.waitFor((s) => s.includes("90×30") && !s.includes("Slots"));
@@ -117,10 +118,9 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		await t.waitFor(() => chosen(t) === "Session layout 0/2"); // a parent's closed/total follows its title
 		await t.send(KEY.enter);
 		await t.waitFor("Inspector · Esc returns to the list");
-		await t.send(KEY.esc);
-		await t.waitFor((s) => !s.includes("Inspector"));
+		await esc(t, (s) => !s.includes("Inspector"));
 		expect(chosen(t)).toBe("Session layout 0/2");
-		await t.send(KEY.esc, 300);
+		await t.send(KEY.esc, 300); // nothing to go back to: no screen change to wait for, so the pause is the check
 		expect(t.screen()).toContain("Project · ballast"); // launched directly: nothing to go back to
 		t.kill("SIGTERM");
 		expect(await t.exited).toBe(143);
@@ -137,8 +137,7 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		await t.send(KEY.enter);
 		await t.waitFor("Stale: can't read twin: kata list failed");
 		expect(t.screen()).toContain("Issues not read.");
-		await t.send(KEY.esc, 200);
-		await t.waitFor("Roundhouse · Dashboard");
+		await esc(t, "Roundhouse · Dashboard");
 		await w.down();
 		await t.waitFor("Offline: ");
 		expect(t.line("ballast")).toContain("ballast"); // the last state read stays on screen
@@ -254,7 +253,7 @@ describe("the Dashboard operates every project", () => {
 		shot(t, "empty");
 		await t.send("n");
 		await t.waitFor("Add project");
-		await t.send(KEY.esc);
+		await esc(t, (s) => !s.includes("Add project"));
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 30_000);
@@ -369,8 +368,7 @@ describe("the Dashboard operates every project", () => {
 		controls();
 		await t.send(KEYS.home);
 		await t.waitFor("crowd 00 (00000000)");
-		await t.send(KEY.esc);
-		await t.waitFor((s) => !s.includes("exactly these 30"));
+		await esc(t, (s) => !s.includes("exactly these 30"));
 		expect(w.fx.state.acts).toEqual([]); // cancelled: nothing acted on
 		await preview();
 		w.fx.act("start", w.fx.state.members[28].id); // crowd 28, near the end, is started elsewhere meanwhile
@@ -445,7 +443,7 @@ describe("the Dashboard operates every project", () => {
 		writeFileSync(join(stateDir(env), "projects", ID, "project.json"), JSON.stringify({ id: ID, checkout: realpathSync(moved) })); // as a relocation records it
 		listed.path = moved;
 		await views.refresh(ID);
-		await t.send(KEY.esc);
+		await esc(t, () => !flat().includes("pressEntertotryagain"));
 		await setUp();
 		await t.waitFor(() => flat().includes(`in${moved}withthischeck`));
 		await t.send(KEY.enter);
@@ -490,8 +488,7 @@ describe("the Dashboard operates every project", () => {
 		await t.waitFor("Project · delta");
 		w.release("delta");
 		await t.waitFor("A start's preview came back after you moved on", 20_000);
-		await t.send(KEY.esc);
-		await t.waitFor("Roundhouse · Dashboard");
+		await esc(t, "Roundhouse · Dashboard");
 		expect(t.screen()).not.toContain("Retry delta?");
 		expect(w.fx.state.acts).toEqual([["start", "charlie"]]);
 		await t.send("q");
