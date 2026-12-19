@@ -42,6 +42,12 @@ const EVERYDAY = helpGroup("Everyday:", [
 	["--slots N", "the running loop runs N slots from now on, without a restart: more start work now; fewer let running sessions finish, and nothing new starts until it is under N"],
 	["--run <run id> --pause | --resume | --workers N | --stop --confirm [--revision N] [--owner <loop run> | none]", "control one Run (its id: status --json runs), loop running or not: pause (no new session or hand-off of that Run; its running ones finish), resume, change an epic Run's workers (fewer stop nothing) or stop it (its sessions finish, nothing more starts, then it ends; finished work stays and an unfinished epic is never published); --revision and --owner refuse a control decided on a Run or loop that changed since"],
 	["--boost --batch | --keep --expect <id>[,<id>]... --plan <key> [--owner <loop run>]", "take the capacity boost the running loop offers (status --json boost) for exactly the plan it proposes (--plan: its key): --batch gives each issue its own temporary slot until it closes or waits on you; --keep raises the regular slot count instead; the loop checks the plan again before anything changes, and one that changed since refuses it, naming the new one, and nothing changes"],
+	["run [--host tern|headless] [--slots N] [--pause | --runs] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "ask the daemon to start this checkout's loop (a registered project) and follow it in the foreground until it ends (exit 0 stopped, 1 failed): the first Ctrl-C drains it, a second stops it now leaving its sessions for the next loop; closing the terminal leaves it running. Host: --host, else the project's saved preference, else headless; one that can't run here is refused, never swapped; --slots saves the project's slots; --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
+	["start [<project> | --all] [--host tern|headless] [--slots N] [--paused] [--runs] [--json]", "ask the daemon to keep a project's loop running (project: its display name, id or path; default: this checkout); host and slots as run; --runs runs only its saved Runs; already running is not started twice"],
+	["stop [<project> | --all] [--now] [--json]", "the daemon stops the loop: it drains (no new sessions, exits once the running ones are finalized), or with --now exits at once leaving them for the next loop; it stays stopped"],
+	["restart [<project> | --all] [--json]", "stop the loop now and start it again on the same host, slots, pause and mode; the new loop takes over its sessions"],
+	["pause [<project>] | resume [<project>] [--json]", "the daemon's loop starts no new sessions (running ones finish) until resume, across restarts; a Runs-only loop has no scheduling to pause"],
+	["start|restart|stop --all [--confirm <id>@<revision>,...]", "every project the action applies to now, previewed with ids and loop revisions; a terminal asks before acting; with no terminal it prints the preview and the --confirm command and does nothing (exit 2); --confirm acts on exactly that set, skipping and reporting a project removed or changed since (exit 1 when any was skipped or refused)"],
 ]);
 
 const LESS_OFTEN = helpGroup("Less often:", [
@@ -56,18 +62,19 @@ const LESS_OFTEN = helpGroup("Less often:", [
 	["worker list [--json] | show <attempt> [--json] | follow <attempt> [--from N] | abort <attempt>", "the headless host's workers (run --host headless): list every attempt (status, outcome, owner alive, cwd), show one's record and why its cleanup blocked, follow its journal as JSON lines until the worker ends (ending the follow changes nothing), abort its current turn (never the attempt, its claim or its worktree); read-only apart from abort"],
 	["agent list [--waiting] [--json] | show <attempt> [--json] | transcript <attempt> [--follow] [--from N] [--json] | steer <attempt> [--generation G] [-m <text>] | permission <attempt> --request <id> --allow-once|--allow-session|--deny [--generation G] | open <attempt>", "the project's live sessions (attempt: a run id) without a UI: list them (--waiting: those with a question or permission open), show one with each action's command or why it is unavailable or unsupported, print its omp transcript (--follow until it ends; the printed cursor resumes with --from, nothing twice), steer it (refused while a question or permission is open), decide one pending tool approval (headless sessions only; the option must be one the request offers) or show its Tern tab (Tern sessions only; a parked block or a missing window is reported, not worked around); a question is answered with answer, an issue's hold with reply, a proposal with approve"],
 	["projects list [--json] | status [ID|NAME] [--json] [--watch] | import [--kv FILE] [--apply DIGEST] [--json]", "the project registry: list the registered projects (from the daemon, else read offline, labelled); status: the daemon's shared views of every project or one (state, loop, needs, the actions enabled now; --json for scripts, --watch to follow changes across daemon restarts; never starts the daemon); import the Tern plugin's project list (its kv.json), previewing what each entry resolves to and printing the command that applies it (written only with --apply and that preview's digest, and only while the list, checkouts and registry still match it; nothing is started, a listed run becomes an unconfirmed intent)"],
+	["projects add <dir> [--name NAME] [--slots N] [--host tern|headless] | remove <project> | move <project> (--before <project> | --last) | set <project> [--display-name NAME | --clear-name] [--slots N] [--host tern|headless|none] [--path DIR] [--json]", "change the registry: list a checkout (by its identity; starts no loop), unlist one (its history stays; refused while it has a loop or live work), reorder, rename, save slots (a running loop takes them now), set the host preference (future starts), or point it at its moved checkout; <project> is a display name only one project has, an id or a path"],
 	["--version", "the version of this roundhouse (package.json's, as doctor reports it)"],
 	["help | --help | -h", "this text"],
 ]);
 
 const INTERNAL = helpGroup("Used by the plugin and sessions:", [
-	["run (--session <name> | --host headless) [--slots N] [--pause] [--checkout <uuid> [--launch <uuid>]] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>]", "run the loop at the project's main checkout, as the Tern plugin's Start does: sessions open in Tern session <name>, output goes to feed.jsonl in the project's state dir; --host headless runs them as headless workers (macOS) with no Tern, --session then optional; --pause starts it paused (as --pause pauses a running loop, until --resume); --checkout exits 1 before anything is written unless the checkout holds that identity (the daemon passes it, so a moved or replaced checkout never runs as another project); --launch names the daemon's launch in loop.lock, so it knows the loop it started; --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
+	["run (--session <name> | --host headless) --checkout <uuid> --launch <uuid> [--slots N] [--pause] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>] [--judge-model <selector>] | run --session <name> [--slots N] [--pause] [--checkout <uuid>] [models]", "run the loop at the project's main checkout in this process: the daemon's worker entry (--launch: its launch id, written into loop.lock so it knows the loop it started) or the Tern plugin's Start (sessions open in Tern session <name>); output goes to feed.jsonl in the project's state dir; --host headless runs sessions as headless workers (macOS) with no Tern; --pause starts it paused (as --pause pauses a running loop, until --resume); --checkout exits 1 before anything is written unless the checkout holds that identity (so a moved or replaced checkout never runs as another project); --model sets the model for new sessions of both roles, the others one role each and the judge (only run takes them)"],
 	["run --session <name> --issue <id> [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run one issue through generator, evaluator and publication, outside the loop's own scheduling and in none of its slots: handed to the running loop, or with none running, a loop that starts with its scheduling off and exits once the issue is closed; the model flags are this Run's alone (default: the project's)"],
 	["run --session <name> --epic <id> [--workers N] [--model <selector>] [--generator-model <selector>] [--evaluator-model <selector>]", "run the issues under parent <id> as --issue runs one, up to N sessions at once (default 1): the issues under it are read live each round (one added joins, one moved away is skipped), each is taken once it is ready (one blocked by an issue outside it waits; the outside issue is never taken), and an epic integration publishes the parent's branch once, after all of them; refused as a whole when any of them is in another Run"],
 	["run --session <name> --runs", "start the loop with its scheduling off for the saved Runs alone (after a stop, a detach or a crash left them without a loop); refused when no Run is saved or a loop runs"],
 	["tower [--watch] [--agents JSON] [--asked JSON] [--seen JSON] [--names JSON] [--interactive JSON] [--project DIR]... [--keep DIR]... [--wanted DIR]... [--outage WHY] | --forget DIR...", "read-only: what the Tern block Roundhouse shows for the listed projects and the loops it stopped (JSON); --outage WHY is why the whole refresh failed, shown as the block's error; --seen is the previous answer's seen (its toast is what's new since); --names is { dir: display name } for the listed projects; --interactive is { pane: { cwd, managed } }, the window's agents, for Dojo and Discuss; --forget drops a removed project's saved snapshot; --watch answers again on each stdin line of new inputs and each change to a listed loop's state, until stdin ends"],
 	["issue <id> --json | <id> criteria --json | <id> comment -m <text> | <id> label add|rm <label> | <id> findings --json | <id> finding … | --labels", "one issue of this repo's kata project as the block's issue sheet draws it (JSON, read-only): its facts, parent, children, blockers, body and comments oldest first; or its requirements (criteria: source, revisions, digests, active and departed records); or post your comment on it, attach or detach a label, read its verification findings or record one round's finding with its evidence, or list the project's labels"],
-	["project candidates|add|relocate|setup", "the block's Add project picker, adding a project (binding it to kata first), moving one to a new path and Set up (JSON)"],
+	["projects candidates|prepare|check-move|setup", "the block's Add project picker, preparing a project's checkout (binding it to kata first), checking a move to a new path and Set up (JSON); singular `project` is reserved for the Project view"],
 	["supervise --projects JSON", "what the Tern plugin does about each project it keeps running (JSON)"],
 	["daemon run", "the per-user daemon in the foreground: what daemon start spawns; exits 75 when another daemon already runs"],
 	["state-dir", "print the project's state dir (exit 1 with why and the next step when there is none); read-only"],
@@ -81,14 +88,14 @@ export const usage = `usage: roundhouse <command> [options]; start with \`roundh
 // What `roundhouse help` prints: the usage, then the installed version when there is one.
 export const helpText = (version: string | null) => (version ? `${usage}\nroundhouse ${version}` : usage);
 
-// Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the Tern plugin.
-export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\n${EVERYDAY}`;
+// Bare `roundhouse` (and its pane-era flags) starts nothing: loops run under the daemon, started from Tern or the CLI.
+export const paneless = `Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview), or with roundhouse start (roundhouse run follows one in the foreground).\n${EVERYDAY}`;
 
 // What the loop's flags parse to; a refusal is { error } alone, so every other field reads undefined there.
 type Host = "tern" | "headless";
 export interface LoopArgs {
 	slots: number; slotsGiven: boolean; stop: boolean; now: boolean; pause: boolean; paused: boolean; resume: boolean; help: boolean; dryRun: boolean; json: boolean;
-	session: string | null; host: Host; checkout: string | null; launch: string | null; issue: string | null; epic: boolean; workers: number | null; runs: boolean; runId: string | null; confirm: boolean;
+	session: string | null; host: Host; hostGiven: boolean; foreground: boolean; checkout: string | null; launch: string | null; issue: string | null; epic: boolean; workers: number | null; runs: boolean; runId: string | null; confirm: boolean;
 	revision: number | null; owner: string | null; boost: "batch" | "keep" | null; expect: string[] | null; plan: string | null;
 	model?: string; generatorModel?: string; evaluatorModel?: string; judgeModel?: string;
 	error?: undefined;
@@ -98,7 +105,7 @@ const TOGGLES = { "--stop": "stop", "--now": "now", "--pause": "pause", "--resum
 const MODEL_FLAGS = { "--model": "model", "--generator-model": "generatorModel", "--evaluator-model": "evaluatorModel", "--judge-model": "judgeModel" } as const;
 
 export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
-	const out: LoopArgs = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, paused: false, resume: false, help: false, dryRun: false, json: false, session: null, host: "tern", checkout: null, launch: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null, plan: null };
+	const out: LoopArgs = { slots: 2, slotsGiven: false, stop: false, now: false, pause: false, paused: false, resume: false, help: false, dryRun: false, json: false, session: null, host: "tern", hostGiven: false, foreground: false, checkout: null, launch: null, issue: null, epic: false, workers: null, runs: false, runId: null, confirm: false, revision: null, owner: null, boost: null, expect: null, plan: null };
 	// Each refusal says what was wrong, then the usage.
 	const refuse = (why: string): ArgsRefusal => ({ error: `${why}\n${usage}` });
 	const got = (v: string | undefined) => (v === undefined ? "" : `, not ${JSON.stringify(v)}`);
@@ -118,6 +125,7 @@ export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
 			const v = argv[++i];
 			if (v !== "tern" && v !== "headless") return refuse(`--host takes tern or headless${got(v)}.`);
 			out.host = v;
+			out.hostGiven = true;
 		} else if (arg === "--checkout") {
 			if (!headless) return refuse("--checkout goes with run: roundhouse run --session <name> --checkout <uuid>.");
 			const v = argv[++i];
@@ -211,7 +219,12 @@ export function parseArgs(argv: string[]): LoopArgs | ArgsRefusal {
 		if (out.pause && (out.issue || out.runs)) return refuse("run --pause starts the loop's own scheduling paused: no --issue, --epic or --runs (pause a Run with --run <run id> --pause).");
 		out.paused = out.pause;
 		out.pause = false;
-		if (!out.session && out.host !== "headless") return refuse("run needs --session <name> (or --host headless).");
+		// with no Tern session, no daemon launch and no Run, run is the foreground client: it asks the daemon to start the
+		// loop and follows it (src/projects/control.ts); only the daemon's worker entry (--launch) runs a loop process itself
+		if (!out.session && !out.launch && !out.issue) {
+			if (out.checkout) return refuse("--checkout goes with --launch: the daemon passes both to the loop it starts.");
+			out.foreground = true;
+		} else if (!out.session && out.host !== "headless") return refuse("run needs --session <name> (or --host headless).");
 		if (out.launch && !out.checkout) return refuse("--launch goes with --checkout: it names the daemon's launch of that checkout.");
 		// a Run takes no regular slot: the loop's slot count is the loop's own
 		if (out.issue && out.slotsGiven) return refuse(`--${out.epic ? "epic" : "issue"} takes no --slots: a Run uses none of the loop's slots.`);

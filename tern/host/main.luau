@@ -35,7 +35,7 @@
 -- skeleton until the first answer, an empty state with Add project while no project is listed, or that error.
 --
 -- The projects it lists are the plugin's, in tern.kv PROJECTS ({ {path} }, each a main checkout), shown whether or not
--- their loop runs. Adding one (`project add`, which binds kata first), Set up (`project setup`: roundhouse init with the
+-- their loop runs. Adding one (`projects prepare`, which binds kata first), Set up (`projects setup`: roundhouse init with the
 -- check and the kata Project), Remove (only drops the entry), Sync now (`roundhouse sync`) and a move in the list are
 -- requests the dashboard sends (shell.luau's proj, projects.luau).
 --

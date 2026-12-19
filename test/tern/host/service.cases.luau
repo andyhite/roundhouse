@@ -455,7 +455,7 @@ case("palette: Add project opens the block asking for it, and the block asks for
 	w.flush()
 	local runs = w.callsWith("candidates")
 	eq(#runs, 1, "candidates runs once")
-	same({ table.unpack(runs[1].argv, 3) }, { "project", "candidates", "--listed", "/r/eta" }, "its arguments: the listed project")
+	same({ table.unpack(runs[1].argv, 3) }, { "projects", "candidates", "--listed", "/r/eta" }, "its arguments: the listed project")
 	eq(b.mount.model.nav.entry, "add", "the block is on Add project's page")
 end)
 
@@ -766,14 +766,14 @@ end
 case("Add project takes an optional name, which kv keeps and the watcher is handed, and a reload keeps it", function(w)
 	local b, watcher = scene(w, {}, "mainb-empty")
 	b.event({ ev = "proj", value = encode({ op = "add", path = "/r/sigma", label = "Roundhouse app" }) })
-	local add = w.callsWith("add")[1]
-	same({ table.unpack(add.argv, 3) }, { "project", "add", "/r/sigma" }, "add's arguments")
+	local add = w.callsWith("prepare")[1]
+	same({ table.unpack(add.argv, 3) }, { "projects", "prepare", "/r/sigma" }, "prepare's arguments")
 	w.reply(add, { status = 0, stdout = '{"path":"/r/sigma","name":"sigma"}' })
 	w.flush()
 	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Roundhouse app" } }, "sigma listed under its name")
 	same(namesOf(decode(watcher.writes[#watcher.writes]).args), { ["/r/sigma"] = "Roundhouse app" }, "the watcher is handed the name")
 	b.event({ ev = "proj", value = encode({ op = "add", path = "/r/omega" }) })
-	local add2 = w.callsWith("add")[2]
+	local add2 = w.callsWith("prepare")[2]
 	w.reply(add2, { status = 0, stdout = '{"path":"/r/omega","name":"omega"}' })
 	w.flush()
 	same(w.kv.get("projects"), { { path = "/r/sigma", name = "Roundhouse app" }, { path = "/r/omega" } }, "omega listed with no name")
@@ -836,7 +836,7 @@ case("Add and Remove leave entries that aren't maps as they were", function(w)
 	local b, watcher = malformed(w, "views_alarm_quiet")
 	w.say(watcher, FIXTURES.views_alarm_a1) -- alarm's slots land in kv
 	b.event({ ev = "proj", value = encode({ op = "add", path = "/r/kvt" }) })
-	local add = w.callsWith("add")[1]
+	local add = w.callsWith("prepare")[1]
 	w.reply(add, { status = 0, stdout = encode({ path = "/r/kvt", name = "kvt" }) })
 	w.flush()
 	same(w.kv.get("projects"), { 5, "junk", { path = 7 }, { path = KEYS_ALARM, slots = 1 }, { path = KVS, slots = "x" }, { path = "/r/kvt" } }, "the entries once kvt is added")
@@ -886,7 +886,7 @@ case("a torn kv.json keeps the last answer stale with its error, refuses Add and
 	b.event({ ev = "proj", value = encode({ op = "remove", dir = KEYS_ALARM }) })
 	has(b.mount.model.work.ops["remove " .. KEYS_ALARM].error, "EOF while parsing", "Remove's reason")
 	b.event({ ev = "proj", value = encode({ op = "add", path = "/r/kvt" }) })
-	w.reply(w.callsWith("add")[1], { status = 0, stdout = encode({ path = "/r/kvt", name = "kvt" }) })
+	w.reply(w.callsWith("prepare")[1], { status = 0, stdout = encode({ path = "/r/kvt", name = "kvt" }) })
 	w.flush()
 	has(b.mount.model.work.added.error, "EOF while parsing", "Add's reason")
 	eq(table.find(sets, "projects"), nil, "a write of the project list")

@@ -22,7 +22,7 @@ export { answer };
 export const TOOL_DIR = resolve(import.meta.dir, "../..");
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 
-// root: where the world's scratch folder goes (test/src/projects/project.test.js: not under /tmp, which `project candidates` hides).
+// root: where the world's scratch folder goes (test/src/projects/project.test.js: not under /tmp, which `projects candidates` hides).
 export function repoWorld({ prefix = "roundhouse-world-", root } = {}) {
 	const base = root ? scratchDir(prefix, root) : scratchDir(prefix);
 	const home = join(base, "home"), bin = join(base, "bin"), tmp = join(base, "tmp");

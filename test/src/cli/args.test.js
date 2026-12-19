@@ -31,7 +31,8 @@ describe("args", () => {
 		expect(parseArgs(["run", "--session", "T"]).launch).toBeNull();
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		refused([
-			[["run"], "run needs --session <name> (or --host headless)."],
+			[["run", "--issue", "a1"], "run needs --session <name> (or --host headless)."],
+			[["run", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with --launch"],
 			[["run", "--session"], "--session takes a session name.\n"],
 			[["run", "--session", "--slots"], '--session takes a session name, not "--slots".'],
 			[["--session", "T"], "--session goes with run"],
@@ -52,16 +53,23 @@ describe("args", () => {
 	test("--host: tern (default) or headless, only with run; headless needs no --session", () => {
 		expect(parseArgs(["run", "--session", "T"]).host).toBe("tern");
 		expect(parseArgs(["run", "--host", "tern", "--session", "T"]).host).toBe("tern");
-		expect(parseArgs(["run", "--host", "headless", "--slots", "3"])).toMatchObject({ host: "headless", session: null, slots: 3, paused: false });
+		expect(parseArgs(["run", "--host", "headless", "--slots", "3"])).toMatchObject({ host: "headless", hostGiven: true, foreground: true, session: null, slots: 3, paused: false });
+		expect(parseArgs(["run", "--host", "headless", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff", "--launch", "1b1c2d3e-4f50-4617-8899-aabbccddeeff"])).toMatchObject({ host: "headless", foreground: false, launch: "1b1c2d3e-4f50-4617-8899-aabbccddeeff" });
 		expect(parseArgs(["run", "--host", "headless", "--session", "T", "--runs"])).toMatchObject({ host: "headless", session: "T", runs: true });
 		expect(parseArgs(["--slots", "2"]).host).toBe("tern");
 		refused([
-			[["run", "--host", "tern"], "run needs --session <name> (or --host headless)."],
+			[["run", "--host", "tern", "--issue", "a1"], "run needs --session <name> (or --host headless)."],
 			[["run", "--host", "docker", "--session", "T"], '--host takes tern or headless, not "docker".'],
 			[["run", "--host"], "--host takes tern or headless.\n"],
 			[["--host", "headless"], "--host goes with run"],
 			[["--host", "headless", "--slots", "2"], "--host goes with run"],
 		]);
+	});
+	test("run with no Tern session, daemon launch or Run is the foreground client; its host is explicit only when given", () => {
+		expect(parseArgs(["run"])).toMatchObject({ foreground: true, hostGiven: false, session: null });
+		expect(parseArgs(["run", "--host", "tern", "--pause"])).toMatchObject({ foreground: true, hostGiven: true, host: "tern", paused: true });
+		expect(parseArgs(["run", "--runs", "--model", "m"])).toMatchObject({ foreground: true, runs: true, model: "m" });
+		for (const argv of [["run", "--session", "T"], ["run", "--host", "headless", "--issue", "a1"], ["--slots", "2"]]) expect(parseArgs(argv).foreground).toBe(false);
 	});
 	test("a Run: --issue or --epic once, --workers only with --epic (default 1), neither with --slots", () => {
 		expect(parseArgs(["run", "--session", "T", "--issue", "a1"])).toMatchObject({ issue: "a1", epic: false, workers: null });

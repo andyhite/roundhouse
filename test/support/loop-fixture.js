@@ -302,7 +302,7 @@ export function fakeOmpBin() {
 
 // A test's scratch directory, under base for the reason at the top of this file: the concurrent test running when it is made removes
 // it as it finishes; one made outside a test (a file's shared fake bin) goes when the process exits. root: only for
-// what must not be under /tmp (test/src/projects/project.test.js: `project candidates` hides /tmp checkouts as temp folders).
+// what must not be under /tmp (test/src/projects/project.test.js: `projects candidates` hides /tmp checkouts as temp folders).
 export function scratchDir(prefix, root = base) {
 	const dir = realpathSync(mkdtempSync(join(root, prefix)));
 	const remove = () => rmSync(dir, { recursive: true, force: true });

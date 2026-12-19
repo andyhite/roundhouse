@@ -13,7 +13,7 @@
 -- - preview: what dir's loop would launch with slots (`roundhouse --dry-run --json --slots N`, read-only), the one the
 --   dashboard shows; with no dir, none. key (the loop's live key, or "") reruns it when the loop changed.
 -- - proj: project management (projects.luau): op candidates (Add project's choices), add (path, label: `project
---   add`, then the kv list), setup (dir, check, project: `project setup`, its outcome in the block's setups; init's
+--   add`, then the kv list), setup (dir, check, project: `projects setup`, its outcome in the block's setups; init's
 --   refusal of the name names its field), setup-done (dir: its outcome dismissed), remove (dir), sync (dir: Sync now),
 --   move (dir, by -1 or 1: one place up or down the list) and edit (dir, and the ones of name, path, slots that
 --   changed: the Project settings dialog's one save, projects.luau's edit);

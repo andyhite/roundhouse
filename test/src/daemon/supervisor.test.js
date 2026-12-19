@@ -46,6 +46,7 @@ function world() {
 		flock: async () => ({ code: 0, fd: -1, release() {} }),
 		roundhouse: ["roundhouse"],
 		log: (l) => logs.push(l),
+		hostReady: () => null, // every host can run here unless a case says otherwise
 		spawn: (argv, { cwd, stderr }) => {
 			const pid = nextPid++, { promise, resolve } = Promise.withResolvers();
 			writeFileSync(stderr, "");

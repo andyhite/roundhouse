@@ -122,11 +122,11 @@ end
 
 -- ---- Add project
 
-case("Add project: the head's button opens it, asking for its choices; a choice and a name run one project add; Add reads busy and a second press runs nothing", function(w)
+case("Add project: the head's button opens it, asking for its choices; a choice and a name run one projects prepare; Add reads busy and a second press runs nothing", function(w)
 	local m, b = host(w, "form")
 	m.click(HEAD .. "/add")
 	local c = w.callsWith("candidates")[1]
-	same(args(c), { "project", "candidates", "--listed", ALPHA, "--listed", BETA, GAMMA }, "listed ones and the found loop left out")
+	same(args(c), { "projects", "candidates", "--listed", ALPHA, "--listed", BETA, GAMMA }, "listed ones and the found loop left out")
 	has(textOf(m.node(ADD)), "Add project", "the page")
 	eq(m.node(ADD .. "/pick/line/select").attrs.role, "combobox", "a native select")
 	has(textOf(m.node(ADD .. "/pick/line/select")), "Looking for projects…", "while they come")
@@ -141,16 +141,16 @@ case("Add project: the head's button opens it, asking for its choices; a choice 
 	m.pick(ADD .. "/pick/line/select", "/src/delta")
 	m.type(ADD .. "/label/input", "Delta")
 	m.click(ADD .. "/actions/go")
-	local add = w.callsWith("add")
+	local add = w.callsWith("prepare")
 	eq(#add, 1, "one add")
-	same(args(add[1]), { "project", "add", "/src/delta" }, "project add")
+	same(args(add[1]), { "projects", "prepare", "/src/delta" }, "projects prepare")
 	eq(m.node(ADD .. "/actions/go").attrs["aria-busy"], "true", "busy")
 	eq(m.node(ADD .. "/actions/go").attrs.disabled, "true", "a second press can't land: Add is disabled")
 	m.submit(ADD .. "/label/input")
-	eq(#w.callsWith("add"), 1, "nothing run twice")
+	eq(#w.callsWith("prepare"), 1, "nothing run twice")
 	-- the same request from elsewhere while it's on its way: refused
 	send(b, "proj", { op = "add", path = "/src/delta" })
-	eq(#w.callsWith("add"), 1, "refused")
+	eq(#w.callsWith("prepare"), 1, "refused")
 	eq(last(w.toasts).text, "That's already on its way", "said")
 	w.reply(add[1], { status = 0, stdout = encode({ path = "/src/delta", name = "delta", kata = "delta" }) })
 	w.flush()
@@ -174,7 +174,7 @@ case("Add project: Other folder… takes a typed path; an empty one or a name to
 	m.submit(ADD .. "/label/input")
 	has(textOf(m.node(ADD .. "/label")), "A name is at most 200 bytes", "too long")
 	eq(m.focused, ADD .. "/label/input", "focused")
-	eq(#w.callsWith("add"), 0, "nothing ran")
+	eq(#w.callsWith("prepare"), 0, "nothing ran")
 	-- Esc cancels: the drafts go, the Overview shows
 	m.focus(ADD .. "/path/input")
 	yes(m.press("escape"), "Esc taken")
@@ -186,7 +186,7 @@ case("Add project: Other folder… takes a typed path; an empty one or a name to
 	m.click(ADD .. "/actions/cancel")
 	m.click(HEAD .. "/add")
 	eq(m.node(ADD .. "/path/input").value, "", "Cancel too")
-	eq(#w.callsWith("add"), 0, "neither ran anything")
+	eq(#w.callsWith("prepare"), 0, "neither ran anything")
 	settle(w)
 end)
 
@@ -199,9 +199,9 @@ case("Add project: drafts outlive polls; a failed add shows why and focuses its 
 	w.say(watcher, FIXTURES["form-synced-bad"])
 	eq(m.node(ADD .. "/path/input").value, "~/src/zeta", "the draft through a poll")
 	m.click(ADD .. "/actions/go")
-	same(args(w.callsWith("add")[1]), { "project", "add", "~/src/zeta" }, "run")
+	same(args(w.callsWith("prepare")[1]), { "projects", "prepare", "~/src/zeta" }, "run")
 	eq(m.node(ADD .. "/actions/go").attrs["aria-busy"], "true", "busy while the host adds it")
-	reply(w, "add", { status = 1, stdout = encode({ error = "~/src/zeta is no repo's checkout" }) })
+	reply(w, "prepare", { status = 1, stdout = encode({ error = "~/src/zeta is no repo's checkout" }) })
 	has(textOf(m.node(ADD .. "/outcome")), "Can't add that project: ~/src/zeta is no repo's checkout", "why")
 	eq(m.node(ADD .. "/outcome/error").attrs.role, "alert", "announced")
 	eq(m.focused, ADD .. "/path/input", "focus on its field")
@@ -211,7 +211,7 @@ case("Add project: drafts outlive polls; a failed add shows why and focuses its 
 	eq(m.focused, ADD .. "/label/input", "the same error doesn't take focus again")
 	m.type(ADD .. "/path/input", "/src/zeta")
 	m.click(ADD .. "/actions/go")
-	reply(w, "add", { status = 0, stdout = encode({ path = "/src/zeta", name = "zeta", kata = "zeta" }) })
+	reply(w, "prepare", { status = 0, stdout = encode({ path = "/src/zeta", name = "zeta", kata = "zeta" }) })
 	w.say(watcher, FIXTURES["form-added"])
 	has(textOf(m.node(ADD .. "/outcome")), "Added Zeta · kata project zeta. Open Zeta", "said, with Open")
 	eq(m.node(ADD .. "/path/input").value, "", "its drafts gone")
@@ -228,18 +228,18 @@ case("Add project: kata's warning and a project listed already say so; a denied 
 	has(textOf(m.node(ADD)), "kata's projects aren't listed: kata projects: not found", "kata's listing")
 	m.type(ADD .. "/path/input", "/src/x")
 	m.click(ADD .. "/actions/go")
-	reply(w, "add", { status = 0, stdout = encode({ path = "/src/x", name = "x", warning = "kata init failed: name taken" }) })
+	reply(w, "prepare", { status = 0, stdout = encode({ path = "/src/x", name = "x", warning = "kata init failed: name taken" }) })
 	has(textOf(m.node(ADD .. "/outcome")), "Added x; kata isn't set up: kata init failed: name taken", "the missing prerequisite")
 	m.type(ADD .. "/path/input", ALPHA)
 	m.click(ADD .. "/actions/go")
-	reply(w, "add", { status = 0, stdout = encode({ path = ALPHA, name = "alpha" }) })
+	reply(w, "prepare", { status = 0, stdout = encode({ path = ALPHA, name = "alpha" }) })
 	has(textOf(m.node(ADD .. "/outcome")), "alpha is listed already.", "listed already")
 	same(listed(w), { ALPHA, BETA, "/src/x" }, "not twice")
 	-- the kv store refuses the write
 	w.kvReadOnly = true
 	m.type(ADD .. "/path/input", "/src/eps")
 	m.click(ADD .. "/actions/go")
-	reply(w, "add", { status = 0, stdout = encode({ path = "/src/eps", name = "eps" }) })
+	reply(w, "prepare", { status = 0, stdout = encode({ path = "/src/eps", name = "eps" }) })
 	w.kvReadOnly = false
 	has(textOf(m.node(ADD .. "/outcome")), "Permission denied", "why, in place")
 	eq(m.focused, ADD .. "/path/input", "on its field")
@@ -248,7 +248,7 @@ case("Add project: kata's warning and a project listed already say so; a denied 
 	m.click(PAGE .. "/bar/back")
 	eq(m.node(rowKey(GAMMA) .. "/acts/ctl/quick").text, "Add", "gamma's quick button")
 	m.click(rowKey(GAMMA) .. "/acts/ctl/quick")
-	same(args(last(w.callsWith("add"))), { "project", "add", GAMMA }, "gamma's own checkout")
+	same(args(last(w.callsWith("prepare"))), { "projects", "prepare", GAMMA }, "gamma's own checkout")
 	settle(w)
 end)
 
@@ -270,7 +270,7 @@ local function noteKey(dir: string): string
 	return `{TABLE}/{fake.kitPart(dir)}/note`
 end
 
-case("Set up: the row's Set up opens a dialog with towerView's suggestions; an empty check is refused; Set up runs project setup with check and project; Running… while it runs", function(w)
+case("Set up: the row's Set up opens a dialog with towerView's suggestions; an empty check is refused; Set up runs projects setup with check and project; Running… while it runs", function(w)
 	local m = host(w, "form")
 	m.click(rowKey(BETA) .. "/acts/ctl/quick")
 	eq(m.node(DLG).attrs.role, "dialog", "a dialog")
@@ -286,7 +286,7 @@ case("Set up: the row's Set up opens a dialog with towerView's suggestions; an e
 	m.type(DLG .. "/project/input", "beta-two")
 	m.click(DLG .. "/actions/go")
 	local s = w.callsWith("setup")[1]
-	same(args(s), { "project", "setup", BETA, "--check", "bun test/check.js", "--project", "beta-two" }, "init's argv")
+	same(args(s), { "projects", "setup", BETA, "--check", "bun test/check.js", "--project", "beta-two" }, "init's argv")
 	has(textOf(m.node(DLG)), "Running roundhouse init…", "running")
 	eq(m.node(DLG .. "/actions/go").attrs["aria-busy"], "true", "Set up busy")
 	eq(m.node(DLG .. "/check/input").value, "bun test/check.js", "its draft kept")
@@ -300,7 +300,7 @@ case("Set up: init's refusal of the kata project focuses that field; the outcome
 	m.click(rowKey(BETA) .. "/acts/ctl/quick")
 	m.click(DLG .. "/actions/go")
 	local s = w.callsWith("setup")[1]
-	same(args(s), { "project", "setup", BETA, "--check", "bun test", "--project", "beta" }, "the suggestions as they are")
+	same(args(s), { "projects", "setup", BETA, "--check", "bun test", "--project", "beta" }, "the suggestions as they are")
 	w.reply(s, { status = 1, stdout = encode({ ok = false, error = "kata project beta is another checkout's", field = "project" }) })
 	w.flush()
 	has(textOf(m.node(DLG .. "/project")), "kata project beta is another checkout's", "under the project field")
@@ -325,7 +325,7 @@ case("Set up with a kata project .kata.toml binds: its field is disabled and the
 	eq(m.node(DLG .. "/project/input").attrs.disabled, "true", "disabled")
 	has(textOf(m.node(DLG .. "/project")), "Bound by .kata.toml.", "said")
 	m.click(DLG .. "/actions/go")
-	same(args(w.callsWith("setup")[1]), { "project", "setup", BETA, "--check", "bun test" }, "no project")
+	same(args(w.callsWith("setup")[1]), { "projects", "setup", BETA, "--check", "bun test" }, "no project")
 	reply(w, "setup", { status = 0, stdout = encode({ ok = true, wrote = {}, notes = {}, warnings = {}, next = {} }) })
 	m.click(DLG .. "/outcome/actions/dismiss")
 	eq(m.node(DLG), nil, "dismissed")

@@ -511,7 +511,7 @@ test("bare roundhouse and its pane-era flags start no loop: they point at the Ro
 		const r = await cli(fx, args);
 		expect(r.code).toBe(2);
 		expect(r.out).toBe("");
-		expect(r.err).toStartWith("Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview).\nEveryday:\n  roundhouse doctor");
+		expect(r.err).toStartWith("Loops are started from the Roundhouse block in Tern (Roundhouse: Open overview), or with roundhouse start (roundhouse run follows one in the foreground).\nEveryday:\n  roundhouse doctor");
 		expect(r.err).not.toContain("no longer");
 		expect(r.err).not.toContain("Less often:");
 	}

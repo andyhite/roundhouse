@@ -15,8 +15,10 @@
 //   The launch's id (run --launch, written into the lock it takes) is what says a lock owner is that launch's loop.
 // - The host is chosen at start (explicit, else the member's preference, else the client's interface: tern for the
 //   Tern plugin, headless otherwise) and never changes while the loop is wanted or runs: another host is refused. A
-//   headless loop is launched as `run --host headless` (no Tern session); a running loop's host is the one its lock
-//   records (info.host; absent: an older loop, Tern).
+//   start whose chosen host can't run here (no tern on the daemon's PATH; headless off macOS) is refused, never moved
+//   to the other host. A headless loop is launched as `run --host headless` (no Tern session); a running loop's host
+//   is the one its lock records (info.host; absent: an older loop, Tern). Each launch takes the member's saved slots
+//   (the registry's, as `projects set --slots` saves them) and the model overrides the start asked for.
 // - pause/resume act on the loop's admission (its paused file, as roundhouse --pause writes it) and persist, so a
 //   relaunch or restart starts paused (run --pause). drain and detach persist stopped intent; restart detaches and starts
 //   again at once, keeping host, mode and pause. A Runs-only loop (mode runs: run --runs) has no scheduling to pause; its
@@ -54,7 +56,7 @@ import { TOOL } from "../runtime/tool-root.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
 import { bookkeeping, supervision, type PluginProject } from "../projects/supervise.ts";
 import { readRegistry, unresolvedWork } from "../projects/registry.ts";
-import { LOOPS_FILE, readLoops, validHost, type Desired, type Effect, type EffectKind, type Host, type Launch, type Mode, type OpKind, type Receipt, type Signal, type Store } from "./loops-store.ts";
+import { LOOPS_FILE, MODEL_FLAGS, readLoops, validHost, validModels, type Desired, type Effect, type EffectKind, type Host, type Launch, type Mode, type Models, type OpKind, type Receipt, type Signal, type Store } from "./loops-store.ts";
 import { MethodError, rpcError, type Hello, type RpcError } from "./protocol.ts";
 import type { Method } from "./server.ts";
 
@@ -71,7 +73,7 @@ export interface Observed { reconciled: boolean; alive: boolean; pid: number | n
 export interface Launched { pid: number; exited: Promise<number | null> }
 export type Spawn = (argv: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stderr: string }) => Launched;
 // An action as a client asked it (validated); client: the hello's, whose interface picks a start's default host.
-export interface Ask { id: string; op?: string; revision?: number; mode?: Mode; host?: Host; paused?: boolean; client: string; expect?: Expect }
+export interface Ask { id: string; op?: string; revision?: number; mode?: Mode; host?: Host; paused?: boolean; models?: Models; client: string; expect?: Expect }
 // What a view's action was decided on (see the header); a field left out isn't checked.
 export interface Expect { owner: string | null; checkout?: string | null; launch?: { host: Host | null; slots: number | null; name: string | null } }
 // Which loop an action reaches: the live owner, else the launch that may yet take the lock. A hash: the token is the lock's.
@@ -90,6 +92,7 @@ export interface SupervisorDeps {
 	flock?: Flock;
 	roundhouse?: string[]; // the argv that runs bin/roundhouse
 	log?: (line: string) => void;
+	hostReady?: (host: Host) => string | null; // why host can't run a loop here; null: it can
 }
 
 const int = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
@@ -98,6 +101,9 @@ const int = (v: unknown): v is number => typeof v === "number" && Number.isSafeI
 // refuseStop is the daemon's daemon.stop guard; close() stops its timers and leaves every loop running.
 export function makeSupervisor(deps: SupervisorDeps = {}) {
 	const { env = process.env, platform = process.platform, run = runCommand, now = Date.now, alive = pidAlive, log = () => {} } = deps;
+	const hostReady = deps.hostReady ?? ((host: Host) => host === "headless"
+		? platform === "darwin" ? null : "the headless host needs macOS process attribution"
+		: Bun.which("tern", { PATH: env.PATH ?? "" }) ? null : "tern isn't on the daemon's PATH");
 	const timer = deps.timer ?? ((ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
 	const spawn = deps.spawn ?? realSpawn;
 	const flock = deps.flock ?? ((f: string) => fileLock(f, Bun.which, platform));
@@ -253,7 +259,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	// A registry that can't be read throws: the intent stays and the backstop round tries again.
 	async function start(id: string, d: Desired): Promise<void> {
 		const o = obs(id), st = stateOf(id), at = now(), launchId = randomUUID();
-		const member = readRegistry(env, platform).projects.some((m) => m.id === id);
+		const member = readRegistry(env, platform).projects.find((m) => m.id === id);
 		const where = member ? launchCheckout(id, env, platform) : { why: `${id} isn't a registered project any more`, next: "Add it again (projects.add) and start its loop, or leave it removed." };
 		if ("why" in where) {
 			const error = `${where.why}: nothing was launched. ${where.next}`;
@@ -264,7 +270,8 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		}
 		await save(id, { launch: { at, pid: null, id: launchId }, since: at }); // intent first: a crash from here on is reconciled, not repeated
 		o.owner = generation(null, { at, pid: null, id: launchId });
-		const argv = [...roundhouse, "run", ...(d.host === "headless" ? ["--host", "headless"] : ["--session", d.session]), "--checkout", id, "--launch", launchId, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
+		const slots = member?.slots ?? d.slots, models = Object.entries(d.models ?? {}).flatMap(([k, v]) => [MODEL_FLAGS[k as keyof Models], v]);
+		const argv = [...roundhouse, "run", ...(d.host === "headless" ? ["--host", "headless"] : ["--session", d.session]), "--checkout", id, "--launch", launchId, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(slots), ...(d.paused ? ["--pause"] : [])]), ...models];
 		const stderrFile = join(st, "loop.stderr");
 		let child: Launched;
 		try { child = spawn(argv, { cwd: where.path, env, stderr: stderrFile }); } catch (e) {
@@ -297,7 +304,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (!o.reconciled) try { await reconcile(id); } catch (e) { throw new MethodError(rpcError("unavailable", `can't reconcile ${id}'s loop yet: ${message(e)}`, "Try again in a moment; until its loop's owner is known, nothing is changed.")); }
 		const store = read(), was = store.loops[id];
 		// the action as asked, every input that decides what it does: a receipt answers only this action again
-		const key = JSON.stringify([kind, id, ask.client, ask.revision ?? null, ask.mode ?? null, ask.host ?? null, ask.paused ?? null, ...(ask.expect ? [ask.expect] : [])]);
+		const key = JSON.stringify([kind, id, ask.client, ask.revision ?? null, ask.mode ?? null, ask.host ?? null, ask.paused ?? null, ...(ask.expect ? [ask.expect] : []), ...(ask.models ? [ask.models] : [])]);
 		const had = ask.op === undefined ? undefined : store.ops.find((r) => r.op === ask.op);
 		if (had) {
 			if (had.key === key) return had.result;
@@ -333,8 +340,10 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			else {
 				const where = launchCheckout(id, env, platform);
 				if ("why" in where) throw refused(`${id} can't be started: ${where.why}`, where.next);
+				const unready = owner ? null : hostReady(host);
+				if (unready) throw refused(`${id}'s loop can't start on host ${host}: ${unready}`, `Nothing was started and no other host is tried. ${host === "tern" ? "Install Tern or put it on the daemon's PATH (roundhouse daemon restart from a shell that has it)" : "Run it on macOS"}, or start it on the other host explicitly (--host ${host === "tern" ? "headless" : "tern"}).`);
 				did = owner ? "adopted" : "started";
-				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(where.path), since: null, launch: was?.launch ?? null, restart: null, effects: [], stop: null, error: null, at: 0 };
+				next = { revision: 0, run: true, mode, paused: ask.paused ?? false, host, slots: member.slots ?? 2, session: member.name ?? basename(where.path), ...(ask.models && { models: ask.models }), since: null, launch: was?.launch ?? null, restart: null, effects: [], stop: null, error: null, at: 0 };
 				o.exit = null;
 				o.keep = {};
 			}
@@ -447,20 +456,21 @@ const realSpawn: Spawn = (argv, { cwd, env, stderr }) => {
 
 // loops.* for the daemon. Every param is validated here (the socket's input is untrusted); actions need a writer.
 //   loops.list {}                                                    → { loops: [{ id, desired, observed }] }
-//   loops.start { id, mode?, host?, paused?, op?, revision? }         → { id, did, revision, desired } (op needs revision)
+//   loops.start { id, mode?, host?, paused?, models?, op?, revision? } → { id, did, revision, desired } (op needs revision)
 //   loops.pause|resume|drain|detach|restart { id, op?, revision? }    → the same
 function loopMethods(list: () => Promise<unknown>, act: (kind: OpKind, ask: Ask) => Promise<unknown>): Record<string, Method> {
 	const bad = (why: string) => new MethodError(rpcError("params", why));
 	const ask = (p: Record<string, unknown>, hello: Hello, start: boolean): Ask => {
-		const { id, op, revision, mode, host, paused } = p;
+		const { id, op, revision, mode, host, paused, models } = p;
 		if (!isUuid(id)) throw bad("id must be a project's uuid");
 		if (op !== undefined && (typeof op !== "string" || !/^[\x21-\x7e]{1,128}$/.test(op))) throw bad("op must be an id of 1 to 128 printable characters");
 		if (revision !== undefined && (!int(revision) || revision < 0)) throw bad("revision must be a whole number");
-		if (!start && (mode !== undefined || host !== undefined || paused !== undefined)) throw bad("mode, host and paused go with loops.start");
+		if (!start && (mode !== undefined || host !== undefined || paused !== undefined || models !== undefined)) throw bad("mode, host, paused and models go with loops.start");
 		if (mode !== undefined && mode !== "continuous" && mode !== "runs") throw bad("mode must be continuous or runs");
 		if (host !== undefined && !validHost(host)) throw bad("host must be tern or headless");
 		if (paused !== undefined && typeof paused !== "boolean") throw bad("paused must be true or false");
-		return { id, op, revision, mode, host, paused, client: hello.client };
+		if (models !== undefined && !validModels(models)) throw bad("models must map model, generatorModel, evaluatorModel or judgeModel to a model selector");
+		return { id, op, revision, mode, host, paused, models, client: hello.client };
 	};
 	const action = (kind: OpKind): Method => ({ access: "write", run: (p, s) => act(kind, ask(p, s.hello, kind === "start")) });
 	return {

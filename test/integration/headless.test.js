@@ -1,4 +1,4 @@
-// The headless execution host end to end with real processes (macOS only: process attribution): `roundhouse run --host headless`
+// The headless execution host end to end with real processes (macOS only: process attribution): the daemon's worker entry `roundhouse run --host headless --checkout <id> --launch <id>`
 // drives the fixture's omp, a fake speaking rpc-ui (test/support/loop-fixture.js, test/support/fake-rpc-omp.js), under the production
 // owner (src/integrations/headless/owner.ts) and the real proc helper, with `tern` absent from PATH. Each case keeps a transcript in
 // .evidence/s2rf/ and kills every process it started (owners and omp by pid + start identity, never by a broad pattern).
@@ -36,8 +36,9 @@ const attempts = (fx) => {
 	});
 };
 const attempt = (fx, role) => attempts(fx).find((a) => a.spec?.env.KATA_AUTHOR === role);
-// Under bun --no-orphans as the fixture's loops are: its flag must not reach the owner, which outlives the loop (case 2).
-const runLoop = (fx) => { const l = fx.spawn(["run", "--host", "headless", "--slots", "1"], "ignore", {}, fx.repo); fx.loops.push(l); return l; };
+// Under bun --no-orphans as the fixture's loops are: its flag must not reach the owner, which outlives the loop (case 2). Run as the
+// daemon's worker entry runs it (a bare `run --host headless` is the foreground client, which asks a daemon).
+const runLoop = (fx) => { const id = readJson(join(fx.repo, ".roundhouse/state.json")).id, l = fx.spawn(["run", "--host", "headless", "--checkout", id, "--launch", crypto.randomUUID(), "--slots", "1"], "ignore", {}, fx.repo); fx.loops.push(l); return l; };
 const starts = (fx, id = "g1") => fx.lines(`omp-${id}.starts`).length;
 
 // A fixture with tern absent (no fake tern, a PATH with none), its processes killed whatever the case did.

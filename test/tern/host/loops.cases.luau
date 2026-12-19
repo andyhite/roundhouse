@@ -74,7 +74,7 @@ end
 
 -- The host half loaded with `projects` listed (default: alpha) and a block open in pane 5, its watcher started and the
 -- tower answer `fixture` drawn. Every process the block runs is answered here but the controls' (--pause, --stop, …,
--- --slots) and the project setup's: the case replies to those after looking at what ran.
+-- --slots) and the projects setup's: the case replies to those after looking at what ran.
 --   S.sup(ask) -> decision: supervision()'s decision for each project asked about (default: running), answered as book's
 --   S.plans[n] / S.dry(call): the dry run's answer at n slots (default: launches nothing); S.loopSlots and
 --   S.loopPaused: what the running loop's own lock says; S.hold: dry runs wait for the case's reply

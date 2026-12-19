@@ -306,7 +306,7 @@ case("Project settings: Save with only a name renames the project and changes no
 	local e = entry(w, ALPHA)
 	same({ e.path, e.name, e.slots, e.run }, { ALPHA, "Alpha Two", 2, true }, "its entry: the name, the rest as it was")
 	eq(m.node(DLG), nil, "closed on success")
-	eq(#w.callsWith("relocate"), 0, "no path to check")
+	eq(#w.callsWith("check-move"), 0, "no path to check")
 	eq(#w.callsWith("--slots"), 0, "no loop told")
 	openEdit(m, ALPHA)
 	eq(m.node(F .. "/name/input").value, "Alpha Two", "the name it has")
@@ -359,7 +359,7 @@ case("Project settings: shrinking a running loop's slots with a session in fligh
 	settle(w)
 end)
 
-case("Project settings: a new checkout is checked by project relocate first; once it passes only the entry's path changes, and the old snapshot is forgotten", function(w)
+case("Project settings: a new checkout is checked by projects check-move first; once it passes only the entry's path changes, and the old snapshot is forgotten", function(w)
 	local m = host(w, "ctl")
 	local before = w.store.projects
 	local pane = w.open(6, { "open", BETA }, nil, "project")
@@ -369,8 +369,8 @@ case("Project settings: a new checkout is checked by project relocate first; onc
 	m.type(F .. "/path/input", " ~/src/beta-new ")
 	m.click(DLG .. "/actions/go")
 	same(projs(m)[1], { op = "edit", dir = BETA, path = "~/src/beta-new" }, "only the path")
-	local c = w.callsWith("relocate")[1]
-	same(args(c), { "project", "relocate", BETA, "~/src/beta-new", "--listed", ALPHA, "--listed", BETA, "--listed", GAMMA }, "relocate, with what's listed")
+	local c = w.callsWith("check-move")[1]
+	same(args(c), { "projects", "check-move", BETA, "~/src/beta-new", "--listed", ALPHA, "--listed", BETA, "--listed", GAMMA }, "check-move, with what's listed")
 	eq(m.node(DLG .. "/actions/go").attrs["aria-busy"], "true", "Save is busy")
 	eq(w.store.projects, before, "nothing written before it passed")
 	w.reply(c, { status = 0, stdout = encode({ path = "/home/x/src/beta-new", name = "beta-new", kata = "beta", same = false }) })
@@ -395,7 +395,7 @@ case("Project settings: a path relocate refuses saves nothing and shows its reas
 	m.type(F .. "/name/input", "Beta Two")
 	m.type(F .. "/path/input", "/nowhere")
 	m.click(DLG .. "/actions/go")
-	local c = w.callsWith("relocate")[1]
+	local c = w.callsWith("check-move")[1]
 	w.reply(c, { status = 1, stdout = encode({ error = "/nowhere is no repo's checkout: give its main checkout.", field = "path" }) })
 	w.flush()
 	eq(w.store.projects, before, "kv byte-identical: not even the name saved")
@@ -412,11 +412,11 @@ case("Project settings: a path relocate refuses saves nothing and shows its reas
 	m.click(DLG .. "/actions/go")
 	has(textOf(m.node(F .. "/path")), "Stop its loop first", "said in place")
 	eq(m.focused, F .. "/path/input", "focused")
-	eq(#w.callsWith("relocate"), 1, "relocate ran only for beta")
+	eq(#w.callsWith("check-move"), 1, "check-move ran only for beta")
 	b.event({ ev = "proj", value = encode({ op = "edit", dir = ALPHA, path = "/r/elsewhere" }) })
 	local e = m.model.work.edits[ALPHA]
 	same({ e.field, string.find(e.error, "Stop its loop first", 1, true) ~= nil }, { "path", true }, "the host says it too")
-	eq(#w.callsWith("relocate"), 1, "and runs nothing")
+	eq(#w.callsWith("check-move"), 1, "and runs nothing")
 	eq(w.store.projects, before, "kv untouched")
 	settle(w)
 end)
@@ -426,7 +426,7 @@ case("Project settings: a Start that lands while relocate runs refuses the new p
 	openEdit(m, BETA)
 	m.type(F .. "/path/input", "/src/b2")
 	m.click(DLG .. "/actions/go")
-	local c = w.callsWith("relocate")[1]
+	local c = w.callsWith("check-move")[1]
 	local list = decode(w.store.projects)
 	for _, p in list do
 		if p.path == BETA then
@@ -448,7 +448,7 @@ case("Project settings: a checkout another add or move listed while relocate ran
 	m.type(F .. "/name/input", "Beta Two")
 	m.type(F .. "/path/input", "/src/b2")
 	m.click(DLG .. "/actions/go")
-	local c = w.callsWith("relocate")[1]
+	local c = w.callsWith("check-move")[1]
 	local list = decode(w.store.projects)
 	table.insert(list, { path = "/src/b2" }) -- an add (or another project's move) to the same checkout, meanwhile
 	w.kv.set("projects", list)
@@ -474,7 +474,7 @@ case("Project settings: a moved project's Project block is published at its new 
 	openEdit(m, BETA)
 	m.type(F .. "/path/input", "/src/b2")
 	m.click(DLG .. "/actions/go")
-	w.reply(w.callsWith("relocate")[1], { status = 0, stdout = encode({ path = "/src/b2", name = "b2", kata = "beta", same = false }) })
+	w.reply(w.callsWith("check-move")[1], { status = 0, stdout = encode({ path = "/src/b2", name = "b2", kata = "beta", same = false }) })
 	w.flush()
 	local function views(): any
 		local v = decode(w.store.views)

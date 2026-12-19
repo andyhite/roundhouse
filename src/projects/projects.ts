@@ -1,5 +1,6 @@
-// roundhouse projects list|status|import: the project registry (./registry.ts) and the daemon's shared views
-// (src/views/) from the CLI. main(deps) (argv as after `roundhouse`) returns the exit code.
+// roundhouse projects list|status|import|add|remove|move|set: the project registry (./registry.ts) and the daemon's
+// shared views (src/views/) from the CLI, plus the Tern block's setup helpers (candidates|prepare|check-move|setup,
+// ./project.ts). main(deps) (argv as after `roundhouse`) returns the exit code.
 // - list [--json]: the registered projects in order, as the daemon answers them; when no daemon answers (list never starts
 //   one), read from registry.json and labelled offline.
 // - status [ID|NAME] [--json] [--watch]: the shared views as every client sees them (src/views/model.ts): the Dashboard's,
@@ -17,9 +18,21 @@
 //   need be) then checks the same digest again under its lock. kv.json is only read; under --apply a missing one is the
 //   empty list. A kv.json that can't be read or parsed imports nothing (exit 1). Import starts no loop: a listed `run`
 //   becomes an unconfirmed intent.
+// - add <dir> [--name NAME] [--slots N] [--host tern|headless] [--json]: lists the checkout dir is in (its main checkout,
+//   by its validated identity); adding one already listed changes nothing. remove, move and set take a project (an id,
+//   a path or a display name only one project has: ./target.ts) and send the list's revision, so a registry that
+//   changed meanwhile is stale, never acted on. remove keeps its history and is refused while it has a loop or live
+//   work. move --before OTHER | --last. set --display-name NAME | --clear-name, --slots N (saved; a running loop runs
+//   that many from now on), --host tern|headless|none (the preference for future starts; a running loop keeps its
+//   host), --path DIR (the project's checkout moved there: only a checkout holding its identity). These start the
+//   daemon when none runs.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DaemonError, connect as daemonConnect, type ConnectOptions, type Connection } from "../daemon/client.ts";
+import { validHost } from "../daemon/loops-store.ts";
+import { applySlots } from "./control.ts";
+import { resolveTarget, typedPath } from "./target.ts";
+import { main as helpers } from "./project.ts";
 import { errCode, isRecord } from "../runtime/files.ts";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { isUuid } from "../runtime/project-state.ts";
@@ -27,10 +40,13 @@ import { subscribe, watchViews, type ScopeParams, type State } from "../views/cl
 import { ACTIONS } from "../views/model.ts";
 import { RegistryError, listProjects, parseTernKv, previewImport, readRegistry, type ImportPreview, type Listed } from "./registry.ts";
 
-export const USAGE = "usage: roundhouse projects list [--json] | status [ID|NAME] [--json] [--watch] | import [--kv FILE] [--apply DIGEST] [--json]";
+export const USAGE = "usage: roundhouse projects list [--json] | status [ID|NAME] [--json] [--watch] | import [--kv FILE] [--apply DIGEST] [--json] | add <dir> [--name NAME] [--slots N] [--host tern|headless] [--json] | remove <project> [--json] | move <project> (--before <project> | --last) [--json] | set <project> [--display-name NAME | --clear-name] [--slots N] [--host tern|headless|none] [--path DIR] [--json]";
+// The Tern block's setup helpers (./project.ts), JSON for its pickers and dialogs.
+const HELPERS = ["candidates", "prepare", "check-move", "setup"];
 
 export interface ProjectsDeps {
 	argv: string[];
+	cwd?: string;
 	env?: NodeJS.ProcessEnv;
 	platform?: NodeJS.Platform;
 	run?: RunCommand;
@@ -38,6 +54,7 @@ export interface ProjectsDeps {
 	stderr?: (s: string) => void;
 	connect?: (opts: ConnectOptions) => Promise<Connection>;
 	signal?: AbortSignal; // ends status --watch (the real process: SIGINT or SIGTERM)
+	alive?: (pid: unknown) => boolean; // whether a loop's pid lives (set --slots on a running loop)
 }
 
 const short = (id: string) => id.slice(0, 8);
@@ -82,8 +99,9 @@ function importText(p: ImportPreview, applied: boolean, platform: NodeJS.Platfor
 	return lines.join("\n");
 }
 
-export async function main({ argv, env = process.env, platform = process.platform, run = runCommand, stdout = console.log, stderr = console.error, connect = daemonConnect, signal }: ProjectsDeps): Promise<number> {
+export async function main({ argv, cwd = process.cwd(), env = process.env, platform = process.platform, run = runCommand, stdout = console.log, stderr = console.error, connect = daemonConnect, signal, alive }: ProjectsDeps): Promise<number> {
 	const [, sub, ...rest] = argv;
+	if (sub !== undefined && HELPERS.includes(sub)) return helpers({ argv, cwd, env, run, stdout, stderr, platform });
 	const deps = { env, platform, run };
 	const fail = (e: unknown) => {
 		if (e instanceof DaemonError || e instanceof RegistryError) { stderr(`roundhouse projects: ${e.message}${e.next ? `. ${e.next}` : ""}`); return 1; }
@@ -184,6 +202,70 @@ export async function main({ argv, env = process.env, platform = process.platfor
 			if (!isRecord(done) || !Array.isArray(done.entries)) throw new DaemonError("invalid", "the daemon's projects.import answer isn't one");
 			stdout(json ? JSON.stringify(done) : importText(done as unknown as ImportPreview, true, platform)); // the daemon's own applyImport
 			return 0;
+		} catch (e) { return fail(e); }
+	}
+	if (sub === "add" || sub === "remove" || sub === "move" || sub === "set") {
+		const usage = (why: string) => { stderr(`roundhouse projects ${sub}: ${why}\n${USAGE}`); return 2; };
+		let target: string | undefined, json = false, name: string | null | undefined, slots: number | undefined, host: string | null | undefined, path: string | undefined, before: string | undefined, last = false;
+		for (let i = 0; i < rest.length; i++) {
+			const a = rest[i] ?? "", v = rest[i + 1];
+			if (a === "--json") json = true;
+			else if ((a === "--name" && sub === "add") || (a === "--display-name" && sub === "set")) { if (v === undefined) return usage(`${a} takes a name`); name = v; i++; }
+			else if (a === "--clear-name" && sub === "set") name = null;
+			else if (a === "--slots" && (sub === "add" || sub === "set")) { if (!/^\d+$/.test(v ?? "")) return usage("--slots takes a whole number from 1 to 1000"); slots = Number(v); i++; }
+			else if (a === "--host" && (sub === "add" || sub === "set")) { if (!validHost(v) && !(v === "none" && sub === "set")) return usage(`--host takes tern or headless${sub === "set" ? " (none clears it)" : ""}`); host = v === "none" ? null : v; i++; }
+			else if (a === "--path" && sub === "set") { if (!v) return usage("--path takes the checkout's new folder"); path = v; i++; }
+			else if (a === "--before" && sub === "move") { if (!v) return usage("--before takes the project to go before"); before = v; i++; }
+			else if (a === "--last" && sub === "move") last = true;
+			else if (!a.startsWith("-") && target === undefined) target = a;
+			else return usage(`unknown option ${JSON.stringify(a)}`);
+		}
+		if (target === undefined) return usage(sub === "add" ? "name the checkout's folder" : "name the project (its display name, id or path)");
+		if (sub === "move" && (before === undefined) === !last) return usage("move takes --before <project> or --last");
+		if (sub === "set" && name === undefined && slots === undefined && host === undefined && path === undefined) return usage("nothing to set");
+		try {
+			const c = await connect({ env, platform, role: "writer", start: true, timeout: 60_000 });
+			try {
+				const print = (r: unknown, text: string) => stdout(json ? JSON.stringify(r) : text);
+				if (sub === "add") {
+					const r = await c.call("projects.add", { path: typedPath(target, cwd, env), ...(name !== undefined && { name }), ...(slots !== undefined && { slots }), ...(host && { host }) });
+					if (!isRecord(r) || !isRecord(r.member) || typeof r.member.id !== "string") throw new DaemonError("invalid", "the daemon's projects.add answer isn't one");
+					print(r, r.added ? `Added ${typeof r.member.name === "string" ? `${r.member.name} ` : ""}(${short(r.member.id)}). No loop was started: roundhouse start ${r.member.id} starts one.` : `Already listed as ${short(r.member.id)}: nothing changed.`);
+					return 0;
+				}
+				const l = await c.call("projects.list");
+				if (!isRecord(l) || typeof l.revision !== "number" || !Array.isArray(l.projects)) throw new DaemonError("invalid", "the daemon's projects.list answer isn't one");
+				const listed = l.projects as Listed[], revision = l.revision; // the daemon's own listProjects
+				const p = await resolveTarget({ ...deps, cwd }, listed, target), label = `${p.shown} (${short(p.id)})`;
+				if (sub === "remove") {
+					print(await c.call("projects.remove", { id: p.id, revision }), `Removed ${label} from the list. Its history stays; roundhouse projects add ${p.path ?? "<its folder>"} lists it again.`);
+				} else if (sub === "move") {
+					const order = listed.map((x) => x.id), from = order.indexOf(p.id);
+					let to = order.length - 1;
+					if (before !== undefined) {
+						const o = await resolveTarget({ ...deps, cwd }, listed, before);
+						if (o.id === p.id) return usage("a project can't go before itself");
+						const at = order.indexOf(o.id);
+						to = at > from ? at - 1 : at;
+					}
+					print(await c.call("projects.move", { id: p.id, to, revision }), `Moved ${label}${before !== undefined ? ` before ${before}` : " to the end"}.`);
+				} else {
+					const said: string[] = [];
+					let out: unknown = null;
+					if (path !== undefined) { out = await c.call("projects.relocate", { id: p.id, path: typedPath(path, cwd, env), revision }); said.push(`${label} is now at ${typedPath(path, cwd, env)}; nothing was moved.`); }
+					if (name !== undefined || slots !== undefined || host !== undefined) {
+						out = await c.call("projects.set", { id: p.id, revision, ...(name !== undefined && { name }), ...(slots !== undefined && { slots }), ...(host !== undefined && { host }) });
+						if (name !== undefined) said.push(name === null ? `${label} shows its folder's name again.` : `${label} is shown as ${name}.`);
+						if (host !== undefined) said.push(`Host preference ${host ?? "cleared"}: it applies from the next start; a running loop keeps its host.`);
+						if (slots !== undefined) {
+							const pid = applySlots(p.id, slots, env, platform, alive);
+							said.push(`Saved ${slots} slot${slots === 1 ? "" : "s"}${pid ? `; loop ${pid} runs that many from now on` : ": the next start runs that many"}.`);
+						}
+					}
+					print(out, said.join("\n"));
+				}
+				return 0;
+			} finally { c.close(); }
 		} catch (e) { return fail(e); }
 	}
 	stderr(USAGE);

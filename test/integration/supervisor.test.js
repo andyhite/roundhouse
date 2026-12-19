@@ -77,7 +77,7 @@ function world() {
 		projects.push(p);
 		return p;
 	};
-	const sup = () => { const s = makeSupervisor({ env, roundhouse: [process.execPath, wrapper] }); cleanup.push(() => s.close()); return s; };
+	const sup = () => { const s = makeSupervisor({ env, roundhouse: [process.execPath, wrapper], hostReady: () => null }); cleanup.push(() => s.close()); return s; };
 	const loops = () => JSON.parse(readFileSync(join(home, "loops.json"), "utf8")).loops;
 	return { env, home, loopScript, wrapper, project, sup, loops };
 }

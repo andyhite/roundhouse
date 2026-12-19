@@ -1,4 +1,4 @@
-// roundhouse project candidates|resolve|setup: what the Tern block roundhouse.loops runs to add and set
+// roundhouse projects candidates|prepare|check-move|setup: what the Tern block roundhouse.loops runs to add and set
 // up the projects it lists. The list itself is the plugin's (tern.kv); this keeps no state.
 // - candidates [--listed DIR]... [DIR...]: JSON { items: [{ path, name, group, detail }], error } for the
 //   Add project picker: each kata project's checkouts on this machine (the `aliases` of `kata projects
@@ -8,12 +8,12 @@
 //   checkouts beside any folder it or the block knows (one level under their parents) with a remote of
 //   that name. Listed repos are left out, each repo is offered once. `error` says why kata's projects,
 //   or any one project's `show`, couldn't be read (the rest are still offered).
-// - add PATH: JSON { path, name, kata, warning } for the main checkout of the repo PATH sits in (~ expands), made ready
+// - prepare PATH: JSON { path, name, kata, warning } for the main checkout of the repo PATH sits in (~ expands), made ready
 //   for kata first: with no .kata.toml, kata init binds it to the folder's name in lower case (as init would; a name
 //   another checkout uses is left for Set up to ask another for); a .kata.toml naming a project this machine's kata lacks
 //   (a fresh clone) gets it created. kata says what was done (null: nothing needed), warning why kata isn't ready (the
 //   repo is still added: Set up binds it). Exit 1 with why when PATH is no repo's checkout.
-// - relocate OLD-DIR NEW-PATH [--listed DIR]...: JSON { path, name, kata, same } for the main checkout NEW-PATH (~ expands) sits in,
+// - check-move OLD-DIR NEW-PATH [--listed DIR]...: JSON { path, name, kata, same } for the main checkout NEW-PATH (~ expands) sits in,
 //   when the listed project at OLD-DIR may move there: kata binds it (.kata.toml) to a project it knows, the one OLD-DIR's
 //   checkout is bound to (if it still exists and is bound), and no other --listed DIR is it (realpaths compared); same: it
 //   is OLD-DIR itself. Else exit 1 with { error, field: "path" }: also when, at OLD-DIR or (another) NEW-PATH, a loop is
@@ -136,7 +136,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		}
 		return out({ items, error });
 	}
-	if (sub === "add") {
+	if (sub === "prepare") {
 		const typed = (args[0] ?? "").trim().replace(/^~(?=\/|$)/, home);
 		if (!isAbsolute(typed)) return out({ error: `Type the full path of the project's checkout, not "${args[0] ?? ""}".` }, 1);
 		if (!existsSync(typed)) return out({ error: `${typed} doesn't exist.` }, 1);
@@ -165,7 +165,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		if (old.length && !warning) warning = `${path} still has ${old.join(" and ")} from before .roundhouse/: stop its loop and sessions, then run roundhouse upgrade there (docs/files.md#upgrading).`;
 		return out({ path, name: basename(path), kata, warning });
 	}
-	if (sub === "relocate") {
+	if (sub === "check-move") {
 		const [oldDir, typedPath, ...rest] = args;
 		const refuse = (error: string) => out({ error, field: "path" }, 1);
 		const typed = (typedPath ?? "").trim().replace(/^~(?=\/|$)/, home);
@@ -201,7 +201,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	}
 	if (sub === "setup") {
 		const [dir, flag, check, pflag, name] = args;
-		const usage = "usage: roundhouse project setup <dir> --check <command> [--project <name>]";
+		const usage = "usage: roundhouse projects setup <dir> --check <command> [--project <name>]";
 		if (!dir || flag !== "--check" || !check?.trim() || (pflag !== undefined && (pflag !== "--project" || !name?.trim())) || args.length > 5) return out({ ok: false, error: usage }, 2);
 		// Each changed path's status and content, so a file init changes again while already dirty still counts.
 		// -z keeps the first entry's leading space (a trimmed ` M .gitignore` read as `gitignore`) and leaves paths unquoted.
@@ -232,6 +232,6 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		const notes = o.split("\n").filter((l) => /^✓ (budget|push): /.test(l)).map((l) => l.slice(2));
 		return out({ ok: !code, wrote, notes, ...(code ? { warnings: [], next: [] } : steps), output: o, error: code ? er || o || `roundhouse init exited ${code}` : null, field: code && er.startsWith(NAME_TAKEN) ? "project" : null }, code ? 1 : 0);
 	}
-	stderr("usage: roundhouse project candidates [--listed DIR]... [DIR...] | add <path> | relocate <old-dir> <new-path> [--listed DIR]... | setup <dir> --check <command> [--project <name>]");
+	stderr("usage: roundhouse projects candidates [--listed DIR]... [DIR...] | prepare <path> | check-move <old-dir> <new-path> [--listed DIR]... | setup <dir> --check <command> [--project <name>]");
 	return 2;
 }

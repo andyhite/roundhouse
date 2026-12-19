@@ -6,7 +6,7 @@
 -- setup and sync) and roundhouse's host half's work (adding, added, setups, syncing, syncFailed, ops, edits, names and settings: the
 -- page it last read, each row's control, warning and saving; tern/host/shell.luau). It writes nothing itself: each submit is
 -- data, `proj` or `pref` as JSON ({ op, … }), which the host checks against the file as it is now and hands to the
--- host half, where roundhouse's own commands run it (`roundhouse project`, `roundhouse config`, the project list).
+-- host half, where roundhouse's own commands run it (`roundhouse projects`, `roundhouse config`, the project list).
 -- - Drafts: what's typed in a field is kept here by field (drafts) from its first keystroke, so a model update (a poll)
 --   never takes it back; a submit sends it and keeps it until the host half's answer shows it took (the row reads its
 --   value, or the add or Set up ended), or shows why not (the draft stays, to fix). Cancel, Esc and Revert drop it.

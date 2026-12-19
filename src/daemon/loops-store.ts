@@ -14,6 +14,11 @@ export type Mode = "continuous" | "runs";
 export type OpKind = "start" | "pause" | "resume" | "drain" | "detach" | "restart";
 export type Signal = "SIGTERM" | "SIGUSR1";
 export type EffectKind = Exclude<OpKind, "start">;
+// A start's model overrides, each passed to the loop as its run flag (src/cli/args.ts).
+export const MODEL_FLAGS = { model: "--model", generatorModel: "--generator-model", evaluatorModel: "--evaluator-model", judgeModel: "--judge-model" } as const;
+export type Models = Partial<Record<keyof typeof MODEL_FLAGS, string>>;
+const SELECTOR = /^[^\s-][^\s]{0,199}$/;
+export const validModels = (v: unknown): v is Models => isRecord(v) && Object.entries(v).every(([k, s]) => k in MODEL_FLAGS && typeof s === "string" && SELECTOR.test(s));
 // A launch: when, its wrapper's pid once spawned, and the id its loop names in its lock (none: an older daemon's record).
 export interface Launch { at: number; pid: number | null; id?: string }
 // token: the lock owner's it is for; null: the owner launch brings up.
@@ -27,6 +32,7 @@ export interface Desired {
 	host: Host;
 	slots: number;
 	session: string;
+	models?: Models; // absent: none (an entry from before models)
 	since: number | null; // supervision's since: when its loop was last launched or first adopted
 	launch: Launch | null; // a launch published before its spawn, until its loop holds the lock or it ends
 	restart: number | null; // the pid of the loop a restart detached, until it's gone
@@ -58,6 +64,7 @@ function parseDesired(v: unknown): Desired {
 	if (isRecord(v)) delete v.op;
 	const ok = isRecord(v) && int(v.revision) && typeof v.run === "boolean" && MODES.includes(String(v.mode)) && typeof v.paused === "boolean" && validHost(v.host)
 		&& int(v.slots) && typeof v.session === "string" && intOrNull(v.since) && intOrNull(v.restart) && STOPS.includes(v.stop) && strOrNull(v.error) && int(v.at) && launchOk(v.launch)
+		&& (v.models === undefined || validModels(v.models))
 		&& Array.isArray(v.effects) && v.effects.every((e) => isRecord(e) && KINDS.includes(String(e.kind)) && e.kind !== "start" && strOrNull(e.token) && launchOk(e.launch));
 	if (!ok || !isRecord(v)) throw new Unreadable("a loop entry is malformed");
 	return v as unknown as Desired; // every field checked above

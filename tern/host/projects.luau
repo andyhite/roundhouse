@@ -1,5 +1,5 @@
 --!strict
--- Projects: `roundhouse project` and what the dashboard's project forms run through shell.luau: Add project's
+-- Projects: `roundhouse projects` and what the dashboard's project forms run through shell.luau: Add project's
 -- choices, adding a project to the list, renaming it, setting it up, removing it, syncing its source and the Project
 -- settings dialog's one save (edit: name, checkout path, regular slots).
 local Base = require("./base")
@@ -22,18 +22,18 @@ local books = Supervisor.books
 local setEntry = Supervisor.setEntry
 local entries = Supervisor.entries
 
--- Runs `roundhouse project <args>` and calls done with its JSON answer, or nil and why it failed.
+-- Runs `roundhouse projects <args>` and calls done with its JSON answer, or nil and why it failed.
 local function project(args: { string }, timeout: number, done: (any, string?) -> ())
-	roundhouse({ "project", table.unpack(args) }, tern.plugin.dir, timeout, function(r)
+	roundhouse({ "projects", table.unpack(args) }, tern.plugin.dir, timeout, function(r)
 		local ok, data = pcall(tern.json.decode, r.stdout)
 		if not ok or type(data) ~= "table" then
-			return done(nil, failureText(r, `roundhouse project {args[1]}`, timeout))
+			return done(nil, failureText(r, `roundhouse projects {args[1]}`, timeout))
 		end
-		done(data, if r.status ~= 0 then data.error or `roundhouse project exited {r.status}` else nil)
+		done(data, if r.status ~= 0 then data.error or `roundhouse projects exited {r.status}` else nil)
 	end)
 end
 
--- The Add project picker's choices: `roundhouse project candidates`, the listed repos and the loops found running left
+-- The Add project picker's choices: `roundhouse projects candidates`, the listed repos and the loops found running left
 -- out; done(items, why kata's projects couldn't be listed, if so).
 local function candidates(state: any, done: (items: { any }, err: string?) -> ())
 	local args = { "candidates" }
@@ -52,13 +52,13 @@ local function candidates(state: any, done: (items: { any }, err: string?) -> ()
 	end)
 end
 
--- path: picked or typed; its repo's main checkout is what's listed, `project add` binding it to kata first if it isn't.
--- label: its display name, "" for the folder's. done(nil, `project add`'s answer, with already = true when it was
+-- path: picked or typed; its repo's main checkout is what's listed, `projects prepare` binding it to kata first if it isn't.
+-- label: its display name, "" for the folder's. done(nil, `projects prepare`'s answer, with already = true when it was
 -- listed before) once it's in the list, else done(why).
 local function listPath(path: string, label: string, done: (string?, any) -> ())
-	project({ "add", path }, 60000, function(data, err)
+	project({ "prepare", path }, 60000, function(data, err)
 		if err or not data then
-			done(err or "roundhouse project add failed", nil)
+			done(err or "roundhouse projects prepare failed", nil)
 			return
 		end
 		-- a torn kv.json raises on get (and on set): the list it can't read is never written over
@@ -193,7 +193,7 @@ local edits: { [string]: any } = {}
 local editSeq = 0
 
 -- Saves req's name, path and slots (the ones it has) for the listed project at dir (s: its section in the answer).
--- A new path is validated first (`roundhouse project relocate`, which moves and writes nothing); refused, nothing is saved.
+-- A new path is validated first (`roundhouse projects check-move`, which moves and writes nothing); refused, nothing is saved.
 -- Then the kv entry takes all of it in one write, keeping what it doesn't name (run flags, order). A running loop's slots
 -- go to the loop itself (`roundhouse --slots`: a shrink lets its sessions finish), a stopped one's to its entry.
 local STOP = "Stop its loop first: a checkout can't change while its loop or its sessions run."
@@ -291,14 +291,14 @@ local function edit(state: any, cx: BlockCx, s: any, req: any)
 	if req.path == nil then
 		return apply(nil)
 	end
-	local args = { "relocate", dir, req.path }
+	local args = { "check-move", dir, req.path }
 	for _, path in listed() do
 		table.insert(args, "--listed")
 		table.insert(args, path)
 	end
 	project(args, 60000, function(data, err)
 		if err or not data or type(data.path) ~= "string" then
-			return finish({ error = err or "roundhouse project relocate gave no path", field = "path" })
+			return finish({ error = err or "roundhouse projects check-move gave no path", field = "path" })
 		end
 		apply(if data.same == true then nil else data.path)
 	end)
