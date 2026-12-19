@@ -11,7 +11,7 @@
 // What the loop decides is tested in-process in test/src/loop/loop-*.test.js, on test/support/loop-harness.js, which starts no process.
 import { afterAll, describe, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pidAlive } from "../../src/runtime/process.ts";
 import { checksFile, cleanup, cli, concurrent as test, exited, exitOf, fixture, readRecord, scratchDir, setKata, startLoop, status, until as poll, waitFor, within } from "../support/loop-fixture.js";
 import { identify, ignoreFile, stateDirOf } from "../support/identity.js";
@@ -617,7 +617,7 @@ test.skipIf(process.platform === "win32")("a value with spaces, quotes, = and no
 	fx.env.PATH += ':/nowhere/a b"c=d é';
 	const loop = startLoop(fx);
 	await waitFor(fx, "the fake agent to start", () => existsSync(fx.f("omp-g1.argv")));
-	expect(readFileSync(fx.f("omp-g1.path"), "utf8")).toBe(`${join(fx.tool, "bin")}:${fx.env.PATH}`);
+	expect(readFileSync(fx.f("omp-g1.path"), "utf8")).toBe(`${join(fx.tool, "bin")}:${dirname(process.execPath)}:${fx.env.PATH}`); // then the loop's own Bun
 	fx.release();
 	loop.stop();
 	expect(await exited(fx, loop, "the loop to exit")).toBe(0);
