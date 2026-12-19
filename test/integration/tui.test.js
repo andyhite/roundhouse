@@ -327,6 +327,36 @@ describe("the Dashboard operates every project", () => {
 		expect(await t.exited).toBe(0);
 	}, 30_000);
 
+	// The shared fixture's five states in the second presentation: each project's Project view, opened from its
+	// Dashboard row, says what that row says (its loop's word, a start failure with why, a stale read), wide and narrow.
+	test("the fixture's every state in both views: each Project says what its Dashboard row says, wide and narrow", async () => {
+		const w = await fleet(), t = await w.open({ cols: 130, rows: 36 });
+		await t.waitFor((s) => s.includes("echo") && s.includes("$1.75+"));
+		const head = (name) => t.screen().split("\n").find((l) => l.includes(`${name} · `) && !l.includes("Roundhouse ·")) ?? "";
+		const states = { alpha: "Running", bravo: "Paused", charlie: "Stopped", delta: "Failed", echo: "Stopped" };
+		for (const [cols, rows] of [[130, 36], [90, 28]]) {
+			await t.resize(cols, rows);
+			await t.waitFor(`${cols}×${rows}`);
+			for (const [name, word] of Object.entries(states)) {
+				await pick(t, name);
+				expect(t.screen().split("\n").find((l) => new RegExp(`▌[▾▸ ]*${name} `).test(l))).toContain(word); // the Dashboard's row
+				await t.send(KEY.enter);
+				await t.waitFor((s) => s.includes(`Project · ${name}`) && head(name) !== "");
+				expect(head(name)).toContain(`${name} · ${word} · `);
+				const s = t.screen();
+				expect(s.includes(`Failed to start: ${BAD_MODEL}`)).toBe(name === "delta");
+				expect(s.includes("Stale: can't read echo: kata list failed")).toBe(name === "echo");
+				if (name === "alpha") expect(s).toContain("2 of 3 regular slots busy · 1 manual"); // the Run worker, apart from the regular slots
+				shot(t, `both-${name}-${cols}`);
+				await esc(t, "Roundhouse · Dashboard");
+				expect(chosen(t)).toStartWith(name); // Back to the same row
+			}
+		}
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(w.fx.state.acts).toEqual([]);
+	}, 60_000);
+
 	test("below 80×24 a q aimed at the hidden Add dialog neither quits nor edits the draft; Ctrl-C still quits", async () => {
 		const w = await fleet({ empty: true }), t = await w.open({ cols: 80, rows: 24 });
 		await t.waitFor("No projects registered. Add one: press n");

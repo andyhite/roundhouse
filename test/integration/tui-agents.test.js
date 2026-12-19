@@ -337,6 +337,7 @@ describe("the session overlay in the terminal views", () => {
 		await t.waitFor("Session · lay · r9");
 		await t.waitFor("ended");
 		expect(t.screen()).toContain("host headless");
+		expect(t.screen()).toContain("shipped · status review · commit abc"); // the recorded handoff, shown, never acted on
 		shot(t, "agents-finished-details");
 		await t.send("t");
 		await t.waitFor("Ended: read to its end.");

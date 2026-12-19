@@ -1,6 +1,6 @@
 # Standalone parity matrix
 
-The “today” columns describe the [S01 baseline](README.md#cutover-baseline). Proposed commands are design targets, not installed features. Both OpenTUI views exist (S19: `roundhouse dashboard`, `roundhouse project [name]`, with navigation and stale banners). The Dashboard operates (S20: section 1's table, folds, sort, session rows, rails, footer, Find, actions menu, launch preview, Retry, reorder, add, remove, Set up and All loops, through the daemon; S23a: Project settings through `projects set --revision`, Sync now through `sync --checkout`, Update available with All loops → Restart outdated, and Reconnect); the Project view's issue browser and inspector (S21: layouts, search, View options, comments, labels, dependencies and publication), its Queue, Runs, capacity boost and Needs you answers (S22), and its answers to live agent questions, Unblock with agent and Plan with agent (S23d: `answer`, and `unblock`/`plan` in the foreground with the view suspended) run the Tern block's commands; both views' session details, transcript, steer, permission, reveal and next waiting agent (S23c: `i`, `w`) run `roundhouse agent` with `--checkout`; the Settings page (S23b: section 3 and section 2's Project settings page and Configured automation rows, `,` from either view) runs `roundhouse config` and `task run`, bound to the project with `--checkout`; the other operations (S23) are still targets. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
+The “today” columns describe the [S01 baseline](README.md#cutover-baseline). Proposed commands are design targets, not installed features. Both OpenTUI views exist (S19: `roundhouse dashboard`, `roundhouse project [name]`, with navigation and stale banners). The Dashboard operates (S20: section 1's table, folds, sort, session rows, rails, footer, Find, actions menu, launch preview, Retry, reorder, add, remove, Set up and All loops, through the daemon; S23a: Project settings through `projects set --revision`, Sync now through `sync --checkout`, Update available with All loops → Restart outdated, and Reconnect); the Project view's issue browser and inspector (S21: layouts, search, View options, comments, labels, dependencies and publication), its Queue, Runs, capacity boost and Needs you answers (S22), and its answers to live agent questions, Unblock with agent and Plan with agent (S23d: `answer`, and `unblock`/`plan` in the foreground with the view suspended) run the Tern block's commands; both views' session details, transcript, steer, permission, reveal and next waiting agent (S23c: `i`, `w`) run `roundhouse agent` with `--checkout`; the Settings page (S23b: section 3 and section 2's Project settings page and Configured automation rows, `,` from either view) runs `roundhouse config` and `task run`, bound to the project with `--checkout` and, in the terminal page and the Tern block's alike, each write and removal bound to the reviewed value with `--rev`. Dashboard rows, Find results and Needs you open their exact Project destination, or as far as they can with why (S23e). Every non-native row of sections 1–4 has a [tested path](#tested-paths), and the Dashboard's shared fixture drives both views. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
 
 **Rule:** every operational action has a CLI path. Clients use the same daemon. Native layout and focus are [Tern extras](#native-only-tern-extras).
 
@@ -74,6 +74,43 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Next waiting agent | Tern focus API | Filter `agent list` by waiting state | Jump to waiting session, distinct from Kata decisions |
 | Check times, doctor, cleanup, evidence prune | `checks`, `doctor`, `cleanup`, `evidence prune` | None | Dashboard extras only if the backlog adds them |
 
+## Tested paths
+
+Each non-native row of sections 1–4 and the test that drives it in a terminal view. In-process tests are under `test/apps/tui/` (keys and decisions on the shared views); PTY tests are under `test/integration/` (`bin/roundhouse` in a real terminal against a daemon in the test). `test/support/dashboard-fixture.js` (running with a Run worker and a partial cost, paused, stopped, failed, stale, and empty or crowded) drives the Dashboard and, through `tui.test.js` "the fixture's every state in both views", the Project view of each state, wide and narrow.
+
+| § | Row | In-process | PTY |
+|---|---|---|---|
+| 1 | Read all projects | `dashboard.test.js` "every state's row", "rows: sessions under their project", "sorting by a column" | `tui.test.js` "wide then narrow", "empty", "the fixture's every state in both views" |
+| 1 | List / add / remove / reorder | `dashboard.test.js` "each control the menu offers sends its own op", "keys: Space folds, s sorts, [ ] reorder" | `tui.test.js` "an action in one client shows in another" (reorder) |
+| 1 | Display name, checkout path; regular slots | `dashboard.test.js` "Project settings… opens on the registry's member", "a save runs projects set" | `tui.test.js` "Project settings, Sync now and Update on a real registry" |
+| 1 | Start loop (preview) | `dashboard.test.js` "a start's preview runs in the project's checkout", "a preview whose slots, host…" | `tui.test.js` "a start's preview that answers late is dropped" |
+| 1 | Stop, Restart, Pause / Resume | `dashboard.test.js` "each control the menu offers sends its own op", "keys: a opens the menu, Stop…" | `tui.test.js` "an action in one client shows in another" (pause); `tui-settings.test.js` (Restart from the note) |
+| 1 | Retry after failed start | `dashboard.test.js` "a project's menu offers what its view enables" | `tui.test.js` "an action in one client shows in another" |
+| 1 | Set up and recover | `dashboard.test.js` "Set up sends the project's id" | `tui.test.js` "Set up stays bound to its project" |
+| 1 | Sync now; Update available | `dashboard.test.js` "Sync now: only in the menu of a project with a source", "Update available" | `tui.test.js` "Project settings, Sync now and Update on a real registry" |
+| 1 | All loops | `dashboard.test.js` "All loops previews exactly the projects", "a 30-project preview at 80×24" | `tui.test.js` "All loops acts on exactly the previewed set", "All loops at 80×24 with 30 projects" |
+| 1 | Needs you / Activity (exact destinations) | `dashboard.test.js` "what each row opens"; `state.test.js` "opening a Dashboard row's exact destination" | `tui-project.test.js` "Enter on a Dashboard Needs you row" |
+| 1 | Stale / offline / Reconnect | `dashboard.test.js` "Reconnect: r on the Dashboard" | `tui.test.js` "banners say what may be stale", "Reconnect: with the daemon killed" |
+| 1 | Quick find | `dashboard.test.js` "Find picks projects"; `state.test.js` "Find opens its result's destination" | — |
+| 1 | Footer and notices | `dashboard.test.js` "the rails and footer" | `tui.test.js` "wide then narrow" (no desktop notifier) |
+| 2 | Issue browser, search, View options | `browser.test.js`; `state.test.js` "View options edit a draft" | `tui-project.test.js` "wide: inspect…", "narrow: the inspector is a page" |
+| 2 | Queue; capacity boost | `work.test.js` "the Queue lists the boost on offer"; `state.test.js` "a stale boost" | `tui-project.test.js` "Queue, Runs and Needs you" |
+| 2 | Inspector: Issue, Comments, History; criteria and evidence | `inspector.test.js` "issue tab", "criteria open in place to findings by round", "comments", "history" | `tui-project.test.js` "the inspector scrolls by line" |
+| 2 | Comment / reply; labels; dependencies; publication | `state.test.js` "a comment draft is kept per issue", "Reply targets the selected comment", "Graph: Link refuses a cycle", "the publication editor" | `tui-project.test.js` "wide: inspect, comment with a kept draft, label, a stale publication refused, a cycle refused" |
+| 2 | Run issue / epic; Run controls | `state.test.js` "a Run with scheduling off", "a stale owner or revision"; `work.test.js` "R finds the Run's controls" | `tui-project.test.js` "Queue, Runs and Needs you", "with no loop running and a saved tern host" |
+| 2 | Decisions: answer, proposals | `state.test.js` "a changed hold and an answered request", "an outdated patch" | `tui-project.test.js` "Queue, Runs and Needs you", "a Run start, a Run's control, a reply and an approval are refused" |
+| 2 | Live agent question | `state.test.js` "a live agent question: Send carries the ask" | `tui-project.test.js` "a live agent question: an answer to the ask shown is sent once" |
+| 2 | Guided unblock / plan | `state.test.js` "u, U and P hand the terminal" | `tui-project.test.js` "Unblock and Plan with agent hand the terminal to omp" (exit 1, Ctrl-C, can't start: terminal restored) |
+| 2, 3 | Settings page (project and global), Tasks, routing, values, restart note | `settings.test.js` | `tui-settings.test.js` (all three); Tern block: `test/tern/` settings cases |
+| 2, 4 | Session details, history, handoff | `agents.test.js` "i opens the details"; `inspector.test.js` "history" | `tui-agents.test.js` "details: host, generation and Reveal", "a finished attempt from the History tab" |
+| 4 | List sessions, state, cost | `dashboard.test.js` "rows: sessions under their project" | `tui.test.js` "wide then narrow" |
+| 4 | Live or historical session | `work.test.js` "a live question's own words and choices" | `tui-agents.test.js` "the transcript follows new lines" |
+| 4 | Steer, permit or deny | `agents.test.js` "a steer is bound to the generation", "a permission is sent against the request" | `tui-agents.test.js` "a steer is refused while a question is open", "a long permission request at 80×24" |
+| 4 | Next waiting agent | `agents.test.js` "the next waiting agent" | `tui-agents.test.js` "w opens the next waiting agent" |
+| 4 | Check times, doctor, cleanup, evidence prune | — (CLI only: the backlog adds no Dashboard extra) | — |
+
+Across the views: a resize or a daemon reconnect keeps each page's navigation and never retargets a dialog (`state.test.js` "Tab cycles the regions"; `tui.test.js` "Dashboard → Project → Back", "Reconnect"; `tui-project.test.js` "a comment dialog keeps its issue and draft from wide to narrow", "a daemon restart under an open dialog"); an unavailable destination says why (`state.test.js` "each unavailable destination opens as far as it can"); a direct `roundhouse project` exits on its own (`tui.test.js` "project NAME exits on its own", "project NAME opens it alone").
+
 ## Native-only Tern extras
 
 The standalone client doesn't replicate these (Tern UI affordances):
@@ -117,7 +154,7 @@ Dashboard may summarize current step or verification progress on the existing Is
 - **Project registry:** the internal `project` helpers already discover, bind, validate relocation and set up checkouts. Membership, ordering, display names and saved slots still need shared `projects` operations.
 - **`tower`:** the aggregate read is undocumented and plugin-bound. It needs a documented, daemon-served schema before clients depend on it.
 - **Restart, Update available, All loops:** `restart`, `start|restart|stop --all` and `projects status --json` cover them; installing an update has no CLI form yet (S26). The Dashboard names the loops still running older code and restarts just those (All loops → Restart outdated).
-- **Live session view:** no way to read or attach to a session's output outside Tern.
+- **Live session view:** `agent transcript <attempt> [--follow]` reads a session's output outside Tern, and both terminal views show it (S23c); attaching to the native session stays `agent open` on hosts that can reveal one.
 - **Start without Tern:** `start`, `run` and `run --issue` reach the headless host with no Tern (S15, S17); `init` and `doctor` treat Tern as optional.
 - **Agent-tab commands** (`unblock`, `plan`) run omp in the caller's terminal; `--tern` keeps the block's tab (S17).
 - **Issue list for the Project pane:** `projects status <id> --json` serves the Project scope's issue tree, queue and Runs from the daemon; the TUI's layouts (S21) draw from it.

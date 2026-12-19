@@ -1275,7 +1275,7 @@ local function uiEvent(state: any, ev: any, cx: BlockCx)
 		end
 		-- only the fields a request has, each of its type: anything else in the body goes no further
 		local req: any = { kind = ev.ev, op = body.op }
-		for _, f in { "dir", "path", "label", "name", "check", "project", "page", "id", "value" } do
+		for _, f in { "dir", "path", "label", "name", "check", "project", "page", "id", "value", "rev" } do
 			req[f] = if type(body[f]) == "string" then body[f] else nil
 		end
 		req.by = if type(body.by) == "number" then body.by else nil

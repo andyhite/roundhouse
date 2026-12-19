@@ -72,6 +72,25 @@ describe("the Dashboard's actions", () => {
 		expect(moveWhy(views, IDS.bravo, -1, { col: "name", desc: false })).toBe("the list is sorted: sort by order (s) to reorder");
 	});
 
+	test("each control the menu offers sends its own op on the shown basis: Pause, Resume, Restart…, Stop… (both), Remove…, and Add's path; each reaches the daemon", async () => {
+		const w = world("/r"), views = viewsOf(w), v = byName(views);
+		const pick = (x, ...labels) => labels.reduce((d, l) => { const c = d.choices.find((c) => c.label.startsWith(l)); return c.next ?? c; }, menuOf(x, views, ORDER));
+		const act = (x, action) => ({ kind: "act", action, target: { id: x.id, name: x.settings.name, basis: x.actions[action].basis } });
+		expect(pick(v.alpha, "Pause").op).toEqual(act(v.alpha, "pause"));
+		expect(pick(v.bravo, "Resume").op).toEqual(act(v.bravo, "resume"));
+		expect(pick(v.alpha, "Restart…", "Restart").op).toEqual(act(v.alpha, "restart"));
+		expect(pick(v.alpha, "Stop…", "Stop now").op).toEqual(act(v.alpha, "detach"));
+		expect(pick(v.alpha, "Stop…", "Let them finish").op).toEqual(act(v.alpha, "drain"));
+		expect(pick(v.charlie, "Remove…", "Remove").op).toEqual({ kind: "remove", id: IDS.charlie, name: "charlie" });
+		const calls = [];
+		const deps = { write: async () => ({ call: async (m, p) => { calls.push([m, p]); return m === "projects.list" ? w.list() : m === "projects.add" ? { added: true, member: { id: "ffffffff-0000" } } : {}; }, close() {} }), roundhouse: ["rh"], view: () => null };
+		expect(await runOp(pick(v.bravo, "Resume").op, deps)).toEqual({ notice: "bravo: resumed." });
+		expect(await runOp(pick(v.charlie, "Remove…", "Remove").op, deps)).toEqual({ notice: "Removed charlie from the list. Its history stays." });
+		expect(await runOp({ kind: "add", path: "/r/new" }, deps)).toEqual({ notice: "Added ffffffff. No loop was started." });
+		expect(calls.filter(([m]) => m !== "projects.list")).toEqual([["views.act", { id: IDS.bravo, action: "resume", basis: v.bravo.actions.resume.basis }],
+			["projects.remove", { id: IDS.charlie, revision: 1 }], ["projects.add", { path: "/r/new", revision: 1 }]]);
+	});
+
 	test("All loops previews exactly the projects each action applies to, with the basis each is acted on", () => {
 		const w = world("/r"), before = byName(viewsOf(w));
 		const start = allDialog(Object.values(before)).choices[0];

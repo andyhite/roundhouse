@@ -11,6 +11,10 @@
 -- - Drafts: a row keeps typed text from first keystroke, so a model update never takes it back; submit sends it and
 --   keeps it until the host's answer shows it took or why not (draft stays). Revert and Esc drop it. Checked before
 --   sending: number not whole or out of range, value past 4096 bytes. Host refusals show too.
+-- - Revs: each write carries `rev` (the row's, from config view) for the host to pass as --rev. A draft is bound to
+--   the row's rev when first edited, Remove to the rev at its first press; Reset, switches and choices send the rev
+--   shown. A refusal under the row (a stale one included) keeps the draft and rebinds it to the row's rev as the
+--   page reads it again, so the next Save writes over what changed.
 -- - Inheritance: a row shows its fallback (Default or Global), also as placeholder, a Set here badge while its
 --   scope's file sets it, then Reset. A choice the schema doesn't list stays an option, current.
 -- State is per instance (saved/restore keep what a reload keeps).
@@ -29,6 +33,8 @@ local seen: { [string]: string } = {} -- error source -> the error last drawn: a
 local focusField: string? = nil -- the row key to focus after this render
 local focusKey: string? = nil
 local confirmRow: string? = nil -- the task row whose Remove asks in place
+local confirmRev: string? = nil -- the rev that row showed at the first press
+local revs: { [string]: string } = {} -- row key -> the rev its draft was first edited on
 local tipOpen: string? = nil -- the row whose hint shows
 local filter = "" -- the filter's text
 local cat = "" -- the category shown ("" until one is chosen: the first)
@@ -78,6 +84,9 @@ local function field(parent: any, key: string, fkey: string, label: string, valu
 		["aria-invalid"] = if err then "true" else nil, disabled = opts.disabled == true, inputmode = if opts.numeric then "numeric" else nil, on = {
 			-- each keystroke redraws (value isn't echoed back): Save and a cleared error follow the draft
 			input = function(ui: PaneUI, ev: PaneEvent)
+				if revs[fkey] == nil then
+					revs[fkey] = opts.rev
+				end
 				drafts[fkey], errs[fkey] = ev.value, nil
 				ctx.render(ui)
 			end,
@@ -146,9 +155,9 @@ function S.begin()
 			s.phase = "running"
 		elseif s.phase == "running" or (s.value ~= nil and r.control and tostring(r.control.value) == s.value) then
 			if not r.warning then
-				drafts[k] = nil
+				drafts[k], revs[k] = nil, nil
 				for _, need in s.clears or {} do
-					drafts["pref:" .. need] = nil
+					drafts["pref:" .. need], revs["pref:" .. need] = nil, nil
 				end
 			end
 			sent[k] = nil
@@ -171,20 +180,21 @@ end
 function S.reset()
 	table.clear(drafts)
 	table.clear(errs)
+	table.clear(revs)
 	table.clear(sent)
 	table.clear(seen)
-	focusField, focusKey, confirmRow, tipOpen, filter, cat = nil, nil, nil, nil, "", ""
+	focusField, focusKey, confirmRow, confirmRev, tipOpen, filter, cat = nil, nil, nil, nil, nil, "", ""
 end
 
 -- What a reload keeps: every row's draft (not one whose submit is on its way), filter and category.
 function S.saved(): any
-	local d = {}
+	local d, rv = {}, {}
 	for k, t in drafts do
 		if t ~= "" and not sent[k] then
-			d[k] = t
+			d[k], rv[k] = t, revs[k]
 		end
 	end
-	return { drafts = d, filter = filter, cat = cat }
+	return { drafts = d, revs = rv, filter = filter, cat = cat }
 end
 
 -- Takes back what saved kept, each field only of its type; nothing is sent.
@@ -195,6 +205,8 @@ function S.restore(t: any)
 	for k, x in (if type(t.drafts) == "table" then t.drafts else {}) do
 		if type(k) == "string" and type(x) == "string" then
 			drafts[k] = x
+			local rv = if type(t.revs) == "table" then t.revs[k] else nil
+			revs[k] = if type(rv) == "string" then rv else nil
 		end
 	end
 	filter = if type(t.filter) == "string" then t.filter else ""
@@ -213,7 +225,7 @@ end
 local function sendSet(ui: PaneUI, key: string, r: any, value: string)
 	local k = "pref:" .. r.id
 	sent[k] = { value = value, phase = "asked", fresh = true }
-	send(ui, key, { op = "set", id = r.id, value = value })
+	send(ui, key, { op = "set", id = r.id, value = value, rev = revs[k] or r.rev })
 	ctx.render(ui)
 end
 
@@ -240,7 +252,7 @@ local function commit(ui: PaneUI, key: string, r: any)
 		return refuse(ui, k, `At most {VALUE} bytes`)
 	end
 	if trim(v) == "" and not r.changed then
-		drafts[k] = nil
+		drafts[k], revs[k] = nil, nil
 		ctx.render(ui)
 		return
 	end
@@ -302,6 +314,16 @@ local function prefRow(list: any, r: any)
 	local ctl = kit.el(row, "c", "div", { class = "rhf-control" })
 	local disabled = type(r.disabled) == "string" or r.disabled == true
 	local warn = noticed("pref " .. r.id, r.warning, k)
+	if warn and not busy and r.rev then -- a refusal: the draft stays, bound to what the page reads now
+		if revs[k] then
+			revs[k] = r.rev
+		end
+		for _, need in r.needs or {} do
+			if revs["pref:" .. need] then
+				revs["pref:" .. need] = r.rev
+			end
+		end
+	end
 	if c.k == "switch" then
 		local sw = kit.switch(ctl, "switch", { ["aria-label"] = r.label, disabled = disabled or busy }, c.on == true, function(ui: PaneUI, on: boolean, ev: PaneEvent)
 			sendSet(ui, ev.key, r, if on then "true" else "false")
@@ -331,7 +353,7 @@ local function prefRow(list: any, r: any)
 			elseif type(c.min) == "number" then `{c.min}{unit} or more`
 			elseif type(c.max) == "number" then `At most {c.max}{unit}`
 			else nil
-		field(ctl, "f", k, r.label, if c.k == "number" then tostring(c.value) else c.value or "", { placeholder = c.placeholder, disabled = disabled, numeric = c.k == "number",
+		field(ctl, "f", k, r.label, if c.k == "number" then tostring(c.value) else c.value or "", { placeholder = c.placeholder, disabled = disabled, numeric = c.k == "number", rev = r.rev,
 			hint = range, err = warn, submit = if r.draft then nil else function(ui, ev)
 				commit(ui, ev.key, r)
 			end })
@@ -342,7 +364,7 @@ local function prefRow(list: any, r: any)
 				commit(ui, ev.key, r)
 			end)
 			button(actions, "revert", "Revert", {}, function(ui, _ev)
-				drafts[k], errs[k] = nil, nil
+				drafts[k], errs[k], revs[k] = nil, nil, nil
 				ctx.render(ui)
 			end)
 		end
@@ -360,8 +382,12 @@ local function prefRow(list: any, r: any)
 			for _, need in r.needs or {} do
 				d[need] = trim(drafts["pref:" .. need] or "")
 			end
+			local rev = r.rev
+			for _, need in r.needs or {} do
+				rev = revs["pref:" .. need] or rev
+			end
 			sent[k] = { phase = "asked", clears = r.needs, fresh = true }
-			send(ui, ev.key, { op = "act", id = r.id, drafts = d })
+			send(ui, ev.key, { op = "act", id = r.id, drafts = d, rev = if r.confirm then confirmRev else rev })
 			ctx.render(ui)
 		end
 		if r.confirm and confirmRow == r.id then
@@ -384,7 +410,7 @@ local function prefRow(list: any, r: any)
 		else
 			button(ctl, "act", c.label or r.label, { variant = if c.act == "task-remove" then "danger" else nil, busy = busy, why = why }, function(ui, ev)
 				if r.confirm then
-					confirmRow, focusField = r.id, k
+					confirmRow, confirmRev, focusField = r.id, r.rev, k
 					ctx.render(ui)
 				else
 					act(ui, ev)
@@ -397,9 +423,9 @@ local function prefRow(list: any, r: any)
 	end
 	if r.reset then
 		button(row, "reset", "Reset", { busy = busy, why = if disabled then "Can't change now" else nil, title = if r.defaultLabel then `Back to {r.defaultLabel}` else nil }, function(ui, ev)
-			drafts[k], errs[k] = nil, nil
+			drafts[k], errs[k], revs[k] = nil, nil, nil
 			sent[k] = { phase = "asked", fresh = true }
-			send(ui, ev.key, { op = "reset", id = r.id })
+			send(ui, ev.key, { op = "reset", id = r.id, rev = r.rev })
 			ctx.render(ui)
 		end)
 	end

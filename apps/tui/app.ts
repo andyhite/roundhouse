@@ -38,7 +38,7 @@ import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
 import { detailLines, transcriptFollow, waitingOutcome, CHOICE_LABEL, type AgentInfo, type QuestionRead, type SessionRef, type TranscriptFollow, type WaitingRead } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
-import { activityRows, allDialog, cellsOf, findOpen, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, restartDialog, rowsOf, sessionLine, sheetOf, updateLine, type Dialog as DashDialog, type Op } from "./dashboard.ts";
+import { activityRows, allDialog, cellsOf, failureOf, findOpen, footerOf, found, loopWord, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, restartDialog, rowsOf, sessionLine, sheetOf, updateLine, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
@@ -545,8 +545,6 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		return out;
 	}
 
-	const loopText = (v: ProjectView) => v.summary?.loop.text ?? (typeof v.loop.observed?.act === "string" ? v.loop.observed.act : v.loop.desired?.run ? "starting" : "stopped");
-
 	// A rail (Needs you, Activity): its title, then its rows, each a line fitted to w.
 	function rail(page: Page, parent: BoxRenderable, region: Region, label: string, lines: { key: string; line: string; tone?: string }[], none: string, w: number, width: Width, o: Record<string, unknown>) {
 		const b = box({ flexDirection: "column", flexGrow: 1, flexBasis: 0, ...o });
@@ -764,7 +762,10 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	function projectBody(page: ProjectPage, body: BoxRenderable, inner: number, width: Width) {
 		const v = viewOf(page.id), sh = shown(page, width), iv = sh.iv, rows = iv?.rows ?? [];
 		const focused = focus(page, width), side = beside(page, width);
-		if (v) body.add(text(` ${fit(`${v.settings.name} · ${loopText(v)} · ${rows.length} issue${rows.length === 1 ? "" : "s"}${iv?.more ? ` (+${iv.more} more)` : ""}`, inner - 1)}`, { attributes: 1 }));
+		// the loop's word and a start failure as the Dashboard's row says them, so both views agree on every state
+		if (v) body.add(text(` ${fit(`${v.settings.name} · ${loopWord(v)} · ${rows.length} issue${rows.length === 1 ? "" : "s"}${iv?.more ? ` (+${iv.more} more)` : ""}`, inner - 1)}`, { attributes: 1 }));
+		const failed = v && failureOf(v);
+		if (failed) body.add(text(` ${fit(`Failed to start: ${failed}`, inner - 1)}`, { fg: C.error }));
 		// the lists (1 2 3), and the slots: Run workers are counted apart from the regular slots (marks: src/tower/overview.ts)
 		const counts = { issues: "", queue: iv ? ` ${iv.queue.next.length}` : "", needs: ` ${(v?.decisions?.rows.length ?? v?.needs.length ?? 0) + sh.asking.length}` };
 		const tabs = DESTS.map((x, i) => (x.id === page.dest ? `[${i + 1} ${x.label}${counts[x.id]}]` : ` ${i + 1} ${x.label}${counts[x.id]} `)).join(" ");

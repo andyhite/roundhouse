@@ -111,6 +111,34 @@ local function configCalls(w: any, verb: string): { any }
 	return out
 end
 
+-- The view with the given rows' revs set (by id), after `extra` has changed it.
+local function revised(revs: { [string]: string }, extra: ((any) -> ())?): string
+	local v = decode(FIXTURES.view)
+	if extra then
+		extra(v)
+	end
+	for _, s in v.sections do
+		for _, r in s.rows do
+			r.rev = revs[r.id] or r.rev
+		end
+	end
+	return encode(v)
+end
+
+-- argv as the host runs it once a row's rev is bound: `--rev <its rev>` after `config set|unset` (the rows the page read).
+local function bound(st: any, id: string, argv: { string }): { string }
+	local out = table.clone(argv)
+	for _, s in st.sections do
+		for _, r in s.rows do
+			if r.id == id and r.rev then
+				table.insert(out, 3, "--rev")
+				table.insert(out, 4, r.rev)
+			end
+		end
+	end
+	return out
+end
+
 -- The ids of the rows drawn under a page's main (in order).
 local function drawn(m: any, set: string): { string }
 	local out = {}
@@ -303,7 +331,7 @@ case("rows: a switch, a choice keeping a value its schema doesn't list, a number
 	m.click(push .. "/c/switch")
 	w.flush()
 	local set = configCalls(w, "set")[1]
-	same(args(set), { "config", "set", "--project", "--text", "push", "false" }, "switched off, in the project's file")
+	same(args(set), bound(m.model.settings, "push@" .. ALPHA, { "config", "set", "--project", "--text", "push", "false" }), "switched off, in the project's file")
 	eq(set.cwd, ALPHA, "in its repo")
 	m.click(PSET .. "/body/cats/budget")
 	local keep = row(PSET, "budget", "keepAwake") .. "/c/select"
@@ -316,14 +344,14 @@ case("rows: a switch, a choice keeping a value its schema doesn't list, a number
 	same(opts, { "Off", "No idle sleep", "Display on too", "No sleep at all", "hibernate (current)" }, "every choice, and it")
 	m.pick(keep, "display")
 	w.flush()
-	same(args(configCalls(w, "set")[2]), { "config", "set", "--project", "--text", "keepAwake", "display" }, "a choice")
+	same(args(configCalls(w, "set")[2]), bound(m.model.settings, "keepAwake@" .. ALPHA, { "config", "set", "--project", "--text", "keepAwake", "display" }), "a choice")
 	m.click(PSET .. "/body/cats/models")
 	local preset = row(PSET, "models", "model.evaluatorPreset")
 	has(textOf(m.node(preset .. "/head")), "Evaluator preset Set here ?", "set here")
 	eq(m.node(preset .. "/reset").attrs.title, "Back to Default: not set", "Reset says to what")
 	m.click(preset .. "/reset")
 	w.flush()
-	same(args(configCalls(w, "unset")[1]), { "config", "unset", "--project", "model.evaluatorPreset" }, "Reset unsets")
+	same(args(configCalls(w, "unset")[1]), bound(m.model.settings, "model.evaluatorPreset@" .. ALPHA, { "config", "unset", "--project", "model.evaluatorPreset" }), "Reset unsets")
 	local gen = row(PSET, "models", "model.generatorPreset")
 	eq(m.node(gen .. "/c/f/input").attrs.placeholder, "fast", "the inherited value as its placeholder")
 	has(textOf(m.node(gen)), "Global: fast", "and beside it")
@@ -350,7 +378,7 @@ case("a text draft outlives a model update and a poll; Save runs the row's write
 	eq(m.node(input).value, "bun test --bail", "the draft through a poll")
 	m.submit(input)
 	local set = configCalls(w, "set")[1]
-	same(args(set), { "config", "set", "--project", "--text", "check", "bun test --bail" }, "↵ saves")
+	same(args(set), bound(m.model.settings, "check@" .. ALPHA, { "config", "set", "--project", "--text", "check", "bun test --bail" }), "↵ saves")
 	eq(set.cwd, ALPHA, "in its repo")
 	has(textOf(m.node(check)), "Saving…", "saving")
 	eq(m.node(check .. "/c/a/save").attrs["aria-busy"], "true", "Save busy")
@@ -401,7 +429,7 @@ case("a number out of its range or not whole is refused in place, focused, runni
 	m.type(input, " 3 ")
 	m.submit(input)
 	w.flush()
-	same(args(configCalls(w, "set")[1]), { "config", "set", "--project", "--text", "intake.defaultPriority", "3" }, "in range")
+	same(args(configCalls(w, "set")[1]), bound(m.model.settings, "intake.defaultPriority@" .. ALPHA, { "config", "set", "--project", "--text", "intake.defaultPriority", "3" }), "in range")
 	local function refused(body: any, want: string)
 		local mm = m.model
 		b.event({ ev = "pref", value = `{mm.mount}\n{mm.dir}\n{mm.rev}\n{encode(body)}` })
@@ -432,7 +460,7 @@ case("Turn on routing (Global, from the dashboard's cog) stays disabled until it
 	m.click(on)
 	w.flush()
 	local set = configCalls(w, "set")[1]
-	same(args(set), { "config", "set", "--user", "route", '{"tiers":{"light":"@smol","standard":"@default","heavy":"@slow"}}' }, "one route, in the user config")
+	same(args(set), bound(m.model.work.settings, "route-on@global", { "config", "set", "--user", "route", '{"tiers":{"light":"@smol","standard":"@default","heavy":"@slow"}}' }), "one route, in the user config")
 	eq(set.cwd, "/home/u", "in HOME")
 	eq(m.node(row(DSET, "routing", "route.tiers.light") .. "/c/f/input").value, "", "the drafts gone once it took")
 end)
@@ -462,6 +490,98 @@ case("a task whose name runs long keeps every node key within Tern's 128 bytes, 
 	for _, k in m.tabbable() do
 		yes(#k <= 128, `{k} within 128 bytes`)
 	end
+end)
+
+-- ---- writes bound to a rev
+
+case("a write carries its row's rev as --rev: Save, a switch, a choice, Reset and Turn on/off routing", function(w)
+	local ids = { "check@" .. ALPHA, "push@" .. ALPHA, "keepAwake@" .. ALPHA, "model.evaluatorPreset@" .. ALPHA, "route-on@global", "route-off@global" }
+	local v = decode(revised({ [ids[1]] = "rc", [ids[2]] = "rp", [ids[3]] = "rk", [ids[4]] = "rm", [ids[5]] = "rr", ["route.tiers.light@global"] = "rr", ["route.tiers.standard@global"] = "rr", ["route.tiers.heavy@global"] = "rr" }))
+	for _, s in v.sections do
+		if s.id == "routing@global" then
+			table.insert(s.rows, { id = ids[6], label = "Turn off routing", rev = "rr", run = { "config", "unset", "--user", "route" }, control = { k = "action", act = "route-off", label = "Turn off" } })
+		end
+	end
+	local b = host(w, nil, encode(v))
+	local m = settingsOf(w, 6, ALPHA).mount
+	m.click(PSET .. "/body/cats/checks")
+	local input = row(PSET, "checks", "check") .. "/c/f/input"
+	m.type(input, "make a")
+	m.click(row(PSET, "checks", "check") .. "/c/a/save")
+	m.click(PSET .. "/body/cats/publishing")
+	m.click(row(PSET, "publishing", "push") .. "/c/switch")
+	m.click(PSET .. "/body/cats/budget")
+	local keep = row(PSET, "budget", "keepAwake") .. "/c/select"
+	m.click(keep)
+	m.pick(keep, "display")
+	m.click(PSET .. "/body/cats/models")
+	m.click(row(PSET, "models", "model.evaluatorPreset") .. "/reset")
+	w.flush()
+	same(args(configCalls(w, "set")[1]), { "config", "set", "--rev", "rc", "--project", "--text", "check", "make a" }, "Save: the row's rev")
+	same(args(configCalls(w, "set")[2]), { "config", "set", "--rev", "rp", "--project", "--text", "push", "false" }, "a switch")
+	same(args(configCalls(w, "set")[3]), { "config", "set", "--rev", "rk", "--project", "--text", "keepAwake", "display" }, "a choice")
+	same(args(configCalls(w, "unset")[1]), { "config", "unset", "--rev", "rm", "--project", "model.evaluatorPreset" }, "Reset")
+	local g = b.mount
+	g.click(HEAD .. "/settings")
+	w.flush()
+	g.click(DSET .. "/body/cats/routing")
+	for t, x in { light = "@smol", standard = "@default", heavy = "@slow" } do
+		g.type(row(DSET, "routing", "route.tiers." .. t) .. "/c/f/input", x)
+	end
+	g.click(row(DSET, "routing", "route-on") .. "/c/act")
+	g.click(row(DSET, "routing", "route-off") .. "/c/act")
+	w.flush()
+	same(args(configCalls(w, "set")[4]), { "config", "set", "--rev", "rr", "--user", "route", '{"tiers":{"light":"@smol","standard":"@default","heavy":"@slow"}}' }, "Turn on routing: the route's rev")
+	same(args(configCalls(w, "unset")[2]), { "config", "unset", "--rev", "rr", "--user", "route" }, "Turn off routing: the route's rev")
+end)
+
+case("a draft stays bound to the rev it was first edited on though the page reads a newer one; the refusal shows in place, the draft kept, and the next Save sends the fresh rev", function(w)
+	local id = "check@" .. ALPHA
+	host(w, nil, revised({ [id] = "revA" }), { "check" })
+	local m = settingsOf(w, 6, ALPHA).mount
+	m.click(PSET .. "/body/cats/checks")
+	local check = row(PSET, "checks", "check")
+	local input = check .. "/c/f/input"
+	m.type(input, "bun test --bail")
+	live.view = revised({ [id] = "revB" }) -- the file changed under the draft; the page reads it again
+	m.click(PSET .. "/head/reload")
+	w.flush()
+	eq(m.node(input).value, "bun test --bail", "the draft kept through the read")
+	m.submit(input)
+	local first = configCalls(w, "set")[1]
+	same(args(first), { "config", "set", "--rev", "revA", "--project", "--text", "check", "bun test --bail" }, "bound at the first edit: revA")
+	w.reply(first, { status = 1, stderr = "check changed since you reviewed it: it is make a now\n" })
+	w.flush()
+	has(textOf(m.node(check)), "check changed since you reviewed it", "the refusal under the row")
+	eq(m.node(input).value, "bun test --bail", "the draft kept")
+	m.submit(input)
+	same(args(configCalls(w, "set")[2]), { "config", "set", "--rev", "revB", "--project", "--text", "check", "bun test --bail" }, "rebound: the next Save sends revB")
+	w.reply(configCalls(w, "set")[2], { status = 0 })
+	w.flush()
+end)
+
+case("a task's Remove sends the rev its first press showed, though the page read another before the second", function(w)
+	local function task(rev: string): string
+		return revised({}, function(v)
+			table.insert(v.sections, { id = `task.nightly@{ALPHA}`, page = ALPHA, title = "nightly", rows = {
+				{ id = `task-remove.nightly@{ALPHA}`, label = "Remove task", hint = "Removes it.", rev = rev, confirm = { label = "Remove nightly?", hint = "Press Remove again", button = "Remove" },
+					run = { "config", "unset", "--project", "tasks.nightly" }, control = { k = "action", act = "task-remove", label = "Remove…" } } } })
+		end)
+	end
+	host(w, nil, task("T1"))
+	local m = settingsOf(w, 6, ALPHA).mount
+	local other = settingsOf(w, 7, ALPHA).mount -- its write reads this pane's page again
+	m.click(PSET .. "/body/cats/tasks")
+	local remove = row(PSET, "task.nightly", "task-remove.nightly")
+	m.click(remove .. "/c/act")
+	live.view = task("T2")
+	other.click(PSET .. "/body/cats/checks")
+	other.type(row(PSET, "checks", "check") .. "/c/f/input", "make a")
+	other.submit(row(PSET, "checks", "check") .. "/c/f/input")
+	w.flush()
+	m.click(remove .. "/c/k/a/go")
+	w.flush()
+	same(args(configCalls(w, "unset")[1]), { "config", "unset", "--rev", "T1", "--project", "tasks.nightly" }, "the first press's rev")
 end)
 
 -- ---- per pane state, reloads, and which project

@@ -606,7 +606,7 @@ local function prefEvent(state: any, cx: BlockCx, rest: string)
 		return
 	end
 	local req: any = { kind = "pref", op = body.op, page = state.dir }
-	for _, f in { "id", "value" } do
+	for _, f in { "id", "value", "rev" } do
 		req[f] = if type(body[f]) == "string" then body[f] else nil
 	end
 	if type(body.drafts) == "table" then

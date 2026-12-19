@@ -1,7 +1,9 @@
 --!strict
 -- The Settings page's reads and writes: `roundhouse config view` and the argv of a row's write. What the page shows is
 -- settingsView's (src/config/settings.ts). A page is one holder (Prefs.new): the dashboard keeps one for "global", each
--- Project block one for its project's dir (project.luau); shell.luau's prefAction hands a request to it.
+-- Project block one for its project's dir (project.luau); shell.luau's prefAction hands a request to it. A write carries
+-- the `rev` the UI bound it to (req.rev: the row's when its draft was first edited, Remove's at its first press) as
+-- `--rev`, so the CLI refuses it when what it writes changed since; the UI keeps the draft and rebinds it.
 local Base = require("./base")
 local Config: any = {}
 local trim = Base.trim
@@ -37,8 +39,8 @@ local Settings = {}
 
 -- The argv a row's write runs, from settingsView's (src/config/settings.ts says its parts): value fills a { value } part, as
 -- typed (with no value the part stays, for a later fill: a `then` row's set); a { draft } part is that draft's text,
--- trimmed (JSON-encoded with json).
-function Settings.argv(st: any, argv: { any }, value: string?): { any }
+-- trimmed (JSON-encoded with json). rev goes in as `--rev <rev>` after `config set|unset`.
+function Settings.argv(st: any, argv: { any }, value: string?, rev: string?): { any }
 	local function part(p: any): any
 		if type(p) == "string" then
 			return p
@@ -59,6 +61,10 @@ function Settings.argv(st: any, argv: { any }, value: string?): { any }
 		else
 			table.insert(out, part(a))
 		end
+	end
+	if rev then
+		table.insert(out, 3, "--rev")
+		table.insert(out, 4, rev)
 	end
 	return out
 end
@@ -166,19 +172,20 @@ function Prefs.write(p: any, req: any, said: (string) -> (), ctl: any)
 	end
 	local dir = string.match(id, "^[^@]+@(.+)$")
 	local value = if type(req.value) == "string" then req.value else nil
+	local rev = if type(req.rev) == "string" and req.rev ~= "" then req.rev else nil
 	local c = r.control or {}
 	local st = { drafts = {} }
 	if op == "set" and value and #value <= VALUE and not r.draft and c.k ~= "action" and c.k ~= "long" then
 		if r.swaps then
 			local argv = r.swaps[value]
 			if argv then
-				run(p, id, Settings.argv(st, argv), 30000, "roundhouse config")
+				run(p, id, Settings.argv(st, argv, nil, rev), 30000, "roundhouse config")
 			end
 		else
-			run(p, id, Settings.argv(st, if c.k == "choice" and value == "" then r.unset else r.set, value), 30000, "roundhouse config")
+			run(p, id, Settings.argv(st, if c.k == "choice" and value == "" then r.unset else r.set, value, rev), 30000, "roundhouse config")
 		end
 	elseif op == "reset" and r.changed and r.unset then
-		run(p, id, Settings.argv(st, r.unset), 30000, "roundhouse config")
+		run(p, id, Settings.argv(st, r.unset, nil, rev), 30000, "roundhouse config")
 	elseif op == "act" and c.k == "action" then
 		local drafts = if type(req.drafts) == "table" then req.drafts else {}
 		for _, need in r.needs or {} do
@@ -196,7 +203,7 @@ function Prefs.write(p: any, req: any, said: (string) -> (), ctl: any)
 		elseif c.act == "task-run" and type(r.task) == "string" then
 			run(p, id, { "task", "run", r.task }, if type(r.wait) == "number" then r.wait else 600000, "roundhouse task run")
 		elseif r.run then
-			run(p, id, Settings.argv(st, r.run), 30000, "roundhouse config")
+			run(p, id, Settings.argv(st, r.run, nil, rev), 30000, "roundhouse config")
 		end
 	else
 		said("That setting can't change now")
@@ -210,7 +217,7 @@ local function rowOf(p: any, r: any): any
 		c.k, c.value = "long", cap(c.value)
 	end
 	c.placeholder = cap(c.placeholder)
-	return { id = r.id, label = cap(r.label), hint = cap(r.hint, LINE), changed = r.changed == true, defaultLabel = cap(r.defaultLabel), control = c,
+	return { id = r.id, label = cap(r.label), hint = cap(r.hint, LINE), changed = r.changed == true, defaultLabel = cap(r.defaultLabel), control = c, rev = if type(r.rev) == "string" then r.rev else nil,
 		disabled = r.disabled, draft = r.draft == true, needs = r.needs, confirm = r.confirm, task = r.task,
 		reset = r.changed == true and r.unset ~= nil, warning = cap(p.warn[r.id], LINE), saving = p.saving[r.id] == true, running = p.runs[r.id] == true }
 end
