@@ -1044,7 +1044,9 @@ test("as processes: overlapping verifications enter the protected section one at
 
 test("as processes: cancelling a wait ends it at once and clears it; cancelling the holder signals its command, which keeps the lock until it exits", async () => {
 	const r = await repo()
-	const trap = `trap 'echo term-a >> order.log; sleep 0.3; echo exit-a >> order.log; kill $!; exit 7' TERM; echo enter-a >> order.log; sleep 30 & wait`;
+	// a holds until the test signals it: its command waits on go-a (written by no one here), so only SIGTERM ends it,
+	// however long the steps before take under load; the group kill in repo()'s cleanup ends it if the test fails first.
+	const trap = `trap 'echo term-a >> order.log; sleep 0.3; echo exit-a >> order.log; kill $!; exit 7' TERM; echo enter-a >> order.log; until [ -e go-a ]; do sleep 0.02; done & wait`;
 	const a = verify(r, "a", { body: trap });
 	await until("a to hold", () => r.order().includes("enter-a"));
 	const b = verify(r, "b");
@@ -1055,7 +1057,14 @@ test("as processes: cancelling a wait ends it at once and clears it; cancelling 
 	expect(ticket(r, b.p.pid)).toBe(false);
 	expect(r.feed().at(-1)).toMatchObject({ level: "warn", text: "b: verification cancelled (SIGTERM) while waiting; nothing ran" });
 	const c = verify(r, "c", { body: "echo enter-c >> order.log" });
-	await until("c to wait", () => r.waiting().length === 1);
+	// a or c ending before c queues makes "c waits" impossible: say so at once rather than poll it out
+	const ended = {};
+	for (const [n, v] of [["a", a], ["c", c]]) exitOf(v.p).then((code) => { ended[n] = code; });
+	await poll("c to wait", () => r.waiting().length === 1, 10_000, { retry: true, step: async () => {
+		const early = Object.entries(ended).map(([n, code]) => `${n} exited ${code}`);
+		if (early.length) throw new Error(`before c queued, ${early.join(" and ")}; order: ${r.order().join(", ")}`);
+		await Bun.sleep(25);
+	} });
 	a.p.kill("SIGTERM"); // the verify process only: it passes the signal on
 	expect(await a.done).toBe(7);
 	expect(await c.done).toBe(0);
