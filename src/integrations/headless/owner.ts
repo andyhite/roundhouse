@@ -106,7 +106,7 @@ function ownerMain(spec: OwnerSpec): void {
 
 	// ── omp ────────────────────────────────────────────────────────────────────────────────
 	let omp: Omp | null = null, turn: string | null = null, hbTimer: ReturnType<typeof setInterval> | undefined, lingerTimer: ReturnType<typeof setTimeout> | undefined, n = 0;
-	const pendingUi = new Map<string, { approval: boolean; method: string }>(); // dialog extension_ui_request id still unanswered
+	const pendingUi = new Map<string, { approval: boolean; method: string; title?: string; options?: string[] }>(); // dialog extension_ui_request id still unanswered (an approval's title and options, which a client's choice must be one of)
 	const tools = new Set<unknown>(); // tool calls started and not ended
 	const send = (frame: unknown): boolean => { try { omp?.stdin.write(`${JSON.stringify(frame)}\n`); void omp?.stdin.flush(); return true; } catch { return false; } };
 
@@ -177,7 +177,10 @@ function ownerMain(spec: OwnerSpec): void {
 		if (f.type === "tool_execution_start") tools.add(f.toolCallId);
 		if (f.type === "tool_execution_end") tools.delete(f.toolCallId);
 		if (f.type === "extension_ui_request" && f.method === "cancel") pendingUi.delete(String(f.targetId));
-		else if (f.type === "extension_ui_request" && typeof f.id === "string" && typeof f.method === "string" && DIALOGS[f.method]) pendingUi.set(f.id, { approval: !!f.approval, method: f.method });
+		else if (f.type === "extension_ui_request" && typeof f.id === "string" && typeof f.method === "string" && DIALOGS[f.method]) {
+			const options = Array.isArray(f.options) && f.options.every((o) => typeof o === "string") ? f.options.map(String) : undefined;
+			pendingUi.set(f.id, { approval: !!f.approval, method: f.method, ...(typeof f.title === "string" && { title: f.title }), ...(options && { options }) });
+		}
 	}
 
 	async function exited(l: OwnerLaunch, code: number | null, signal: string | null): Promise<void> {
@@ -243,7 +246,7 @@ function ownerMain(spec: OwnerSpec): void {
 		if (op === "status") return reply(s, { op, ok: true, record, pendingUi: [...pendingUi], tools: tools.size, turn });
 		if (op === "send") {
 			const f = isRecord(m.frame) ? m.frame : {};
-			const why = rpcFrameRefusal(f, [...pendingUi].map(([id, u]) => ({ id, approval: u.approval })), omp?.exitCode === null);
+			const why = rpcFrameRefusal(f, [...pendingUi].map(([id, u]) => ({ id, approval: u.approval, ...(u.approval && u.options && { options: u.options }) })), omp?.exitCode === null);
 			if (why) { journal({ owner: "refused", frame: f, why }); return reply(s, { op, ok: false, why }); }
 			if (f.type === "extension_ui_response") pendingUi.delete(String(f.id));
 			send(f); journal({ owner: "forwarded", frame: f });

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tellAnswer } from "../../../src/loop/inbox.ts";
+import { tellAnswer, tellSteer } from "../../../src/loop/inbox.ts";
 import { registerSession } from "../../../omp/internal/session.ts";
 
 // One omp process: the extension's factory on a fake pi, its session_start (the poll is captured, run by hand) and an
@@ -162,5 +162,66 @@ test("a relaunched omp delivers nothing it delivered before, and an answer read 
 		const fresh = omp(f.dir);
 		fresh.poll();
 		expect(fresh.sent).toEqual([]);
+	} finally { f.done(); }
+});
+
+test("simultaneous native and CLI answers: whichever lands first answers, the other is refused, nothing goes twice", () => {
+	const f = fixture();
+	try {
+		// the person answers in the native pane first: the ask ends before omp reads the CLI's line
+		const o = omp(f.dir);
+		o.ask("c1");
+		f.answer("a1", "c1", "from the CLI");
+		o.answered("c1");
+		o.poll();
+		expect(o.sent).toEqual([]);
+		expect(f.receipts()).toEqual([{ id: "a1", ok: false, why: "it isn't asking anything now" }]);
+		// the CLI's answer lands first: delivered once; a second CLI answer, raced in before the ask ended, is refused
+		o.ask("c2");
+		f.answer("a2", "c2", "first");
+		f.answer("a3", "c2", "second");
+		o.poll();
+		expect(o.sent).toEqual([{ text: "first", opts: { deliverAs: "steer" } }]);
+		expect(f.receipts().slice(1)).toEqual([{ id: "a2", ok: true }, { id: "a3", ok: false, why: "that question was already answered" }]);
+	} finally { f.done(); }
+});
+
+test("the state file names this omp's generation; an answer or steer checked against another is refused with a receipt, never sent", () => {
+	const f = fixture();
+	try {
+		const old = omp(f.dir);
+		old.emit("agent_start", {});
+		const was = old.state().generation;
+		expect(typeof was).toBe("string");
+		const o = omp(f.dir); // a relaunch: another generation
+		o.emit("agent_start", {});
+		const now = o.state().generation;
+		expect(now).not.toBe(was);
+		o.ask("c1");
+		f.answer("a1", "c1", "stale", { generation: was });
+		tellSteer(f.inbox, { id: "s1", text: "stale steer", generation: was });
+		o.poll();
+		o.answered("c1");
+		o.poll();
+		expect(o.sent).toEqual([]);
+		expect(f.receipts()).toEqual([{ id: "s1", ok: false, why: "it was for an earlier run of the session's omp" }, { id: "a1", ok: false, why: "it was for an earlier run of the session's omp" }]);
+	} finally { f.done(); }
+});
+
+test("a person's steer is held while a question is open, then sent as their own message with an ok receipt", () => {
+	const f = fixture();
+	try {
+		const o = omp(f.dir);
+		o.emit("agent_start", {});
+		const generation = o.state().generation;
+		o.ask("c1");
+		tellSteer(f.inbox, { id: "s1", text: "check the docs too", generation });
+		o.poll();
+		expect(o.sent).toEqual([]);
+		expect(f.receipts()).toEqual([]);
+		o.answered("c1");
+		o.poll();
+		expect(o.sent).toEqual([{ text: "check the docs too", opts: undefined }]);
+		expect(f.receipts()).toEqual([{ id: "s1", ok: true }]);
 	} finally { f.done(); }
 });

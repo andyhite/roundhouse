@@ -1,5 +1,6 @@
 // Writes the main session's state to ROUNDHOUSE_STATE (atomically, on every event below), which the loop's watch reads
-// instead of the screen: { state, since, activity, tool, cost, ask?, retry?, usageLimit?, fallback?, ...details }.
+// instead of the screen: { state, since, activity, tool, cost, generation, ask?, retry?, usageLimit?, fallback?, ...details }.
+// generation names this omp process (Live.generation): a relaunch of the session writes another.
 // The state's priority is src/status/reported.ts sessionState. A tool is its name only: a command line can carry a token.
 // Subagents' events only move the main session's activity and cost; the main agent's set its state. The session's
 // context and subagents (src/integrations/session-details.ts) are refreshed on any agent's activity, and written
@@ -39,7 +40,7 @@ export function registerState(pi: OmpApi, live: Live) {
 		if (s !== state) { state = s; since = now(); }
 		let cost = 0; // subagents add to it in the file between the main agent's events
 		try { const c = readState().cost; if (typeof c === "number") cost = c; } catch {}
-		write({ state, since, activity: now(), tool: live.tools.values().next().value ?? null, cost: cost + paid, ...(ask && { ask }), ...(retry && { retry }), ...(live.usageLimit && { usageLimit: live.usageLimit }), ...(fallback && { fallback }), ...details?.current() });
+		write({ state, since, activity: now(), tool: live.tools.values().next().value ?? null, cost: cost + paid, generation: live.generation, ...(ask && { ask }), ...(retry && { retry }), ...(live.usageLimit && { usageLimit: live.usageLimit }), ...(fallback && { fallback }), ...details?.current() });
 	};
 	live.rewrite = () => report();
 	const on = (name: string, fn: (event: OmpEvent, ctx: OmpContext) => void = () => {}) => pi.on(name, (event, ctx) => {

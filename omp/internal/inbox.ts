@@ -7,18 +7,21 @@
 // approval (src/loop/interaction.ts): while a question is open or a tool approval pending it is held here and sent once
 // neither is (omp would otherwise take it into the open question, which then took no answer). A held message the
 // process dies with is past the offset and never sent: indeterminate, as any line taken and not yet delivered.
+// A person's steer (roundhouse agent steer) is held and sent as a loop message is, and gets a receipt once sent. An
+// answer or steer checked against another run of the session's omp (its generation, Live.generation) is refused with a
+// receipt, never delivered to this one.
 // live.unread tells the idle rule (omp/internal/idle.ts) a line is waiting, held or unread; once that rule has asked
 // omp to end (live.closing), nothing more is taken.
 import { appendFileSync, readFileSync } from "node:fs";
 import type { OmpApi } from "./api.ts";
-import { answerRefusal, readInbox } from "../../src/loop/inbox.ts";
+import { answerRefusal, generationRefusal, readInbox } from "../../src/loop/inbox.ts";
 import { interactionRefusal, type Waiting } from "../../src/loop/interaction.ts";
 import { atomicWrite } from "../../src/runtime/files.ts";
 import { openAsk, pendingApprovals, type Live } from "./live.ts";
 
 export function registerInbox(pi: OmpApi, live: Live) {
 	const delivered = new Set<unknown>(); // ask ids this process already delivered an answer to
-	const held: string[] = []; // loop messages taken while a question or approval was open, in order
+	const held: { text: string; steer?: string }[] = []; // loop messages and steers (their id) taken while a question or approval was open, in order
 	const inbox = process.env.ROUNDHOUSE_INBOX;
 	const waiting = (): Waiting => {
 		const ask = openAsk(live);
@@ -34,20 +37,29 @@ export function registerInbox(pi: OmpApi, live: Live) {
 		ctx.setInterval(() => {
 			if (live.closing) return;
 			const got = readInbox(inbox, offset);
+			const receipt = (id: string, why: string | null) => { try { appendFileSync(`${inbox}.answers`, `${JSON.stringify(why ? { id, ok: false, why } : { id, ok: true })}\n`); } catch {} };
 			if (got.offset !== offset) {
 				atomicWrite(kept, String(got.offset));
 				offset = got.offset;
-				held.push(...got.texts);
+				held.push(...got.texts.map((text) => ({ text })));
+				for (const s of got.steers) {
+					const why = generationRefusal(s, live.generation);
+					if (why) receipt(s.id, why); else held.push({ text: s.text, steer: s.id });
+				}
 				for (const a of got.answers) {
-					let why = answerRefusal(a, Date.now(), delivered, waiting());
+					let why = answerRefusal(a, Date.now(), delivered, waiting(), live.generation);
 					if (!why) {
 						try { pi.sendUserMessage(a.text, { deliverAs: "steer" }); delivered.add(a.ask); } catch { why = "omp wouldn't take it"; }
 					}
-					try { appendFileSync(`${inbox}.answers`, `${JSON.stringify(why ? { id: a.id, ok: false, why } : { id: a.id, ok: true })}\n`); } catch {}
+					receipt(a.id, why);
 				}
 			}
 			// an answer sent above ends its ask only once omp takes it: the messages wait for a later tick
-			if (held.length && interactionRefusal({ kind: "steer" }, waiting()) === null) for (const text of held.splice(0)) pi.sendUserMessage(text, { attribution: "agent" });
+			if (held.length && interactionRefusal({ kind: "steer" }, waiting()) === null) for (const m of held.splice(0)) {
+				let why: string | null = null;
+				try { if (m.steer) pi.sendUserMessage(m.text); else pi.sendUserMessage(m.text, { attribution: "agent" }); } catch { why = "omp wouldn't take it"; } // a person's steer is theirs, the loop's attributed to the agent
+				if (m.steer) receipt(m.steer, why);
+			}
 		}, 1_000);
 	});
 }

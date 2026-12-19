@@ -6,9 +6,9 @@
 import { interactionRefusal, REFUSALS, type Waiting } from "../loop/interaction.ts";
 import { isRecord } from "../runtime/files.ts";
 
-// A dialog omp asked the host for (an extension_ui_request awaiting an answer): its request id, and whether it is a tool
-// approval (a permission) rather than a question's form.
-export interface PendingDialog { id: string; approval: boolean }
+// A dialog omp asked the host for (an extension_ui_request awaiting an answer): its request id, whether it is a tool
+// approval (a permission) rather than a question's form, and for an approval the options omp offered (the answer must be one).
+export interface PendingDialog { id: string; approval: boolean; options?: readonly string[] }
 
 const FORWARDED: Record<string, true> = { abort: true, get_state: true, get_messages: true, extension_ui_response: true };
 const MESSAGES: Record<string, true> = { prompt: true, steer: true, follow_up: true };
@@ -23,6 +23,8 @@ export function rpcFrameRefusal(frame: unknown, dialogs: readonly PendingDialog[
 		if (waiting.questions.includes(id)) return "only a pending permission is answered here; questions are answered through the inbox";
 		const why = interactionRefusal({ kind: "permission", request: id }, waiting);
 		if (why) return REFUSALS[why];
+		const options = dialogs.find((d) => d.id === id)?.options, value = isRecord(frame) ? frame.value : undefined;
+		if (options && !(typeof value === "string" && options.includes(value))) return `that approval's options are ${options.map((o) => JSON.stringify(o)).join(", ")}`;
 	} else if (!FORWARDED[type]) return `${type || "a frame without a type"} isn't forwarded`;
 	return running ? null : "omp isn't running";
 }

@@ -49,3 +49,10 @@ test("the rpc-ui gate forwards only a pending permission's answer, cancellation 
 	expect(rpcFrameRefusal({ type: "set_model" }, [], true)).toBe("set_model isn't forwarded");
 	expect(rpcFrameRefusal({ type: "abort" }, [], false)).toBe("omp isn't running");
 });
+
+test("a permission's answer must be one of the options omp offered for it", () => {
+	const dialogs = [{ id: "ui_perm", approval: true, options: ["Approve", "Approve bash for this session", "Deny"] }];
+	expect(rpcFrameRefusal({ type: "extension_ui_response", id: "ui_perm", value: "Deny" }, dialogs, true)).toBeNull();
+	expect(rpcFrameRefusal({ type: "extension_ui_response", id: "ui_perm", value: "Approve always" }, dialogs, true)).toBe('that approval\'s options are "Approve", "Approve bash for this session", "Deny"');
+	expect(rpcFrameRefusal({ type: "extension_ui_response", id: "ui_perm" }, dialogs, true)).toBe('that approval\'s options are "Approve", "Approve bash for this session", "Deny"');
+});

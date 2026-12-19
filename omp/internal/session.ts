@@ -11,8 +11,8 @@ import { registerState } from "./state.ts";
 
 export function registerSession(pi: OmpApi) {
 	const live = newLive();
+	const out = process.env.ROUNDHOUSE_OMP; // read as the other files are, at registration: the restored environment's
 	pi.on("session_start", (_event, ctx) => {
-		const out = process.env.ROUNDHOUSE_OMP;
 		if (out && ctx.agent?.kind !== "sub") writeFileSync(out, JSON.stringify({ id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile() }));
 	});
 	const subagentModel = process.env.ROUNDHOUSE_SUBAGENT_MODEL;

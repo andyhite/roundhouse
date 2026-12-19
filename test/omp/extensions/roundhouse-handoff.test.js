@@ -87,7 +87,7 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("fs"); const a =
 	const calls = () => { try { return readFileSync(join(dir, "kata.log"), "utf8").trim().split("\n"); } catch { return []; } };
 	const statusNow = () => JSON.parse(readFileSync(join(dir, "show.json"), "utf8")).issue.metadata["work.status"];
 	const run = (input, ctx = {}) => tools.find((t) => t.name === "handoff").execute("call", { acceptance: ["c1"], evidence: ["bun test"], blocker: null, message: "done", ...input }, undefined, undefined, { cwd: repo, ...ctx });
-	// the guard's own handler: it registers first (ROUNDHOUSE_OMP's session_start writer reads the env when it fires)
+	// the guard's own handler: it registers first, before the session's ROUNDHOUSE_OMP writer
 	const fire = (name) => handlers[name][0]({}, { cwd: repo });
 	const failShow = () => writeFileSync(join(dir, "fail-show"), "");
 	const bash = (command, cwd = repo) => handlers.tool_call[0]({ toolName: "bash", input: { command } }, { cwd });

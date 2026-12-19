@@ -8,9 +8,10 @@ export interface Live {
 	rewrite: () => void; // rewrites the state file; a no-op without ROUNDHOUSE_STATE
 	unread: () => boolean; // the inbox has a complete line not yet taken; false without ROUNDHOUSE_INBOX
 	closing: boolean; // the idle rule asked omp to end: the inbox takes nothing more, so a later line stays unread, never half-delivered
+	generation: string; // this run of the session's omp (one per process): the state file names it, and the inbox delivers only lines for it
 }
 
-export const newLive = (): Live => ({ tools: new Map(), usageLimit: null, rewrite: () => {}, unread: () => false, closing: false });
+export const newLive = (): Live => ({ tools: new Map(), usageLimit: null, rewrite: () => {}, unread: () => false, closing: false, generation: crypto.randomUUID().slice(0, 8) });
 
 // The main agent's oldest running `ask` tool call.
 export const openAsk = (live: Live) => { for (const [id, t] of live.tools) if (t.name === "ask") return { id, since: t.since }; return null; };

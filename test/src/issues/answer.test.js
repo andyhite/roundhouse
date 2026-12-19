@@ -47,6 +47,17 @@ test("an answer to the open ask goes to the inbox with a 10 s deadline and repor
 	} finally { w.done(); }
 });
 
+test("the answer is bound to the generation the state file names; --generation refuses a relaunched omp, sending nothing", async () => {
+	const w = world({ ...asking, generation: "g2" });
+	try {
+		expect(await w.result(["answer", "r1", "--ask", "c1", "--generation", "g1", "-m", "go"])).toEqual({ code: 1, out: [], err: ["a1's omp was relaunched (generation g2 now, not g1): read its question again. Nothing was sent."] });
+		expect(w.lines()).toEqual([]);
+		w.onSleep = () => w.receipt({ id: w.lines()[0].answer.id, ok: true });
+		expect((await w.result(["answer", "r1", "--ask", "c1", "--generation", "g2", "-m", "go"])).code).toBe(0);
+		expect(w.lines()[0].answer).toMatchObject({ ask: "c1", text: "go", generation: "g2" });
+	} finally { w.done(); }
+});
+
 test("the text comes from stdin without -m", async () => {
 	const w = world(asking);
 	try {

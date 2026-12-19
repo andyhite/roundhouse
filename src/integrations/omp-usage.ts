@@ -79,11 +79,38 @@ const stepNote = (m: Obj) => {
 	return n ? `${n[1]} failed` : redact(text.split("\n").find((l) => l.trim())?.trim() ?? "").slice(0, 60) || "failed";
 };
 
-export function ompSteps(rec: UsageRecord, sessions = ompSessionsDir()): OmpSteps | null {
+// The run's main transcript file: its sidecar's, when that is the run's and lies in omp's session directory; else null.
+export function ompTranscript(rec: UsageRecord, sessions = ompSessionsDir()): string | null {
 	const s = ompSidecar(rec);
 	if (!s) return null;
 	const file = resolve(String(s.file));
-	if (!file.endsWith(".jsonl") || !file.startsWith(sessions + sep)) return null;
+	return file.endsWith(".jsonl") && file.startsWith(sessions + sep) ? file : null;
+}
+
+// What one transcript line shows `roundhouse agent transcript`: a person's or the agent's words (text in full, a
+// thinking block left out), a tool call (its name and target: never a command's text or a tool's data) or a tool's
+// result (ok, or its note); none for the rest (the session header, model changes, …).
+export type TranscriptEntry =
+	| { at: string | null; kind: "user" | "assistant"; text: string }
+	| { at: string | null; kind: "tool"; name: string; target: string }
+	| { at: string | null; kind: "result"; name: string | null; ok: boolean; note: string | null };
+export function transcriptEntries(e: unknown): TranscriptEntry[] {
+	if (!isRecord(e) || e.type !== "message" || !isRecord(e.message)) return [];
+	const m = e.message, at = typeof e.timestamp === "string" ? e.timestamp : null;
+	const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : (Array.isArray(m.content) ? m.content : []).filter(isRecord);
+	if (m.role === "toolResult") {
+		const ok = !m.isError && !(isRecord(m.details) && m.details.exitCode);
+		return [{ at, kind: "result", name: typeof m.toolName === "string" ? m.toolName : null, ok, note: ok ? null : stepNote(m) }];
+	}
+	if (m.role !== "user" && m.role !== "assistant") return [];
+	const role = m.role;
+	return parts.flatMap((c): TranscriptEntry[] => c.type === "text" && typeof c.text === "string" && c.text.trim() ? [{ at, kind: role, text: c.text }]
+		: c.type === "toolCall" ? [{ at, kind: "tool", name: String(c.name), target: stepTarget(c.arguments, c.intent) }] : []);
+}
+
+export function ompSteps(rec: UsageRecord, sessions = ompSessionsDir()): OmpSteps | null {
+	const file = ompTranscript(rec, sessions);
+	if (!file) return null;
 	let text: string;
 	try { text = readFileSync(file, "utf8"); } catch { return null; }
 	const open = new Map<unknown, OpenStep>(), done: OmpStep[] = [];

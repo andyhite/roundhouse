@@ -18,11 +18,13 @@ function setup(usage, inbox) {
 	globalThis.clearTimeout = (id) => timers.delete(id);
 	const kept = process.env.ROUNDHOUSE_STATE, state = join(mkdtempSync(join(tmpdir(), "roundhouse-oneshot-")), "state.json");
 	if (usage) process.env.ROUNDHOUSE_STATE = state; else delete process.env.ROUNDHOUSE_STATE;
-	const keptInbox = process.env.ROUNDHOUSE_INBOX, sent = [];
+	const keptInbox = process.env.ROUNDHOUSE_INBOX, keptOmp = process.env.ROUNDHOUSE_OMP, sent = [];
 	if (inbox) process.env.ROUNDHOUSE_INBOX = inbox; else delete process.env.ROUNDHOUSE_INBOX;
+	delete process.env.ROUNDHOUSE_OMP; // session_start would write this session's id there: not a file of this test's
 	registerSession({ on: (n, fn) => (handlers[n] ??= []).push(fn), exec: async () => ({ code: 0, stdout: JSON.stringify({ reports: usage ?? [] }) }), sendUserMessage: (text) => sent.push(text) });
 	if (kept !== undefined) process.env.ROUNDHOUSE_STATE = kept; else delete process.env.ROUNDHOUSE_STATE;
 	if (keptInbox !== undefined) process.env.ROUNDHOUSE_INBOX = keptInbox; else delete process.env.ROUNDHOUSE_INBOX;
+	if (keptOmp !== undefined) process.env.ROUNDHOUSE_OMP = keptOmp;
 	const advance = (ms) => {
 		const end = now + ms;
 		for (;;) {
@@ -80,9 +82,7 @@ test("an inbox line not yet taken holds the shutdown until its turn; after the d
 	try {
 		let shutdowns = 0, poll = null;
 		const ctx = { isIdle: () => true, hasPendingMessages: () => false, shutdown: () => shutdowns++, setInterval: (fn) => { poll = fn; } };
-		const keptOmp = process.env.ROUNDHOUSE_OMP;
-		delete process.env.ROUNDHOUSE_OMP; // session_start would write this session's id there: not a file of this test's
-		try { await t.emit("session_start", {}, ctx); } finally { if (keptOmp !== undefined) process.env.ROUNDHOUSE_OMP = keptOmp; }
+		await t.emit("session_start", {}, ctx);
 		await t.emit("agent_end", {}, ctx);
 		t.advance(9_800);
 		appendFileSync(inbox, `${JSON.stringify({ at: "x", text: "late" })}\n`);

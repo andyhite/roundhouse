@@ -40,7 +40,7 @@ const tokenIn = (command: string): string | null => new RegExp(`(?:^|\\s)${LAUNC
 
 // `tern inspect --json`: its sessions' names, and its blocks: those in a session's tabs, and the parked ones (detached, in
 // no tab), alive all the same.
-function inspected(text: string): { names: string[]; blocks: SessionBlock[] } {
+export function inspected(text: string): { names: string[]; blocks: SessionBlock[] } {
 	const r: unknown = JSON.parse(text);
 	if (!isObject(r) || !Array.isArray(r.sessions)) throw new Error("tern inspect printed no sessions");
 	const block = (session: string | null) => (b: unknown): SessionBlock[] => { if (!isObject(b)) return []; const command = commandOf(b.args); return [{ id: String(b.id), cwd: typeof b.cwd === "string" ? b.cwd : "", session, command, token: tokenIn(command) }]; };
