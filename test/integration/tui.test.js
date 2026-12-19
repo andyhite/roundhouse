@@ -620,13 +620,13 @@ describe("the Dashboard operates every project", () => {
 		await a.waitFor("Restart outdated: exactly these 1?");
 		expect(a.screen()).toContain("golf (77777777) · on host headless, 2 slots");
 		shot(a, "restart-outdated");
-		await a.send(KEY.esc);
+		await esc(a, (s) => !s.includes("Restart outdated: exactly"));
 		// Sync now: not offered without a source; with one, it runs sync in the checkout and says what it did
 		await pick(a, "hotel");
 		await a.send("a");
 		await a.waitFor("Project settings…");
 		expect(a.screen()).not.toContain("Sync now");
-		await a.send(KEY.esc);
+		await esc(a, (s) => !s.includes("Project settings…"));
 		await pick(a, "golf");
 		await a.send("a");
 		await choose(a, "Sync now · Synced 2m ago");
@@ -656,7 +656,7 @@ describe("the Dashboard operates every project", () => {
 		expect(flat(a)).toContain(`>${copy}`.replace(/\s/g, ""));
 		shot(a, "settings-refused");
 		expect((await listProjects(deps)).projects[1].path).toBe(hotel);
-		await a.send(KEY.esc);
+		await esc(a, (s) => !s.includes("hotel · Project settings"));
 		// another client changes hotel while its form is open: the save is refused stale, the edit kept over the change, then saved
 		await settings("hotel");
 		await a.send("Hotel");

@@ -152,7 +152,7 @@ export const findOpen = ({ v, f }: { v: ProjectView; f: FindRow }): Open =>
 // every project it acts on is still listed.
 export function orphaned(d: Dialog, listed: (id: string) => boolean): string | null {
 	const of = (op: Op | undefined): { id: string; name?: string }[] => !op || op.kind === "add" ? [] : op.kind === "act" ? [op.target] : op.kind === "bulk" ? op.targets : [{ id: op.id, ...("name" in op ? { name: op.name } : {}) }];
-	const all = (x: Dialog): { id: string; name?: string }[] => x.kind === "input" ? (x.setup ? [x.setup] : []) : x.choices.flatMap((c) => [...of(c.op), ...(c.next ? all(c.next) : [])]);
+	const all = (x: Dialog): { id: string; name?: string }[] => x.kind === "input" ? (x.setup ? [x.setup] : []) : x.kind === "settings" ? [{ id: x.id, name: x.name }] : x.choices.flatMap((c) => [...of(c.op), ...(c.next ? all(c.next) : [])]);
 	const names = new Map<string, string>(); // a preview names only its id
 	for (const t of all(d)) if (!listed(t.id)) names.set(t.id, t.name ?? names.get(t.id) ?? t.id);
 	const gone = [...names.values()];
