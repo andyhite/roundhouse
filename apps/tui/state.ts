@@ -72,8 +72,8 @@ export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draf
 export type Overlay = SessionRef & { busy: number | null; error: string | null; note: string | null } & (
 	| { mode: "details" }
 	| { mode: "transcript" }
-	| { mode: "steer"; generation: string | null; focus: "text" | "send" | "cancel" }
-	| { mode: "permit"; request: string; title: string | null; generation: string | null; choices: ApprovalScope[]; pick: number });
+	| { mode: "steer"; generation: string; focus: "text" | "send" | "cancel" }
+	| { mode: "permit"; request: string; title: string | null; generation: string; choices: ApprovalScope[]; pick: number });
 export const overlay = (s: SessionRef): Overlay => ({ ...s, mode: "details", busy: null, error: null, note: null });
 
 // S04's width classes, recomputed on every resize, and the floor below which no layout is drawn.
@@ -182,8 +182,8 @@ export type Edit =
 	| { kind: "answer"; sent: number; project: string; need: string; issue: string; run: string; ask: string; generation: string | null; text: string; rev: number };
 // An edit of the session overlay, settled by settledAgent.
 export type AgentEdit =
-	| { kind: "steer"; sent: number; project: string; attempt: string; issue: string; generation: string | null; text: string; rev: number }
-	| { kind: "permit"; sent: number; project: string; attempt: string; issue: string; request: string; choice: ApprovalScope; generation: string | null }
+	| { kind: "steer"; sent: number; project: string; attempt: string; issue: string; generation: string; text: string; rev: number }
+	| { kind: "permit"; sent: number; project: string; attempt: string; issue: string; request: string; choice: ApprovalScope; generation: string }
 	| { kind: "reveal"; sent: number; project: string; attempt: string; issue: string };
 // target: the issue, null for every one waiting on a reply (unblock --all)
 export type Foreground = { kind: "foreground"; project: string; command: "unblock" | "plan"; target: string | null };
@@ -266,11 +266,11 @@ function inSession(nav: Nav, o: Overlay, key: Key, ctx: Ctx): Outcome {
 			if (s === "t") return { nav: set({ ...base, mode: "transcript" }), scroll: "end" };
 			if (s === "s") {
 				const x = a?.actions.steer;
-				return a && x?.command ? { nav: set({ ...base, mode: "steer", generation: a.generation, focus: "text" }) } : details({ error: `Steer: ${why(x)}` });
+				return a?.generation && x?.command ? { nav: set({ ...base, mode: "steer", generation: a.generation, focus: "text" }) } : details({ error: `Steer: ${why(x)}` });
 			}
 			if (s === "p") {
 				const x = a?.actions.permission, r = a?.requests?.[0];
-				if (!a || !x?.command) return details({ error: `Permit or deny: ${why(x)}` });
+				if (!a?.generation || !x?.command) return details({ error: `Permit or deny: ${why(x)}` });
 				if (!r) return details({ error: "Permit or deny: its request isn't named yet: try again once its details are read again." });
 				const choices = permitChoices(r);
 				if (!choices.length) return details({ error: `Permit or deny: request ${r.id}'s options aren't a form whose scope is known, so none is chosen for it.` });

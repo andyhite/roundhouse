@@ -919,7 +919,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			};
 		} else if (o.mode === "steer") {
 			const dr = draftOf(nav, o.project, steerDraft(o.attempt));
-			add(`A message to ${o.issue}'s agent, for the run of its omp shown (generation ${o.generation ?? "unknown"}): a relaunched omp refuses it and nothing is sent. It isn't an answer: a question is answered from Needs you.`, { fg: C.muted });
+			add(`A message to ${o.issue}'s agent, for the run of its omp shown (generation ${o.generation}): a relaunched omp refuses it and nothing is sent. It isn't an answer: a question is answered from Needs you.`, { fg: C.muted });
 			if (a && !a.actions.steer.command) add(`Steer is unavailable now: ${a.actions.steer.why ?? ""}`, { fg: C.warn });
 			const field = box({ border: true, borderColor: o.focus === "text" ? C.accent : C.border, flexShrink: 0, minHeight: 4, paddingX: 1, marginTop: 1 });
 			field.add(wrapped(`${freeText(dr.text)}${o.focus === "text" ? "█" : ""}`));
@@ -927,7 +927,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			sheet.add(text(`${o.focus === "send" ? "▌[ Send ]" : " [ Send ]"}  ${o.focus === "cancel" ? "▌[ Cancel ]" : " [ Cancel ]"}`, { marginTop: 1 }));
 		} else {
 			add(`Request ${o.request}${o.title ? `: ${o.title}` : ""}`, { attributes: 1 });
-			add(`Decided for generation ${o.generation ?? "unknown"} of its omp: a relaunch, or this request decided or gone since, is refused and nothing is sent.`, { fg: C.muted });
+			add(`Decided for generation ${o.generation} of its omp: a relaunch, or this request decided or gone since, is refused and nothing is sent.`, { fg: C.muted });
 			if (a?.requests && !a.requests.some((x) => x.id === o.request)) add("This request isn't pending now: Esc, then p again.", { fg: C.warn });
 			o.choices.forEach((c, i) => sheet.add(text(`${i === o.pick ? "▌" : " "}[ ${CHOICE_LABEL[c]} ]`, { marginTop: i ? 0 : 1, ...(i === o.pick ? { bg: C.sel } : {}) })));
 		}

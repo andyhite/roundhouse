@@ -4,8 +4,8 @@
 // on (a Run's revision and the loop's owner, the boost's plan, a question's hold, a proposal's digest), so the command's
 // own check refuses what changed since it was shown. Nothing here is OpenTUI.
 // - A session's details, transcript, steer, permission, reveal and the waiting list are `roundhouse agent …`
-//   (src/integrations/agent-command.ts): a steer carries the generation shown, a permission the request and generation
-//   shown, so a relaunched omp or a request decided since is refused by the command, nothing sent. A transcript is read
+//   (src/integrations/agent-command.ts): a steer always carries the generation shown, a permission the request and
+//   generation shown, so a relaunched omp or a request decided since is refused by the command, nothing sent. A transcript is read
 //   from a cursor (--from) the last read ended at, so nothing is shown twice.
 // - `unblock` and `plan` (guided) run in the foreground on this terminal, handed to them by the app (./app.ts suspends its
 //   renderer first).
@@ -180,8 +180,8 @@ export interface Ops {
 	agentWaiting(): Promise<Read<"agents", AgentInfo[]>>;
 	// the lines after byte from, and the cursor the next read starts at
 	agentTranscript(attempt: string, from: number): Promise<Read<"transcript", { lines: string[]; next: number }>>;
-	agentSteer(attempt: string, generation: string | null, text: string): Promise<Result>;
-	agentPermit(attempt: string, request: string, choice: ApprovalScope, generation: string | null): Promise<Result>;
+	agentSteer(attempt: string, generation: string, text: string): Promise<Result>;
+	agentPermit(attempt: string, request: string, choice: ApprovalScope, generation: string): Promise<Result>;
 	agentOpen(attempt: string): Promise<Result>;
 	// a live agent question's answer, to the ask id and omp run shown
 	answer(run: string, ask: string, generation: string | null, text: string): Promise<Result>;
@@ -274,8 +274,8 @@ export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDe
 			const end = /--from (\d+) continues/.exec(r.err)?.[1];
 			return { ok: true, transcript: { lines, next: end === undefined ? next : Math.max(next, Number(end)) } };
 		},
-		agentSteer: (attempt, generation, text) => cli(["agent", "steer", attempt, ...(generation ? ["--generation", generation] : []), "--checkout", project, "-m", text], 30_000),
-		agentPermit: (attempt, request, choice, generation) => cli(["agent", "permission", attempt, "--request", request, `--${choice}`, ...(generation ? ["--generation", generation] : []), "--checkout", project], 30_000),
+		agentSteer: (attempt, generation, text) => cli(["agent", "steer", attempt, "--generation", generation, "--checkout", project, "-m", text], 30_000),
+		agentPermit: (attempt, request, choice, generation) => cli(["agent", "permission", attempt, "--request", request, `--${choice}`, "--generation", generation, "--checkout", project], 30_000),
 		agentOpen: (attempt) => cli(["agent", "open", attempt, "--checkout", project], 30_000),
 		// answer waits up to about 12 s for omp's receipt
 		answer: (id, ask, generation, text) => cli(["answer", id, "--ask", ask, ...(generation ? ["--generation", generation] : []), "--checkout", project, "-m", text], 30_000),

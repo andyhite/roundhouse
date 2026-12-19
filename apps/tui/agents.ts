@@ -1,8 +1,10 @@
 // One agent session as the terminal views show it (no OpenTUI): what `roundhouse agent show <attempt> --json` answers
 // (src/integrations/agent-command.ts Agent), narrowed; its transcript entries (`agent transcript --json`) as lines; the
-// session overlay's details; and which session the next-waiting key goes to. Every action the overlay offers is the one
-// `agent show` gives a command for, sent through that CLI (./ops.ts), which checks it again: nothing is decided here
-// that the command doesn't decide too. Agent and transcript text is untrusted: it is drawn as text.
+// session overlay's details; and which session the next-waiting key goes to. Every action the overlay offers is one
+// `agent show` gives a command for, sent through that CLI (./ops.ts), which checks it again. One rule is the overlay's
+// own: a steer or permission goes only bound to the generation shown (--generation), so with none known it offers
+// neither, rather than let the command take whichever run is current when it is sent. Agent and transcript text is
+// untrusted: it is drawn as text.
 import { isRecord } from "../../src/runtime/files.ts";
 import { approvalScopes, type ApprovalScope } from "../../src/integrations/omp-rpc.ts";
 import type { Attempt } from "./ops.ts";
@@ -26,6 +28,9 @@ const action = (v: unknown): AgentAction | null => !isRecord(v) ? null
 	: str(v.command) ? { command: v.command, why: null, unsupported: false }
 	: str(v.why) ? { command: null, why: v.why, unsupported: v.unsupported === true } : null;
 const request = (v: unknown): AgentRequest | null => (isRecord(v) && str(v.id) ? { id: v.id, title: nstr(v.title), options: Array.isArray(v.options) ? v.options.filter(str) : [] } : null);
+// why a steer or permission is off while the generation is unknown: the details re-read every 2 s (app.ts readAgent)
+export const UNBOUND = "its omp hasn't said which run it is (its generation) yet, so nothing can be bound to it: these details are read again every few seconds; try again once they show a generation";
+const bound = (x: AgentAction, generation: string | null): AgentAction => (x.command && !generation ? { command: null, why: UNBOUND, unsupported: false } : x);
 
 // One `agent show --json` (or `agent list --json` element), or null when it isn't one.
 export function agentOf(v: unknown): AgentInfo | null {
@@ -37,13 +42,13 @@ export function agentOf(v: unknown): AgentInfo | null {
 		requests = [];
 		for (const x of v.requests) { const r = request(x); if (!r) return null; requests.push(r); }
 	}
-	const h = isRecord(v.handoff) ? v.handoff : null;
+	const h = isRecord(v.handoff) ? v.handoff : null, generation = nstr(v.generation);
 	return {
 		attempt: v.attempt, issue: v.issue, title: nstr(v.title) ?? "", role: v.role, run: v.run, host: v.host, instance: nstr(v.instance),
 		state: nstr(v.state), since: nstr(v.since), tool: nstr(v.tool), cost: typeof v.cost === "number" && Number.isFinite(v.cost) ? v.cost : null,
-		generation: nstr(v.generation), question: nstr(v.question), permission: v.permission === true, requests, transcript: str(v.transcript),
+		generation, question: nstr(v.question), permission: v.permission === true, requests, transcript: str(v.transcript),
 		handoff: h && { message: nstr(h.message), blocker: nstr(h.blocker), status: nstr(h.status), commit: nstr(h.commit) },
-		actions: { transcript, steer, answer, permission, reveal },
+		actions: { transcript, steer: bound(steer, generation), answer, permission: bound(permission, generation), reveal },
 	};
 }
 

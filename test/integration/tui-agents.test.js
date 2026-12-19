@@ -182,6 +182,24 @@ describe("the session overlay in the terminal views", () => {
 		expect(readFileSync(w.r2.inboxFile, "utf8")).toBe("");
 	}, 60_000);
 
+	test("with no generation reported, steer is off and says why; it opens once one shows", async () => {
+		const w = await world();
+		w.report(w.r2, { state: "working" });
+		const t = await w.open();
+		await details(t, "tab", TAB);
+		await t.waitFor("s Steer: unavailable: its omp hasn't said which run it is");
+		await t.send("s");
+		await t.waitFor((s) => s.split("\n").some((l) => /│ Steer: its omp hasn't said which run it is/.test(l)));
+		expect(t.screen()).not.toContain("[ Send ]");
+		shot(t, "agents-steer-unbound");
+		w.report(w.r2, { ...working, generation: "g5" });
+		await t.waitFor("generation g5", 10_000);
+		await t.send("s");
+		await t.waitFor("[ Send ]");
+		expect(t.screen()).toContain("generation g5");
+		expect(readFileSync(w.r2.inboxFile, "utf8")).toBe("");
+	}, 60_000);
+
 	test("w opens the next waiting agent, or says none waits", async () => {
 		const w = await world(), t = await w.open();
 		await t.waitFor("Window restoration");

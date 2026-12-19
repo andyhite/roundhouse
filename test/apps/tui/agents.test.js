@@ -3,7 +3,7 @@
 // opened on and its draft through a refusal, a permission carries the exact request and generation shown, a transcript
 // read starts at the last cursor, and the next waiting agent is the one after the session shown.
 import { describe, expect, test } from "bun:test";
-import { agentOf, nextWaiting, permitChoices, transcriptFollow } from "../../../apps/tui/agents.ts";
+import { agentOf, nextWaiting, permitChoices, transcriptFollow, UNBOUND } from "../../../apps/tui/agents.ts";
 import { issueOps } from "../../../apps/tui/ops.ts";
 import { dashboard, draftOf, press, settledAgent, start, steerDraft } from "../../../apps/tui/state.ts";
 
@@ -72,6 +72,38 @@ describe("the session overlay's actions", () => {
 		// options in no known form: nothing is chosen for it
 		expect(permitChoices({ id: "p2", title: null, options: ["Approve Once", "Always Approve"] })).toEqual([]);
 		expect(permitChoices({ id: "p3", title: null, options: ["Deny", "Approve"] })).toEqual(["allow-once", "deny"]);
+	});
+
+	test("with no generation shown, steer and permit are off and say why; one shown later is bound, never the latest at send", () => {
+		const waiting = (over) => shown({ state: "waiting_approval", permission: true, requests: [{ id: "p1", title: null, options: OPTIONS }],
+			actions: { ...shown().actions, steer: no("a permission is pending: decide it first"), permission: act("roundhouse agent permission r1 --request p1 --allow-once|--allow-session|--deny") }, ...over });
+		// the command offered unscoped (no state generation): the overlay refuses both, nothing sent
+		const unknown = ctx(shown({ generation: null, actions: { ...shown().actions, steer: act("roundhouse agent steer r1 -m <text>") } }));
+		expect(agentOf(shown({ generation: null })).actions.steer).toEqual({ command: null, why: UNBOUND, unsupported: false });
+		let nav = keys(start(dashboard()), ["i"], unknown);
+		const s = press(nav, { name: "s", sequence: "s" }, unknown);
+		expect([s.effect, s.nav.session.mode, s.nav.session.error]).toEqual([undefined, "details", `Steer: ${UNBOUND}`]);
+		const pc = ctx(waiting({ generation: null }));
+		const p = press(keys(start(dashboard()), ["i"], pc), { name: "p", sequence: "p" }, pc);
+		expect([p.effect, p.nav.session.mode, p.nav.session.error]).toEqual([undefined, "details", `Permit or deny: ${UNBOUND}`]);
+
+		// a draft written on g1, the generation then lost: Send refuses, the draft kept; s stays off until one shows
+		nav = keys(start(dashboard()), ["i", "s", "h", "i", "tab"], ctx(shown()));
+		const lost = press(nav, { name: "return" }, unknown);
+		expect([lost.effect, lost.nav.session.error]).toEqual([undefined, `${UNBOUND} Nothing was sent; your draft is kept.`]);
+		nav = keys(lost.nav, ["escape"], unknown);
+		expect(press(nav, { name: "s", sequence: "s" }, unknown).nav.session.mode).toBe("details");
+		expect(draftOf(nav, P, steerDraft("r1")).text).toBe("hi");
+		// the generation appears: s opens on it with the kept draft, and sends for it
+		const g3 = ctx(shown({ generation: "g3" }));
+		nav = keys(nav, ["s", "tab"], g3);
+		expect(nav.session).toMatchObject({ mode: "steer", generation: "g3" });
+		expect(press(nav, { name: "return" }, g3).effect).toMatchObject({ kind: "steer", generation: "g3", text: "hi" });
+
+		// a request id reused by a relaunched omp: the decision stays bound to the generation it was opened on
+		const g1 = ctx(waiting({}));
+		nav = keys(start(dashboard()), ["i", "p"], g1);
+		expect(press(nav, { name: "return" }, ctx(waiting({ generation: "g2" }))).effect).toMatchObject({ kind: "permit", request: "p1", generation: "g1" });
 	});
 
 	test("the next waiting agent is the one after the session shown, wrapping; none says so", () => {
