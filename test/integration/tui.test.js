@@ -639,6 +639,8 @@ describe("the Dashboard operates every project", () => {
 		await a.waitFor("hotel");
 		await b.waitFor("hotel");
 		const settings = async (name) => { await pick(a, name); await a.send("a"); await choose(a, "Project settings…"); await a.send(KEY.enter); await a.waitFor(`${name} · Project settings`); };
+		// One screen holding text and, for each [row, text], a line with both: a form is checked whole, never mid-redraw.
+		const form = (text, rows) => a.waitFor((s) => s.includes(text) && rows.every(([row, x]) => s.split("\n").some((l) => l.includes(row) && l.includes(x))), 20_000);
 		// Update: the install is done; golf's loop still runs the old code, and only it is offered a restart for it
 		await a.waitFor("Update installed, nothing left to install · 1 loop still runs the old code (golf)");
 		expect(a.line("golf")).toMatch(/golf .*Update/);
@@ -688,10 +690,10 @@ describe("the Dashboard operates every project", () => {
 		// another client changes hotel while its form is open: the save is refused stale, the edit kept over the change, then saved
 		await settings("hotel");
 		await a.send("Hotel");
+		await form("hotel · Project settings", [["Display name", "> Hotel▏"]]); // the edit is in the form before the save
 		await setProject(deps, { id: H, host: "tern" });
 		await a.send(KEY.enter);
-		await a.waitFor("Not saved: the registry is at revision 4, not 3", 20_000);
-		expect([a.line("Display name"), a.line("Host ")]).toEqual([expect.stringContaining("> Hotel"), expect.stringContaining("‹ tern ›")]);
+		await form("Not saved: the registry is at revision 4, not 3", [["Display name", "> Hotel"], ["Host ", "‹ tern ›"]]);
 		await a.send(KEY.enter);
 		await a.waitFor("hotel (88888888) is shown as Hotel.", 20_000);
 		await b.waitFor("Hotel");
@@ -712,10 +714,10 @@ describe("the Dashboard operates every project", () => {
 		await a.send(" Inn");
 		await a.send(KEY.down);
 		await a.send("-moved");
+		await form("Hotel · Project settings", [["Display name", "> Hotel Inn"], ["Checkout", `> ${moved}▏`]]);
 		await setProject(deps, { id: H, slots: 3 });
 		await a.send(KEY.enter);
-		await a.waitFor("Not saved: the registry is at revision 6, not 5", 20_000);
-		expect([a.line("Display name"), a.line("Checkout")]).toEqual([expect.stringContaining("> Hotel Inn"), expect.stringContaining(`> ${moved}`)]);
+		await form("Not saved: the registry is at revision 6, not 5", [["Display name", "> Hotel Inn"], ["Checkout", `> ${moved}`], ["Regular slots", "‹ 3 ›"]]);
 		expect((await listProjects(deps)).projects[1]).toMatchObject({ path: hotel, status: "missing", slots: 3 });
 		await a.send(KEY.enter);
 		await a.waitFor(`Hotel (88888888) is now at ${moved}; nothing was moved.`, 20_000);
