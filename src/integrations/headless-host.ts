@@ -168,6 +168,8 @@ export function makeHeadlessHost(deps: HeadlessHostDeps): ExecutionHost & { star
 		start: async () => {}, launch, carrying, at, presence, exit, close,
 		label: async () => null,
 		abandon: async (handle, id) => { try { await close(handle); } catch (e) { alert(`couldn't mark worker ${handle} (${id}) closed: ${messageOf(e)}. Close it yourself.`); } },
+		// One local host per state dir: every attempt it recorded is in reach.
+		reaches: (instance) => instance === "local",
 		ready: () => platform === "darwin",
 		waiting: { what: "macOS", why: "the headless host needs macOS process attribution", back: "The headless host can launch" },
 	};
