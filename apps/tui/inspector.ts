@@ -72,6 +72,7 @@ function issueTab(row: Row | null, d: Detail, x: Parameters<typeof blocks>[1]): 
 		["Blocked by", d.blockedBy.map((r) => r.title ?? r.id).join(", ")], ["Blocks", d.blocks.map((r) => r.title ?? r.id).join(", ")], ["Branch", d.branch], ["Needs you", need || null]];
 	const shown = facts.flatMap(([k, v]) => (v ? [`${k}: ${v}`] : []));
 	if (shown.length) out.push(text(shown.join("\n")));
+	out.push(...(x.run ?? []));
 	out.push(...publicationBlocks(d));
 	out.push(text("Description", "head"), d.body.trim() ? { kind: "markdown", text: d.body } : text("No description", "muted"));
 	if (d.criteria.length) {
@@ -118,11 +119,12 @@ function historyBlocks(d: Detail): Block[] {
 	})];
 }
 
-export function blocks(tab: Tab, x: { row: Row | null; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null; expanded: string[] }): Block[] {
+// run: the issue's Run section (./work.ts runBlocks), shown under its facts.
+export function blocks(tab: Tab, x: { row: Row | null; detail: Detail | null; detailError: string | null; findings: Findings | null; findingsError: string | null; expanded: string[]; run?: Block[] }): Block[] {
 	const d = x.detail;
 	if (!d) {
 		const waiting = x.detailError ? text(x.detailError, "warn") : text("Reading…", "muted");
-		return tab === "issue" && x.row ? [text(x.row.issue, "muted"), text(x.row.title, "title"), waiting] : [waiting];
+		return tab === "issue" && x.row ? [text(x.row.issue, "muted"), text(x.row.title, "title"), ...(x.run ?? []), waiting] : [waiting];
 	}
 	return tab === "issue" ? issueTab(x.row, d, x) : tab === "comments" ? commentBlocks(d.comments) : historyBlocks(d);
 }

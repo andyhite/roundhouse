@@ -1,7 +1,7 @@
 // A fake `kata` for the issue commands `roundhouse issue …` runs (src/issues/issue.ts), over issues as `kata list` gives
 // them (test/support/graph-fixture.js's): show, list, labels, comment, label, edit --blocked-by, meta set|unset with
-// --if-match, and no Docbank. Its state is a JSON file beside it, so a test can read what was written or change an issue
-// under a running view (a stale publication edit). Every write is appended to its `writes`.
+// --if-match, whoami (you), and no Docbank. Its state is a JSON file beside it, so a test can read what was written or
+// change an issue under a running view (a stale publication edit). Every write is appended to its `writes`.
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -20,6 +20,7 @@ const [cmd, ...rest] = args;
 if (cmd === "list") out(s.issues);
 if (cmd === "labels") out({ labels: [...new Set(s.issues.flatMap((i) => i.labels ?? []))].map((label) => ({ label })) });
 if (cmd === "docbank") fail(1, "docbank_not_configured");
+if (cmd === "whoami") out({ actor: "you" });
 if (cmd === "show") {
 	const i = find(rest[0]);
 	out({ issue: i, children: s.issues.filter((c) => c.parent?.short_id === i.short_id), labels: (i.labels ?? []).map((label) => ({ label })),

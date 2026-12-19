@@ -1,7 +1,8 @@
 // apps/tui/state.ts and apps/tui/text.ts: what the terminal views decide without a terminal. Navigation (pages, focus,
-// selection by key, Back), the width classes and floor, and fitting text by display width.
+// selection by key, Back), the width classes and floor, fitting text by display width, and the Project page's edits,
+// Runs, boost and answers: the effect each dialog sends carries the token it was opened on, and a refusal keeps it.
 import { describe, expect, test } from "bun:test";
-import { dashboard, draftOf, fits, focus, press, project, reconcile, selected, settled, start, top, widthOf } from "../../../apps/tui/state.ts";
+import { dashboard, draftOf, fits, focus, needDraft, press, project, reconcile, selected, selectedKey, settled, start, top, widthOf } from "../../../apps/tui/state.ts";
 import { fit, right } from "../../../apps/tui/text.ts";
 
 const rows = { projects: ["a", "b", "c"], needs: ["b\tq1"], issues: ["i1", "i2", "i3"], detail: [] };
@@ -202,7 +203,7 @@ describe("Project page: browser, inspector and edits", () => {
 		const p = pctx();
 		let nav = go(start(project("P")), ["down", "c"], p);
 		nav = typeIn(nav, "half", p);
-		nav = reconcile(nav, (_pid, i) => i !== "i2");
+		nav = reconcile(nav, (_pid, kind, i) => kind !== "issue" || i !== "i2");
 		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", "i2").text]).toEqual([null, "i2 is no longer in the list: its dialog closed; your draft is kept.", "half"]);
 		expect(selected(top(nav), "issues", ["i1", "i3"])).toBe(1);
 		expect(reconcile(nav, () => true)).toBe(nav); // nothing gone, nothing changed
@@ -215,5 +216,131 @@ describe("Project page: browser, inspector and edits", () => {
 		nav = go(nav, ["escape", "/"], p);
 		const out = press(nav, { name: "q", sequence: "q" }, p.at(nav));
 		expect([out.quit, top(out.nav).browse.q]).toEqual([undefined, "q"]);
+	});
+});
+
+// A Project page over a Queue (i1's epic Run R1, then i2 up next) and Needs you (i2 asks a question, i3 proposes a
+// change, i1 asks a structured question). i1 runs (revision 3 under loop run 171); i2 may start a Run.
+const RUN = { run: "R1", epic: true, revision: 3, owner: "171", paused: false, workers: 2 };
+const NEEDS = {
+	"ask d#i2": { issue: "i2", asks: "a1", hold: "h1", digest: null, options: [], buttons: ["send"], off: null },
+	"ask d#i3": { issue: "i3", asks: "a3", hold: "h3", digest: "d1", options: [], buttons: ["reject", "approve"], off: null },
+	"ask d#i1": { issue: "i1", asks: "a4", hold: "h4", digest: null, options: ["Keep it", "Drop it"], buttons: [], off: null },
+};
+const wctx = (over = {}, width = "wide") => {
+	const lists = { issues: ["i1", "i2", "i3"], queue: ["run:R1", "next:i2"], needs: Object.keys(NEEDS), detail: [] };
+	const project = { ...pctx().c.project, run: (i) => (i === "i1" ? RUN : i === "i2" ? { epic: false, open: 1, models: ["m-fast", "m-deep"] } : { why: "It can't start a Run now." }),
+		boost: () => ({ plan: "p1", expect: "i2,i3", owner: "171", add: 2, to: 4 }), need: (id) => NEEDS[id] ?? null, ...over };
+	const c = { width, keys: (r) => lists[r] ?? [], open: () => null, project };
+	const issueOf = { "run:R1": "i1", "next:i2": "i2", ...Object.fromEntries(Object.entries(NEEDS).map(([k, n]) => [k, n.issue])) };
+	return { c, at: (n) => { const pg = top(n), k = selectedKey(pg, pg.dest, lists[pg.dest]); project.issue = () => issueOf[k] ?? k; return c; } };
+};
+
+describe("Project page: Queue, Runs and Needs you", () => {
+	test("1 2 3 switch lists, each keeping its own selection; Enter inspects a Queue entry and Esc returns focus to it", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["down", "2", "down"], p);
+		expect([top(nav).dest, focus(top(nav), "wide"), selectedKey(top(nav), "queue", ["run:R1", "next:i2"])]).toEqual(["queue", "queue", "next:i2"]);
+		nav = go(nav, ["return"], p);
+		expect(focus(top(nav), "wide")).toBe("detail");
+		nav = go(nav, ["escape", "1"], p);
+		expect([top(nav).dest, selected(top(nav), "issues", ["i1", "i2", "i3"])]).toEqual(["issues", 1]);
+		nav = go(nav, ["2"], p);
+		expect(selectedKey(top(nav), "queue", ["run:R1", "next:i2"])).toBe("next:i2");
+	});
+
+	test("a Run with scheduling off: Start Run sends the issue and the models picked; a refusal keeps the dialog, Esc returns focus", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["2", "down", "R"], p);
+		expect(top(nav).dialog).toMatchObject({ kind: "run", issue: "i2", epic: false, models: ["m-fast", "m-deep"] });
+		nav = go(nav, ["right"], p); // Generator: the first model
+		let out = press(nav, { name: "return" }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "runStart", project: "P", issue: "i2", epic: false, workers: 1, generator: "m-fast", evaluator: null });
+		nav = settled(out.nav, out.effect, { ok: false, error: "No Run started: i2 is waiting on you." });
+		expect([top(nav).dialog.error, top(nav).dialog.busy, top(nav).dialog.generator]).toEqual(["No Run started: i2 is waiting on you.", false, "m-fast"]);
+		out = press(nav, { name: "return" }, p.at(nav));
+		nav = settled(out.nav, out.effect, { ok: true, message: "The Run of i2 started, in none of the regular slots." });
+		expect([top(nav).dialog, top(nav).notice, focus(top(nav), "wide"), selectedKey(top(nav), "queue", ["run:R1", "next:i2"])]).toEqual([null, "The Run of i2 started, in none of the regular slots.", "queue", "next:i2"]);
+		nav = go(nav, ["down", "R"], wctx({ run: () => ({ epic: true, open: 3, models: [] }) }));
+		nav = go(nav, ["right", "right", "right", "right"], p); // workers stop at the epic's open work
+		expect(top(nav).dialog.workers).toBe(3);
+		nav = go(nav, ["escape", "R"], wctx({ run: () => ({ why: "It can't start a Run now." }) }));
+		expect([top(nav).dialog, top(nav).notice]).toEqual([null, "It can't start a Run now."]);
+	});
+
+	test("a stale owner or revision: controls send the Run's revision and owner as shown; the refusal stays; Stop asks first", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["2", "R"], p); // on the Run
+		expect(top(nav).dialog).toMatchObject({ kind: "runctl", run: "R1", revision: 3, owner: "171" });
+		let out = press(nav, { name: "return" }, p.at(nav)); // Pause
+		expect(out.effect).toEqual({ kind: "runCtl", project: "P", run: "R1", issue: "i1", op: "pause", revision: 3, owner: "171", workers: 2 });
+		nav = settled(out.nav, out.effect, { ok: false, error: "Run R1 not changed: the repo's loop changed since (you saw loop run 171; loop run 172 runs now): read it again." });
+		expect([top(nav).dialog.kind, top(nav).dialog.error]).toEqual(["runctl", expect.stringContaining("not changed")]);
+		nav = go(nav, ["down", "right"], p);
+		expect(press(nav, { name: "return" }, p.at(nav)).effect).toMatchObject({ op: "workers", workers: 3, revision: 3 });
+		nav = go(nav, ["down"], p);
+		out = press(nav, { name: "return" }, p.at(nav));
+		expect([out.effect, top(out.nav).dialog.confirm]).toEqual([undefined, true]);
+		out = press(out.nav, { name: "return" }, p.at(out.nav));
+		expect(out.effect).toMatchObject({ op: "stop", revision: 3, owner: "171" });
+		nav = reconcile(out.nav, (_p, kind) => kind !== "run");
+		expect([top(nav).dialog, top(nav).notice]).toEqual([null, "That Run is no longer active: its dialog closed."]);
+	});
+
+	test("a stale boost: Add sends the plan shown; the loop's refusal keeps the dialog; no offer says why", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["2", "b", "right", "down"], p); // Keep slots, then Add 2
+		const out = press(nav, { name: "return" }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "boost", project: "P", mode: "keep", expect: "i2,i3", plan: "p1", owner: "171", to: 4 });
+		nav = settled(out.nav, out.effect, { ok: false, error: "No slots added: the plan changed (now 0123456789abcdef): i3's place moved." });
+		expect([top(nav).dialog.kind, top(nav).dialog.plan, top(nav).dialog.error]).toEqual(["boost", "p1", expect.stringContaining("No slots added")]);
+		nav = reconcile(nav, (_p, kind) => kind !== "boost");
+		expect(top(nav).notice).toBe("The capacity boost is no longer on offer: its dialog closed.");
+		nav = go(nav, ["b"], wctx({ boost: () => null }));
+		expect([top(nav).dialog, top(nav).notice]).toEqual([null, expect.stringContaining("No capacity boost is on offer")]);
+	});
+
+	test("a changed hold and an answered request: the reply carries the hold shown, a refusal keeps the draft, a new question rebinds", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["3", "a"], p); // i2's question
+		expect(top(nav).dialog).toMatchObject({ kind: "answer", need: "ask d#i2", hold: "h1", asks: "a1" });
+		nav = typeIn(nav, "Use the old API", p);
+		nav = go(nav, ["tab"], p); // Reply
+		let out = press(nav, { name: "return" }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "reply", project: "P", need: "ask d#i2", issue: "i2", text: "Use the old API", hold: "h1" });
+		nav = settled(out.nav, out.effect, { ok: false, error: "Not posted: i2 holds another question now. Nothing was changed." });
+		expect([top(nav).dialog.error, draftOf(nav, "P", needDraft("ask d#i2")).text]).toEqual([expect.stringContaining("another question"), "Use the old API"]);
+		const asked = wctx({ need: (id) => (id === "ask d#i2" ? { ...NEEDS[id], asks: "a2", hold: "h2" } : NEEDS[id]) });
+		out = press(nav, { name: "return" }, asked.at(nav));
+		expect([out.effect, top(out.nav).dialog.hold, top(out.nav).dialog.error]).toEqual([undefined, "h2", expect.stringContaining("changed since you opened this")]);
+		expect(press(out.nav, { name: "return" }, asked.at(out.nav)).effect).toMatchObject({ kind: "reply", hold: "h2", text: "Use the old API" });
+		nav = reconcile(out.nav, (_p, kind) => kind !== "need"); // answered elsewhere
+		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", needDraft("ask d#i2")).text, focus(top(nav), "wide")])
+			.toEqual([null, "That request no longer waits on you (answered or withdrawn): its dialog closed; your draft is kept.", "Use the old API", "needs"]);
+	});
+
+	test("an outdated patch: Approve sends the digest shown and a refusal keeps it; Reject needs a reason; a structured question sends the picked answer", () => {
+		const p = wctx();
+		let nav = go(start(project("P")), ["3", "down", "a", "tab", "tab"], p); // i3's proposal: field, Reject, Approve
+		let out = press(nav, { name: "return" }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "approve", project: "P", need: "ask d#i3", issue: "i3", digest: "d1", reject: null });
+		nav = settled(out.nav, out.effect, { ok: false, error: "Not applied: i3's proposal changed since it was shown (patch d2). Review it again." });
+		expect([top(nav).dialog.kind, top(nav).dialog.digest, top(nav).dialog.error]).toEqual(["answer", "d1", expect.stringContaining("changed since")]);
+		nav = go(nav, [{ name: "tab", shift: true }], p);
+		out = press(nav, { name: "return" }, p.at(nav));
+		expect([out.effect, top(out.nav).dialog.error]).toEqual([undefined, "Type the reason first."]);
+		nav = go(nav, ["escape", "down", "a"], p); // i1's structured question: its first option
+		out = press(nav, { name: "return" }, p.at(nav));
+		expect(out.effect).toEqual({ kind: "reply", project: "P", need: "ask d#i1", issue: "i1", text: "Keep it", hold: "h4" });
+	});
+
+	test("narrow: Enter opens the request as a page and Enter there answers it; a row nothing answers says so", () => {
+		const p = wctx({}, "narrow");
+		let nav = go(start(project("P")), ["3", "return"], p);
+		expect([top(nav).inspector, focus(top(nav), "narrow")]).toEqual([true, "detail"]);
+		nav = go(nav, ["return"], p);
+		expect(top(nav).dialog).toMatchObject({ kind: "answer", need: "ask d#i2" });
+		nav = go(nav, ["escape", "escape", "a"], wctx({ need: () => null }, "narrow"));
+		expect([top(nav).dialog, top(nav).notice]).toEqual([null, expect.stringContaining("Nothing here is answered")]);
 	});
 });

@@ -7,13 +7,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startDaemon } from "../../src/daemon/server.ts";
+import { proposalsDir } from "../../src/publish/guarded.ts";
 import { issueTree } from "../../src/tower/issues.ts";
 import { makeViews } from "../../src/views/service.ts";
-import { ballastIssues, ballastRepo } from "../support/graph-fixture.js";
+import { ballastIssues, ballastRepo, NOW } from "../support/graph-fixture.js";
 import { fakeKataIssues } from "../support/fake-kata-issues.js";
+import { identify } from "../support/identity.js";
 import { runCommand } from "../../src/runtime/command.ts";
 import { KEY, pty } from "../support/pty.js";
-import { identify } from "../support/identity.js";
 
 const BIN = join(import.meta.dir, "../../bin/roundhouse");
 const ID = "22222222-2222-4222-8222-222222222222", OTHER = "33333333-3333-4333-8333-333333333333";
@@ -22,7 +23,11 @@ const RIGHT = "\x1b[C", LEFT = "\x1b[D";
 let cleanup = [];
 afterEach(async () => { for (const f of cleanup.reverse()) await f(); cleanup = []; });
 
-async function world() {
+// work: the loop also offers a capacity boost (w1), runs a Run of w3 (revision 2 under loop run 171, one session of it
+// working beside the three regular ones) and three requests wait on you, as tower reads them from `status --json` and
+// `roundhouse waiting`: n601's question under a hold since replaced, w4's question already answered (kata no longer has
+// it waiting) and kn1's proposal whose patch changed since. The temp checkout has an identity but no loop running.
+async function world({ work = false } = {}) {
 	const home = mkdtempSync("/tmp/rh-tuip-"), repo = join(home, "ballast"), bin = join(home, "bin");
 	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
 	mkdirSync(join(repo, ".roundhouse"), { recursive: true });
@@ -32,16 +37,28 @@ async function world() {
 	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: `${bin}:${process.env.PATH}`, ...kata.env };
 	// the checkout holds ID, as roundhouse init leaves it: the inspector's commands are bound to it (--project)
 	const repoOf = async (dir, id) => {
-		identify(dir, env, id);
+		const state = identify(dir, env, id);
 		const git = (...a) => runCommand(["git", ...a], { cwd: dir });
 		await git("init", "-q", "-b", "main");
 		await git("add", ".");
 		await git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+		return state;
 	};
-	await repoOf(repo, ID);
+	const state = await repoOf(repo, ID);
+	if (work) {
+		mkdirSync(proposalsDir(state));
+		writeFileSync(join(proposalsDir(state), "kn1.json"), JSON.stringify({ id: "kn1", files: ["AGENTS.md"], patch: "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new\n", branch: "kn1-order", by: "generator" }));
+	}
 	const projects = [{ id: ID, name: "ballast", slots: 2, host: "headless", added: "x", shown: "ballast", path: repo, status: "ok", why: null, intent: null }];
 	let gone = new Set();
-	const read = () => { const r = ballastRepo(issueTree); return { ...r, issues: r.issues.filter((i) => !gone.has(i.id)) }; };
+	const asked = (id, title, body) => ({ id, uid: `u-${id}`, title, question: { body, author: "generator", at: new Date(NOW - 5 * 60_000).toISOString() }, hold: "0123456789abcdef" });
+	const extra = (r) => !work ? r : { ...r,
+		waiting: [asked("n601", "Restore windows after a crash", "Which window wins?"), asked("w4", "Build the recovery form", "Which fields?"),
+			{ id: "kn1", uid: "u-kn1", title: "Pick the focus order", question: null, why: "proposes a change to AGENTS.md", proposal: { files: ["AGENTS.md"], diff: "-old\n+older\n", digest: "a".repeat(64), branch: "kn1-order", by: "generator" } }],
+		status: { ...r.status, run: 171, boost: { slots: 3, starts: [{ id: "w1", role: "generator" }], waits: [], plan: "fedcba9876543210" },
+			active: [...r.status.active, { runId: "r4", id: "w3", role: "generator", title: "w3", state: "running", start: NOW - 60_000, tab: "10", scope: "r1a" }],
+			runs: [{ id: "r1a", kind: "issue", issue: "w3", revision: 2, paused: false, stopping: false, models: { generator: null, evaluator: null }, plan: { base: "main" } }] } };
+	const read = () => { const r = extra(ballastRepo(issueTree)); return { ...r, issues: r.issues.filter((i) => !gone.has(i.id)) }; };
 	const views = makeViews({
 		instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000,
 		list: async () => ({ revision: 1, projects }),
@@ -65,7 +82,7 @@ async function world() {
 
 const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
 // The focused selection's line, after its mark.
-const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector)/.test(l))?.split("▌")[1] ?? "";
+const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector|Queue|Needs you|Request)/.test(l))?.split("▌")[1] ?? "";
 // ↓ (or ↑) until the focused selection reads text (the Graph's cards are in reading order).
 async function downTo(t, text, key = KEY.down, max = 30) {
 	for (let i = 0; i < max && !chosen(t).includes(text); i++) {
@@ -235,7 +252,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 			await t.send(PGDN);
 			await t.waitFor((s) => !s.includes("FIRST lay"));
 			const p = para(), at = rowOf(`Paragraph ${p} of lay`);
-			expect(Number(p)).toBeGreaterThan(1);
+			expect(Number(p)).toBeGreaterThanOrEqual(1); // a page past the title: at 80×24 the list row above leaves it at paragraph 1
 			await refresh("chk"); // a feed update redraws the page: same place
 			expect([para(), rowOf(`Paragraph ${p} of lay`)]).toEqual([p, at]);
 			await t.send("?");
@@ -312,5 +329,79 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(w.kata.read().writes).toEqual([["comment", "n601", "for ballast only", null]]);
 		await t.send("q");
 		expect(await t.exited).toBe(0);
+	}, 60_000);
+
+	test("Queue, Runs and Needs you: each dialog runs the real command on what it showed, and a refusal keeps it and its draft", async () => {
+		const w = await world({ work: true }), t = await w.open(140, 42);
+		await t.waitFor("3 of 3 regular slots busy · 1 manual worker"); // the Run's session is counted apart from the regular slots
+		// Needs you: a replaced hold, an answered request and a changed patch, each refused by its command with the draft kept
+		await t.send("3");
+		await t.waitFor("Question · Restore windows after a crash");
+		shot(t, "wide-needs");
+		await t.send("a");
+		await t.waitFor("Reply to n601");
+		await t.send("Newest wins");
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("asks something else now than what you replied to");
+		expect(t.screen()).toContain("Newest wins");
+		shot(t, "wide-needs-hold-changed");
+		await t.send(KEY.esc);
+		await t.send("a");
+		await t.waitFor("Newest wins"); // the draft outlives the dialog
+		await t.send(KEY.esc);
+		await downTo(t, "Build the recovery form");
+		await t.send("a");
+		await t.send("All of them");
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("w4 isn't waiting on you");
+		await t.send(KEY.esc);
+		await downTo(t, "Pick the focus order");
+		await t.send("a");
+		await t.waitFor("Approve applies patch aaaaaaaaaaaa");
+		await t.send(KEY.tab);
+		await t.send(KEY.tab); // the reason field, Reject, then Approve
+		await t.send(KEY.enter);
+		await t.waitFor("proposal changed since the patch you reviewed");
+		shot(t, "wide-needs-patch-changed");
+		await t.send(KEY.esc);
+		expect(chosen(t)).toContain("Pick the focus order"); // focus is back on the request
+
+		// Queue: the Run apart from the slots, a boost the loop no longer offers, Run controls on an owner that left
+		await t.send("2");
+		await t.waitFor("Capacity boost on offer: 1 more could start now (3 → "); // cut by the list's width; the dialog says it whole
+		await t.waitFor("Running · 1 session running · outside the regular slots"); // the selected Run's issue, in the inspector
+		expect(chosen(t)).toContain("Create single-use recovery tokens · Running");
+		shot(t, "wide-queue");
+		await t.send("b");
+		await t.waitFor("Add 1 to ballast?");
+		await t.send(KEY.down);
+		await t.send(KEY.enter);
+		await t.waitFor("No slots added: no loop is running.");
+		shot(t, "wide-queue-boost-refused");
+		await t.send(KEY.esc);
+		await t.send("R");
+		await t.waitFor("Run of w3");
+		await t.send(KEY.enter); // Pause, on revision 2 under loop run 171
+		await t.waitFor("Run r1a not changed");
+		shot(t, "wide-queue-run-refused");
+		await t.send(KEY.esc);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect(w.kata.read().writes).toEqual([]);
+
+		const n = await w.open(80, 24);
+		await n.waitFor("Window restoration");
+		await n.send("2");
+		await n.waitFor("Up next · 2");
+		shot(n, "narrow-queue");
+		await n.send("3");
+		await n.send(KEY.enter);
+		await n.waitFor("Request · Esc returns to the list");
+		shot(n, "narrow-request");
+		await n.send(KEY.esc);
+		await n.send("q");
+		expect(await n.exited).toBe(0);
 	}, 60_000);
 });

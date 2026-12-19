@@ -1,0 +1,114 @@
+// The Project page's Queue, Runs and Needs you as data (no OpenTUI), from the Project scope's view: ShellIssues' queue,
+// runs and boost (src/tower/issues.ts, runs.ts) and ShellNeeds (src/tower/needs.ts), which the Tern block draws too.
+// - queueLines: what the loop schedules (Up next, In flight, Held back with why) after the active Runs and the boost on
+//   offer; a selectable line's key is `<section>:<id>`, its issue what the inspector beside it shows.
+// - runBlocks: the inspector's Run section for one issue: its active Run, the Run it may start, its ended Runs.
+// - runNow and needNow: what the R key and the answer dialog act on, read from the same offers, owner token and answer
+//   controls the block uses, never decided again here: the command each control runs checks it once more.
+// - needLines and needBlocks: the project's requests waiting on you, and one request whole (its question, options or patch).
+// Text from issues and agents is untrusted: it is drawn as text, a question's body only as inert Markdown.
+import type { ShellIssues } from "../../src/tower/issues.ts";
+import type { ShellNeeds } from "../../src/tower/needs.ts";
+import { isRecord } from "../../src/runtime/files.ts";
+import type { Block } from "./inspector.ts";
+import type { NeedNow, RunNow } from "./state.ts";
+
+export interface QLine { key: string | null; issue: string | null; text: string; style?: "head" | "muted" | "warn" }
+const HELD: Record<string, string> = { collision: "Collision", blocker: "Blocked", schedule: "Scheduled", someday: "Someday", intake: "Intake", you: "Needs you", source: "Ticket" };
+const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+const text = (t: string, style?: Extract<Block, { kind: "text" }>["style"]): Block => ({ kind: "text", text: t, ...(style ? { style } : {}) });
+type Run = NonNullable<ShellIssues["runs"]>["active"][number];
+// A Run in one line: its state, its workers (an epic's, busy of its count) and an epic's progress. Its sessions take no
+// regular slot, which the line says.
+const runLine = (r: Run) => [r.label, r.kind === "epic" ? `${r.busy} of ${plural(r.workers, "worker")} busy` : r.busy ? "1 session running" : "",
+	r.progress ? `${r.progress.closed}/${r.progress.total} closed` : "", r.batch ? "temporary slot" : "outside the regular slots"].filter(Boolean).join(" · ");
+
+export function queueLines(iv: ShellIssues): QLine[] {
+	const row = (at: number) => iv.rows[at - 1];
+	const entry = (section: string, at: number, line: string, style?: QLine["style"]): QLine => ({ key: `${section}:${row(at)?.issue ?? at}`, issue: row(at)?.issue ?? null, text: `${row(at)?.title ?? "?"} · ${line}`, ...(style ? { style } : {}) });
+	const head = (label: string, n: number, none: string): QLine[] => [{ key: null, issue: null, text: `${label} · ${n}`, style: "head" }, ...(n ? [] : [{ key: null, issue: null, text: none, style: "muted" as const }])];
+	const out: QLine[] = [];
+	const b = iv.boost;
+	if (b) out.push({ key: null, issue: null, text: `Capacity boost on offer: ${b.add} more could start now (${b.from} → ${b.to} slots). b reviews it.`, style: "warn" });
+	const runs = iv.runs?.active ?? [];
+	if (runs.length) {
+		out.push(...head("Runs", runs.length, ""));
+		for (const r of runs) out.push({ key: `run:${r.id}`, issue: r.issue, text: `${iv.rows.find((x) => x.issue === r.issue)?.title ?? r.issue} · ${runLine(r)}` });
+	}
+	const q = iv.queue;
+	out.push(...head("Up next", q.next.length, "Nothing the loop would pick now."));
+	for (const x of q.next) out.push({ ...entry("next", x.at, x.role), text: `${x.rank}. ${row(x.at)?.title ?? "?"} · ${x.role}` });
+	out.push(...head("In flight", q.flight.length, "No session of the loop is working."));
+	for (const x of q.flight) out.push(entry("flight", x.at, x.since ? `for ${x.since}` : "running"));
+	out.push(...head("Held back", q.held.length, "Nothing is held back."));
+	for (const x of q.held) out.push(entry("held", x.at, `${HELD[x.kind] ?? x.kind}: ${x.why}`, x.kind === "you" ? "warn" : "muted"));
+	return out;
+}
+
+const modelText = (m: string | null) => m ?? "Project routing";
+export function runBlocks(iv: ShellIssues | null, issue: string): Block[] {
+	const runs = iv?.runs;
+	if (!runs) return [];
+	const r = runs.active.find((x) => x.issue === issue), o = runs.offers[issue], past = runs.history[issue] ?? [];
+	if (!r && !o && !past.length) return [];
+	const out: Block[] = [text("Run", "head")];
+	if (r) out.push(text(runLine(r)), ...(r.note ? [text(r.note, "muted")] : []), text(`Generator: ${modelText(r.models.generator)} · Evaluator: ${modelText(r.models.evaluator)}`, "muted"), text("R: Run controls", "muted"));
+	else if (o) out.push(text(o.kind === "epic" ? `It can run as an epic Run: ${plural(o.open, "open issue")} under it, ${o.ready} ready now${o.external.length ? `, waiting on ${plural(o.external.length, "issue")} outside it` : ""}.`
+		: "It can run now as a Run of its own, in none of the loop's regular slots."), text("R: Start Run…", "muted"));
+	for (const h of past.slice(0, 3)) out.push(text(`${h.text}${h.reason ? ` · ${h.reason}` : ""}`, "muted"));
+	return out;
+}
+
+// What R does on issue: the active Run's controls under the loop's owner token, else the Run it may start, else why not.
+export function runNow(iv: ShellIssues | null, issue: string): RunNow {
+	const runs = iv?.runs;
+	if (!runs) return { why: "This project's Runs aren't read yet." };
+	const r = runs.active.find((x) => x.issue === issue);
+	if (r) return runs.owner === null ? { why: "Its loop predates Run controls: stop and start it to control this Run." }
+		: { run: r.id, epic: r.kind === "epic", revision: r.revision, owner: runs.owner, paused: r.state === "paused", workers: r.workers };
+	const o = runs.offers[issue];
+	if (o) return { epic: o.kind === "epic", open: o.open, models: runs.models };
+	const inside = runs.active.find((x) => iv?.rows.find((y) => y.issue === issue)?.path?.includes(x.issue));
+	return { why: inside ? `It is part of the Run of ${inside.issue}: R on that issue controls it.` : "It can't start a Run now: only an open, ready, unowned issue (or a parent with open work) that waits on no one and is in no other Run can." };
+}
+
+const answerOf = (o: unknown): string | null => (typeof o === "string" ? o : isRecord(o) && typeof o.answer === "string" ? o.answer : null);
+const ACTS = ["reject", "approve", "send"] as const;
+export function needNow(nv: ShellNeeds | null | undefined, id: string): NeedNow | null {
+	const t = nv?.targets[id];
+	if (!t || !t.inbox || nv?.rows.find((r) => r.id === id)?.disabled) return null;
+	const buttons = t.inbox.buttons.flatMap((b) => ACTS.filter((a) => a === b.act));
+	return { issue: t.issue, asks: t.asks, hold: t.hold, digest: t.proposal?.digest ?? null, options: (t.ask?.options ?? []).flatMap((o) => answerOf(o) ?? []),
+		buttons, off: t.inbox.buttons.find((b) => b.act === "approve")?.off ?? null };
+}
+
+const TYPE: Record<string, string> = { question: "Question", proposal: "Proposal", blocked: "Blocked run" };
+export const needLines = (nv: ShellNeeds | null | undefined): { key: string; text: string; muted: boolean }[] =>
+	(nv?.rows ?? []).map((r) => ({ key: r.id, text: `${TYPE[r.item.type] ?? "Alert"} · ${r.item.label}${r.item.value ? ` · ${r.item.value}` : ""}`, muted: Boolean(r.disabled) }));
+
+export function needBlocks(nv: ShellNeeds | null | undefined, id: string): Block[] {
+	const r = nv?.rows.find((x) => x.id === id), t = nv?.targets[id];
+	if (!r) return [text("No request selected.", "muted")];
+	const i = r.item, out: Block[] = [text([TYPE[i.type] ?? "Alert", i.issue, i.meta].filter(Boolean).join(" · "), "muted"), text(i.head || i.label, "title")];
+	if (i.context.length > 1) out.push(text(i.context.join(" › "), "muted"));
+	if (i.why && i.why !== i.head) out.push(text(i.why));
+	if (r.disabled) out.push(text(r.disabled, "warn"));
+	if (i.body && i.body !== i.head) out.push(text("Question", "head"), { kind: "markdown", text: i.body });
+	const ask = t?.ask;
+	if (ask?.options.length) {
+		out.push(text("Options", "head"));
+		for (const o of ask.options) {
+			const a = answerOf(o), what = isRecord(o) && typeof o.consequence === "string" ? o.consequence : "";
+			if (a) out.push(text(`• ${a}${a === ask.recommended ? " (recommended)" : ""}${what ? `: ${what}` : ""}`));
+		}
+	}
+	const p = t?.proposal;
+	if (p) {
+		out.push(text(`Proposed change · ${p.files.join(", ")}`, "head"), text([p.branch && `Branch ${p.branch}`, p.by && `by ${p.by}`, p.when, p.digest && `patch ${p.digest.slice(0, 12)}`].filter(Boolean).join(" · "), "muted"));
+		if (p.notice) out.push(text(p.notice.text, "warn"));
+		for (const part of p.parts) out.push(text(`${part.path} · ${part.label}${part.adds !== null ? ` · +${part.adds} −${part.dels ?? 0}` : ""}`, "head"), ...(part.text ? [text(part.text)] : []), ...(part.note ? [text(part.note, "muted")] : []));
+	}
+	if (t?.inbox) out.push(text(`a answers${t.inbox.buttons.length ? `: ${t.inbox.buttons.map((b) => b.label).join(", ")}` : ""}${ask ? " (or pick an option)" : ""}`, "muted"));
+	else if (!r.disabled) out.push(text("Nothing to answer here: it says what it waits on; its session settles it.", "muted"));
+	return out;
+}

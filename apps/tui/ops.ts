@@ -1,18 +1,52 @@
-// What the Project inspector reads and edits, by running the same CLI the Tern block does (`roundhouse issue …`, see
-// src/issues/issue.ts) in the project's checkout, through an injected RunCommand. Nothing here is OpenTUI.
-// - Every command carries `--project <id>`: the CLI refuses, nothing read or written, unless the checkout it runs in is
-//   that project now, so a path another project took since the view was read never gets its reads or edits.
+// What the Project page reads and edits, by running the same CLI the Tern block does in the project's checkout, through an
+// injected RunCommand: `roundhouse issue …` (src/issues/issue.ts) for the inspector, and for the Queue, Runs and Needs
+// you `run --issue|--epic`, `--run <id>`, `--boost`, `reply` and `approve`, each carrying the token its dialog was opened
+// on (a Run's revision and the loop's owner, the boost's plan, a question's hold, a proposal's digest), so the command's
+// own check refuses what changed since it was shown. Nothing here is OpenTUI.
+// - Every `issue` command carries `--project <id>`: the CLI refuses, nothing read or written, unless the checkout it runs in
+//   is that project now, so a path another project took since the view was read never gets its reads or edits.
 // - checkoutFor says whether the view may name a checkout at all: only a fresh view of a followed project does.
 // - A read's JSON is narrowed (outside data is unknown until proven): an answer of the wrong shape is an error result,
 //   never a cast. Detail is `issue <id> --json`, Findings `issue <id> findings --json`.
-// - An error's text is what the CLI said on stderr (a refusal's sentence), trimmed, else `exit N`.
-import type { RunCommand } from "../../src/runtime/command.ts";
+// - An error's text is what the CLI said on stderr (a refusal's sentence), trimmed, else on stdout, else `exit N`.
+// - A Run with no loop running makes `roundhouse run` the project's loop, its scheduling off (docs/cli.md): launchDetached
+//   starts it in a process group of its own, its output in a file, so quitting the view never stops it.
+import { spawn as nodeSpawn } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RunCommand, SpawnFn } from "../../src/runtime/command.ts";
 import { isRecord } from "../../src/runtime/files.ts";
 import type { ProjectView } from "../../src/views/model.ts";
 import type { Feed } from "./feeds.ts";
 
 export type Result = { ok: true; message: string } | { ok: false; error: string };
 type Read<K extends string, T> = { ok: true } & { [P in K]: T } | { ok: false; error: string };
+export type Launch = (cmd: string[], o: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<Result>;
+
+// cmd in a process group of its own (on Windows, none: not detached there), its stdout and stderr in a file, never
+// waited on by this process's exit. Settles when it exits: 0 with what it said, else its output as the refusal. A loop it
+// became never settles here: the caller settles on the view listing the Run.
+export const launchDetached = (spawn: SpawnFn = nodeSpawn): Launch => (cmd, { cwd, env }) => {
+	const { promise, resolve } = Promise.withResolvers<Result>();
+	const dir = mkdtempSync(join(tmpdir(), "rh-run-")), log = join(dir, "out");
+	const fd = openSync(log, "w");
+	const end = (r: Result) => { rmSync(dir, { recursive: true, force: true }); resolve(r); };
+	try {
+		const child = spawn(cmd[0] ?? "", cmd.slice(1), { cwd, env, detached: process.platform !== "win32", stdio: ["ignore", fd, fd], windowsHide: true });
+		child.unref();
+		child.on("error", (e) => end({ ok: false, error: e.message }));
+		child.on("exit", (code) => {
+			let out = "";
+			try { out = readFileSync(log, "utf8").trim(); } catch {}
+			end(code === 0 ? { ok: true, message: out } : { ok: false, error: out || `exit ${code}` });
+		});
+	} finally { closeSync(fd); }
+	return promise;
+};
+
+export interface RunStart { issue: string; epic: boolean; workers: number; generator: string | null; evaluator: string | null }
+export type RunOp = "pause" | "resume" | "workers" | "stop";
 
 export interface Rel { id: string; title: string | null; open: boolean }
 // A child as the Issues list draws a status from it (src/issues/issue.ts childOf).
@@ -114,6 +148,12 @@ export interface Ops {
 	link(op: "add" | "rm", blocker: string, dependent: string): Promise<Result>;
 	// values as the CLI flags take them (autoMerge "true"/"false"), "inherit" to unset
 	publication(id: string, rev: string, changes: Partial<Record<"integration" | "publish" | "autoMerge" | "branch", string>>): Promise<Result>;
+	runStart(r: RunStart): Promise<Result>;
+	runControl(run: string, op: RunOp, revision: number, owner: string, workers: number): Promise<Result>;
+	// keep: the project's saved slots become to as well (projects set), as the Tern block saves them
+	boost(mode: "batch" | "keep", expect: string, plan: string, owner: string, keep: { project: string; to: number } | null): Promise<Result>;
+	reply(id: string, text: string, hold: string | null): Promise<Result>;
+	approve(id: string, digest: string | null, reject: string | null): Promise<Result>;
 }
 
 // Where a project's issue commands may run now: the checkout its view names and the id the CLI must find there, or why
@@ -131,20 +171,20 @@ export function checkoutFor(feed: Pick<Feed, "state" | "down" | "ended"> | undef
 
 const FLAGS = { integration: "--integration", publish: "--publish", autoMerge: "--auto-merge", branch: "--branch" } as const;
 
-export function issueOps({ run, cwd, project, env, bin }: { run: RunCommand; cwd: string; project: string; env: NodeJS.ProcessEnv; bin: string }): Ops {
-	const go = async (args: string[]): Promise<{ ok: true; out: string } | { ok: false; error: string }> => {
-		const r = await run([bin, "issue", "--project", project, ...args], { cwd, env });
-		return r.code === 0 ? { ok: true, out: r.out.trim() } : { ok: false, error: r.err.trim() || `exit ${r.code}` };
+export function issueOps({ run, cwd, project, env, bin, launch = launchDetached() }: { run: RunCommand; cwd: string; project: string; env: NodeJS.ProcessEnv; bin: string; launch?: Launch }): Ops {
+	const cli = async (args: string[], timeout?: number): Promise<Result> => {
+		const r = await run([bin, ...args], { cwd, env, ...(timeout ? { timeout } : {}) });
+		return r.code === 0 ? { ok: true, message: r.out.trim() } : { ok: false, error: r.err.trim() || r.out.trim() || `exit ${r.code}` };
 	};
 	const json = async <T>(args: string[], narrow: (v: unknown) => T | null): Promise<{ ok: true; value: T } | { ok: false; error: string }> => {
-		const r = await go(args);
+		const r = await cli(["issue", "--project", project, ...args]);
 		if (!r.ok) return r;
 		let v: unknown;
-		try { v = JSON.parse(r.out); } catch { return { ok: false, error: `roundhouse issue ${args.join(" ")} answered something that isn't JSON` }; }
+		try { v = JSON.parse(r.message); } catch { return { ok: false, error: `roundhouse issue ${args.join(" ")} answered something that isn't JSON` }; }
 		const value = narrow(v);
 		return value === null ? { ok: false, error: `roundhouse issue ${args.join(" ")} answered something unexpected` } : { ok: true, value };
 	};
-	const done = async (args: string[]): Promise<Result> => { const r = await go(args); return r.ok ? { ok: true, message: r.out } : r; };
+	const done = (args: string[]) => cli(["issue", "--project", project, ...args]);
 	return {
 		detail: async (id) => { const r = await json([id, "--json"], detailOf); return r.ok ? { ok: true, detail: r.value } : r; },
 		findings: async (id) => { const r = await json([id, "findings", "--json"], findingsOf); return r.ok ? { ok: true, findings: r.value } : r; },
@@ -153,5 +193,18 @@ export function issueOps({ run, cwd, project, env, bin }: { run: RunCommand; cwd
 		label: (id, op, name) => done([id, "label", op, name]),
 		link: (op, blocker, dependent) => done([dependent, "blocked-by", op, blocker]),
 		publication: (id, rev, changes) => done([id, "publication", "--rev", rev, ...Object.entries(FLAGS).flatMap(([k, flag]) => { const v = changes[k as keyof typeof FLAGS]; return v === undefined ? [] : [flag, v]; })]),
+		runStart: (r) => launch([bin, "run", r.epic ? "--epic" : "--issue", r.issue, ...(r.epic ? ["--workers", String(r.workers)] : []),
+			...(r.generator ? ["--generator-model", r.generator] : []), ...(r.evaluator ? ["--evaluator-model", r.evaluator] : [])], { cwd, env }),
+		runControl: (id, op, revision, owner, workers) => cli(["--run", id, ...(op === "stop" ? ["--stop", "--confirm"] : op === "workers" ? ["--workers", String(workers)] : [`--${op}`]),
+			"--revision", String(revision), "--owner", owner]),
+		// the loop answers a boost in its next admission: the command waits up to a minute for it
+		boost: async (mode, expect, plan, owner, keep) => {
+			const r = await cli(["--boost", `--${mode}`, "--expect", expect, "--plan", plan, "--owner", owner], 90_000);
+			if (!r.ok || !keep) return r;
+			const saved = await cli(["projects", "set", keep.project, "--slots", String(keep.to)]);
+			return saved.ok ? r : { ok: true, message: `${r.message} The loop runs them, but the project's saved slots couldn't be changed (${saved.error}), so a restart goes back to its count.` };
+		},
+		reply: (id, text, hold) => cli(["reply", id, ...(hold ? ["--hold", hold] : []), "-m", text], 30_000),
+		approve: (id, digest, reject) => cli(["approve", id, ...(reject !== null ? ["--reject", "-m", reject] : []), ...(digest ? ["--patch", digest] : [])], 60_000),
 	};
 }
