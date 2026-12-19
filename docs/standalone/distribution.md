@@ -173,7 +173,9 @@ exists; until then an install names its key with `--trust-key`. Differences from
   `~/.omp/agent/prompts/roundhouse/`, so two loops on two releases each run their own prompt. A checkout keeps
   `/roundhouse-next`. Sessions' PATH also carries the loop's Bun folder, so `bin/roundhouse` runs on the pinned Bun.
 - Live releases are found from process command lines (every process a release starts names its real path), not pid
-  files; `install gc` keeps them with current and previous. Not on Windows.
+  files; `install gc` keeps them with current and previous, removes only releases `install` wrote (their `RELEASE.json`
+  carries the tarball's digest) and their own prompt links, and refuses while `current` or `previous` isn't a pointer.
+  Not on Windows.
 - `test/integration/release.test.js` builds three releases, installs them under a HOME with spaces and runs the launcher
   and a symlink to it with `PATH=/usr/bin:/bin`, the daemon and CLI with the native OpenTUI package removed, a switch
   under a running daemon and gc. Linux and Intel macOS are not run. Tern plugin linking is S25; update, rollback and the

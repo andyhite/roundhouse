@@ -7,11 +7,15 @@
 //                  PATH of yours, promote it to releases/<version> (immutable: the same version with other contents is
 //                  refused), write the launcher (executable once in place), then point previous at the old current and
 //                  current at it. Any refusal or failure leaves current as it was. The launcher is checked first (launcherPlan): install refuses, changing
-//                  nothing, rather than replace a link, a folder or a file it didn't write. Exit 75 while another install
-//                  or gc holds the installation's lock.
+//                  nothing, rather than replace a link, a folder or a file it didn't write; so it does when current is
+//                  there but isn't a pointer to releases/<version> (pointer). Exit 75 while another install or gc holds
+//                  the installation's lock.
 //   status         the running release (this process's) beside the installed ones, and which releases live processes
 //                  run (their command lines name a release's real path); read-only.
-//   gc             remove every release that is neither current, previous nor run by a live process. Not on Windows.
+//   gc             remove every release install wrote (owned) that is neither current, previous nor run by a live
+//                  process, and only its own pinned session prompt link. Refuses, removing nothing, while current or
+//                  previous is there but isn't a pointer. Keeps anything else under releases/ and prompts/roundhouse/.
+//                  Not on Windows.
 // main(deps) returns the exit code, printing through stdout/stderr.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, type Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -20,7 +24,7 @@ import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { atomicWrite, errCode } from "../runtime/files.ts";
 import { fileLock } from "../runtime/file-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
-import { RELEASE_FILE, SESSION_PROMPT, TOOL, releaseOf, toolVersion } from "../runtime/tool-root.ts";
+import { PROMPTS, RELEASE_FILE, SESSION_PROMPT, TOOL, releaseOf, toolVersion } from "../runtime/tool-root.ts";
 import { ompAgentDir } from "../integrations/omp.ts";
 import { messageOf, type CliDeps } from "../projects/setup.ts";
 import { INDEX, LAUNCHER_MARK, SIGNATURE, TRUSTED_KEYS, VERSION, installRoot, launcherPath, launcherText, platformId, publicKey, runtimeBun, sha256File, verifiedIndex } from "./release.ts";
@@ -40,6 +44,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		stdout(`running: roundhouse ${s.running.version ?? "(no version)"} at ${tool}${s.running.release ? "" : " (a checkout, not an installed release)"}`);
 		const i = s.installed;
 		stdout(i.releases.length ? `installed at ${root}: current ${i.current ?? "none"}, previous ${i.previous ?? "none"}, releases ${i.releases.join(", ")}` : `installed: nothing at ${root}`);
+		for (const p of i.problems) stdout(`problem: ${p}; ${FIX_POINTER}`);
 		stdout(`launcher: ${i.launcher}${i.launcherWritten ? "" : " (not written)"}`);
 		if (s.inUse) for (const [v, pids] of Object.entries(s.inUse)) stdout(`in use: ${v} by pid ${pids.join(", ")}`);
 		return 0;
@@ -52,7 +57,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 	const lock = await fileLock(join(root, "install.lock"), Bun.which, platform);
 	if (!("release" in lock)) { stderr(lock.code === 75 ? "roundhouse install: another install or gc is running on this installation; nothing changed" : `roundhouse install: couldn't lock ${root}: ${"error" in lock ? lock.error : lock.code}`); return lock.code === 75 ? 75 : 1; }
 	try {
-		if (sub === "gc") return await gc(root, env, run, platform, pid, stdout);
+		if (sub === "gc") return await gc(root, env, run, platform, pid, stdout, stderr);
 		const keyFiles: string[] = [], rest: string[] = [];
 		for (let i = 1; i < argv.length; i++) { if (argv[i] === "--trust-key" && argv[i + 1]) keyFiles.push(argv[++i] ?? ""); else rest.push(argv[i] ?? ""); }
 		if (rest.length !== 1 || rest[0]?.startsWith("-")) { stderr(USAGE); return 2; }
@@ -68,6 +73,8 @@ async function install(dir: string, { root, text, keys, env, run, platform, arch
 	const launcher = launcherPath(env, platform, root);
 	const plan = launcherPlan(launcher, text, platform);
 	if (typeof plan !== "string") return refuse(plan.refuse);
+	const cur = pointer(root, "current", platform);
+	if (broken(cur)) return refuse(`${cur.error}; ${FIX_POINTER}`);
 	if (!existsSync(join(dir, INDEX)) || !existsSync(join(dir, SIGNATURE))) return refuse(`${dir} has no ${INDEX} and ${SIGNATURE}`);
 	const index = verifiedIndex(readFileSync(join(dir, INDEX)), readFileSync(join(dir, SIGNATURE), "utf8"), keys);
 	if ("error" in index) return refuse(index.error);
@@ -107,13 +114,13 @@ async function install(dir: string, { root, text, keys, env, run, platform, arch
 	// A launcher write killed before its rename leaves its temp file beside it; it goes once its pid is gone.
 	const bin = dirname(launcher), tmp = new RegExp(`^${basename(launcher).replaceAll(".", "\\.")}\\.(\\d+)\\.[0-9a-f]{6}\\.tmp$`);
 	for (const n of existsSync(bin) ? readdirSync(bin) : []) { const p = tmp.exec(n)?.[1]; if (p && !pidAlive(Number(p))) rmSync(join(bin, n), { force: true }); }
-	const cur = pointer(root, "current", platform);
 	if (cur !== index.version) {
 		if (cur) point(root, "previous", cur, platform);
 		point(root, "current", index.version, platform);
 	}
 	const prev = pointer(root, "previous", platform);
-	stdout(`installed roundhouse ${index.version} for ${target} (Bun ${artifact.bun}): current ${index.version}, previous ${prev ?? "none"}; launcher ${launcher}`);
+	const was = broken(prev) ? "unknown (see roundhouse install status)" : prev ?? "none";
+	stdout(`installed roundhouse ${index.version} for ${target} (Bun ${artifact.bun}): current ${index.version}, previous ${was}; launcher ${launcher}`);
 	if (!(env.PATH ?? "").split(platform === "win32" ? ";" : ":").includes(dirname(launcher))) stdout(`${dirname(launcher)} isn't on your PATH: add it to run roundhouse from any shell.`);
 	return 0;
 }
@@ -139,13 +146,23 @@ export function launcherPlan(launcher: string, text: string, platform: NodeJS.Pl
 	return old.includes(LAUNCHER_MARK) ? "write" : { refuse: `${launcher} is a file roundhouse install didn't write; ${aside}` };
 }
 
-// The version current or previous names, or null. macOS and Linux: a symlink to releases/<version>; Windows: <name>.txt.
-export function pointer(root: string, name: "current" | "previous", platform: NodeJS.Platform): string | null {
+// The version current or previous names; null when there is none; { error } when something is there that isn't a
+// pointer to releases/<version> (a folder, a link elsewhere, an unreadable or malformed file): callers fail closed on
+// it rather than read it as none. macOS and Linux: a symlink to releases/<version>; Windows: <name>.txt.
+export function pointer(root: string, name: "current" | "previous", platform: NodeJS.Platform): string | null | { error: string } {
+	const p = join(root, platform === "win32" ? `${name}.txt` : name);
+	let v: string;
 	try {
-		const v = platform === "win32" ? readFileSync(join(root, `${name}.txt`), "utf8").trim() : readlinkSync(join(root, name)).replace(/^releases[\\/]/, "");
-		return VERSION.test(v) ? v : null;
-	} catch { return null; }
+		if (platform === "win32") v = readFileSync(p, "utf8").trim();
+		else { const to = readlinkSync(p); v = to.startsWith("releases/") ? to.slice("releases/".length) : to; }
+	} catch (e) {
+		const code = errCode(e);
+		return code === "ENOENT" ? null : { error: `${p} ${code === "EINVAL" ? "isn't a symlink" : `can't be read (${messageOf(e)})`}, so which release it names is unknown` };
+	}
+	return VERSION.test(v) ? v : { error: `${p} names ${JSON.stringify(v)}, not releases/<version>` };
 }
+const broken = (p: string | null | { error: string }): p is { error: string } => typeof p === "object" && p !== null;
+const FIX_POINTER = "point it at an installed release (ln -sfn releases/<version> <path>; Windows: write the version into the file) or move it aside, then run again";
 
 // Points name at releases/<version> by renaming a fresh link (or pointer file) over the old one: a reader sees the old
 // release or the new, never none (ln -sfn unlinks first).
@@ -161,7 +178,20 @@ function installed(root: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platfo
 	let releases: string[] = [];
 	try { releases = readdirSync(join(root, "releases")).filter((n) => VERSION.test(n)).sort(); } catch {}
 	const launcher = launcherPath(env, platform, root);
-	return { root, current: pointer(root, "current", platform), previous: pointer(root, "previous", platform), releases, launcher, launcherWritten: existsSync(launcher) };
+	const current = pointer(root, "current", platform), previous = pointer(root, "previous", platform);
+	// A pointer to a release that isn't there is as unknown as a broken one: what was meant to be kept can't be told.
+	const problems = ([["current", current], ["previous", previous]] as const).flatMap(([n, p]) => (broken(p) ? [p.error] : p && !existsSync(join(root, "releases", p)) ? [`${join(root, platform === "win32" ? `${n}.txt` : n)} names releases/${p}, which isn't installed`] : []));
+	return { root, current: broken(current) ? null : current, previous: broken(previous) ? null : previous, problems, releases, launcher, launcherWritten: existsSync(launcher) };
+}
+
+// Why releases/<v> isn't provably a release install wrote, or null when it is: a real folder (not a link) whose
+// RELEASE.json names v with the tarball's sha256, which install adds only at promotion.
+function notOwned(dir: string, v: string): string | null {
+	let st: Stats;
+	try { st = lstatSync(dir); } catch (e) { return `couldn't check it: ${messageOf(e)}`; }
+	if (!st.isDirectory()) return `${st.isSymbolicLink() ? "a symlink" : "not a folder"}, not a release roundhouse install wrote`;
+	const r = releaseOf(dir);
+	return r?.version === v && /^[0-9a-f]{64}$/.test(r.sha256 ?? "") ? null : `no ${RELEASE_FILE} install wrote for ${v}, not a release roundhouse install wrote`;
 }
 
 // Each installed release some live process runs (pid: this one, left out), by the release's real path on its command
@@ -185,19 +215,25 @@ async function inUse(root: string, run: RunCommand, platform: NodeJS.Platform, p
 	return used;
 }
 
-async function gc(root: string, env: NodeJS.ProcessEnv, run: RunCommand, platform: NodeJS.Platform, pid: number, stdout: (s: string) => void): Promise<number> {
-	const { current, previous, releases } = installed(root, env, platform);
+async function gc(root: string, env: NodeJS.ProcessEnv, run: RunCommand, platform: NodeJS.Platform, pid: number, stdout: (s: string) => void, stderr: (s: string) => void): Promise<number> {
+	const { current, previous, problems, releases } = installed(root, env, platform);
+	if (problems.length) { stderr(`roundhouse install gc: refused: ${problems.join("; ")}; ${FIX_POINTER}; nothing removed`); return 1; }
 	const used = (await inUse(root, run, platform, pid)) ?? {};
+	const pinned = join(ompAgentDir(env), "prompts/roundhouse"), prompt = join(PROMPTS, `${SESSION_PROMPT}.md`);
 	for (const v of releases) {
 		if (v === current || v === previous) { stdout(`kept ${v} (${v === current ? "current" : "previous"})`); continue; }
 		if (used[v]) { stdout(`kept ${v} (running: pid ${used[v].join(", ")})`); continue; }
-		rmSync(join(root, "releases", v), { recursive: true, force: true });
+		const dir = join(root, "releases", v), why = notOwned(dir, v);
+		if (why) { stdout(`kept ${v} (${why})`); continue; }
+		// Its pinned session prompt (src/integrations/omp-harness.ts) links into it by the release's real path: that exact
+		// link goes with it; any other link there, dangling or not, is someone else's.
+		const ours = [join(dir, prompt), join(realpathSync(dir), prompt)];
+		rmSync(dir, { recursive: true, force: true });
 		stdout(`removed ${v}`);
+		const link = join(pinned, `${SESSION_PROMPT}@${v}.md`);
+		let to: string | null = null;
+		try { to = readlinkSync(link); } catch {}
+		if (to !== null && ours.includes(to)) rmSync(link);
 	}
-	// A removed release's pinned session prompt (src/integrations/omp-harness.ts) dangles: it goes too.
-	const pinned = join(ompAgentDir(env), "prompts/roundhouse");
-	try {
-		for (const n of readdirSync(pinned)) if (n.startsWith(`${SESSION_PROMPT}@`) && lstatSync(join(pinned, n)).isSymbolicLink() && !existsSync(join(pinned, n))) rmSync(join(pinned, n));
-	} catch {}
 	return 0;
 }

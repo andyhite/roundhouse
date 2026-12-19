@@ -5,12 +5,12 @@
 // test/integration/release.test.js installs real built releases.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runCommand } from "../../../src/runtime/command.ts";
 import { artifactName, installRoot, launcherText, platformId, sha256File } from "../../../src/release/release.ts";
-import { main } from "../../../src/release/install.ts";
+import { main, point, pointer } from "../../../src/release/install.ts";
 
 const keys = generateKeyPairSync("ed25519");
 const trusted = [keys.publicKey.export({ type: "spki", format: "pem" }).toString()];
@@ -168,5 +168,114 @@ describe("roundhouse install's activation: the launcher is in place before curre
 		expect(code).toBe(1);
 		expect(err.join("\n")).toContain(`holds % or ", which a .cmd launcher can't quote; nothing changed`);
 		expect([calls, existsSync(installRoot(winEnv, "win32")), readdirSync(T).filter((n) => n.includes("%"))]).toEqual([[], false, []]);
+	});
+});
+
+// install gc on the same throwaway installations: ps is answered in-process (ps: its output, or null for a failed ps).
+async function gc(ps = "") {
+	const out = [], err = [];
+	const run = (argv) => Promise.resolve(argv[0] === "ps" && ps !== null ? { code: 0, out: ps, err: "" } : { code: 1, out: "", err: "no" });
+	const code = await main({ argv: ["install", "gc"], cwd: T, env, run, trusted, stdout: (s) => out.push(s), stderr: (s) => err.push(s) });
+	return { code, out: out.join("\n"), err: err.join("\n") };
+}
+const prompts = () => join(H, ".omp/agent/prompts/roundhouse");
+// The link the omp harness makes for release v's sessions: into the release's real path.
+const ownPrompt = (v) => join(realpathSync(join(root, "releases", v)), "omp/prompts/roundhouse-next.md");
+function promptLink(name, to) { mkdirSync(prompts(), { recursive: true }); symlinkSync(to, join(prompts(), name)); }
+async function installAll(...vs) { for (const v of vs) expect(await install(await release(v))).toMatchObject({ code: 0, err: "" }); }
+
+describe("roundhouse install gc", () => {
+	test("removes owned unused releases and only their own prompt links, keeping current, previous, running ones and foreign links", async () => {
+		await installAll("1.0.0", "1.0.1", "1.0.2", "1.0.3");
+		promptLink("roundhouse-next@1.0.0.md", ownPrompt("1.0.0"));
+		promptLink("roundhouse-next@1.0.2.md", ownPrompt("1.0.2"));
+		promptLink("roundhouse-next@custom.md", join(T, "gone.md")); // dangling, someone's own
+		promptLink("roundhouse-next@0.9.0.md", join(T, "elsewhere/releases/0.9.0/omp/prompts/roundhouse-next.md")); // dangling, no release of this root
+		writeFileSync(join(prompts(), "notes.md"), "mine");
+		const ps = `  4242 ${realpathSync(join(root, "releases"))}/1.0.1/runtime/bun ${realpathSync(join(root, "releases"))}/1.0.1/bin/roundhouse daemon\n`;
+		expect(await gc(ps)).toEqual({ code: 0, err: "", out: ["removed 1.0.0", "kept 1.0.1 (running: pid 4242)", "kept 1.0.2 (previous)", "kept 1.0.3 (current)"].join("\n") });
+		expect(readdirSync(join(root, "releases")).sort()).toEqual(["1.0.1", "1.0.2", "1.0.3"]);
+		expect(readdirSync(prompts()).sort()).toEqual(["notes.md", "roundhouse-next@0.9.0.md", "roundhouse-next@1.0.2.md", "roundhouse-next@custom.md"]);
+		// The running one goes once nothing runs it; its prompt link (none here) and the others stay as they were.
+		expect((await gc("")).out).toBe(["removed 1.0.1", "kept 1.0.2 (previous)", "kept 1.0.3 (current)"].join("\n"));
+		expect(readFileSync(join(prompts(), "notes.md"), "utf8")).toBe("mine");
+	});
+
+	test("keeps version-shaped folders, links and files install didn't write, with what they hold and links into them", async () => {
+		await installAll("1.0.0", "1.0.1", "1.0.2");
+		const rel = (v) => join(root, "releases", v);
+		mkdirSync(rel("2.0.0"));
+		writeFileSync(join(rel("2.0.0"), "sentinel"), "keep me");
+		mkdirSync(rel("2.0.1"));
+		writeFileSync(join(rel("2.0.1"), "RELEASE.json"), JSON.stringify({ version: "2.0.1", platform: platformId(), bun: "1.0.0" })); // no digest: not promoted by install
+		mkdirSync(join(T, "elsewhere"));
+		writeFileSync(join(T, "elsewhere/sentinel"), "keep me too");
+		symlinkSync(join(T, "elsewhere"), rel("2.0.2"));
+		writeFileSync(rel("2.0.3"), "a file");
+		promptLink("roundhouse-next@2.0.0.md", ownPrompt("2.0.0"));
+		// A failed ps leaves running releases unknown: nothing goes.
+		expect(await gc(null)).toMatchObject({ code: 1, err: expect.stringContaining("ps failed") });
+		expect(readdirSync(join(root, "releases")).sort()).toEqual(["1.0.0", "1.0.1", "1.0.2", "2.0.0", "2.0.1", "2.0.2", "2.0.3"]);
+		const r = await gc();
+		expect(r.code).toBe(0);
+		expect(r.out.split("\n")).toEqual(["removed 1.0.0", "kept 1.0.1 (previous)", "kept 1.0.2 (current)",
+			"kept 2.0.0 (no RELEASE.json install wrote for 2.0.0, not a release roundhouse install wrote)",
+			"kept 2.0.1 (no RELEASE.json install wrote for 2.0.1, not a release roundhouse install wrote)",
+			"kept 2.0.2 (a symlink, not a release roundhouse install wrote)", "kept 2.0.3 (not a folder, not a release roundhouse install wrote)"]);
+		expect([readFileSync(join(rel("2.0.0"), "sentinel"), "utf8"), readFileSync(join(T, "elsewhere/sentinel"), "utf8"), readlinkSync(rel("2.0.2")), readFileSync(rel("2.0.3"), "utf8")]).toEqual(["keep me", "keep me too", join(T, "elsewhere"), "a file"]);
+		expect(readlinkSync(join(prompts(), "roundhouse-next@2.0.0.md"))).toBe(ownPrompt("2.0.0"));
+	});
+
+	const broken = [
+		["current", "a folder", (p) => mkdirSync(p), "isn't a symlink"],
+		["current", "an absolute link", (p) => symlinkSync(join(root, "releases/1.0.2"), p), "not releases/<version>"],
+		["current", "a link outside releases/", (p) => symlinkSync("releases/../x", p), "not releases/<version>"],
+		["current", "a link to a release that isn't installed", (p) => symlinkSync("releases/9.9.9", p), "which isn't installed"],
+		["previous", "a file", (p) => writeFileSync(p, "1.0.1"), "isn't a symlink"],
+		["previous", "a dangling link elsewhere", (p) => symlinkSync(join(T, "gone"), p), "not releases/<version>"],
+	];
+	for (const [name, what, put, says] of broken) test(`refuses, removing nothing, while ${name} is ${what}; fixed, gc goes through`, async () => {
+		await installAll("1.0.0", "1.0.1", "1.0.2");
+		promptLink("roundhouse-next@1.0.0.md", ownPrompt("1.0.0"));
+		const p = join(root, name);
+		rmSync(p);
+		put(p);
+		const extra = [join(root, "current"), join(root, "previous"), join(prompts(), "roundhouse-next@1.0.0.md")];
+		const before = snapshot(extra);
+		const r = await gc();
+		expect(r).toMatchObject({ code: 1, out: "" });
+		expect(r.err).toContain(`roundhouse install gc: refused: ${p} `);
+		expect(r.err).toContain(says);
+		expect(r.err).toEndWith("nothing removed");
+		expect(snapshot(extra)).toEqual(before);
+		expect(before.releases).toEqual(["1.0.0", "1.0.1", "1.0.2"]);
+		const status = [];
+		expect(await main({ argv: ["install", "status"], cwd: T, env, run: () => Promise.resolve({ code: 0, out: "", err: "" }), stdout: (s) => status.push(s), stderr: () => {} })).toBe(0);
+		expect(status.join("\n")).toContain(`problem: ${p} `);
+		// install refuses on a current it can't read the same way, before changing anything.
+		if (name === "current" && !what.includes("isn't installed")) {
+			expect(await install(await release("1.0.3"))).toMatchObject({ code: 1, err: expect.stringContaining(`refused: ${p} `) });
+			expect(snapshot(extra)).toEqual(before);
+		}
+		// The documented recovery: point it at an installed release, and gc goes through.
+		rmSync(p, { recursive: true, force: true });
+		point(root, name, name === "current" ? "1.0.2" : "1.0.1", process.platform);
+		expect(await gc()).toEqual({ code: 0, err: "", out: ["removed 1.0.0", "kept 1.0.1 (previous)", "kept 1.0.2 (current)"].join("\n") });
+		expect(existsSync(join(prompts(), "roundhouse-next@1.0.0.md"))).toBe(false);
+	});
+
+	test("pointer: none, a version, or an error for an unreadable or malformed pointer file (Windows)", () => {
+		mkdirSync(root, { recursive: true });
+		const file = join(root, "current.txt");
+		expect(pointer(root, "current", "win32")).toBeNull();
+		writeFileSync(file, "1.0.0\r\n");
+		expect(pointer(root, "current", "win32")).toBe("1.0.0");
+		writeFileSync(file, "..\\elsewhere");
+		expect(pointer(root, "current", "win32")).toEqual({ error: expect.stringContaining("not releases/<version>") });
+		if (process.getuid?.() !== 0) {
+			writeFileSync(file, "1.0.0");
+			chmodSync(file, 0);
+			try { expect(pointer(root, "current", "win32")).toEqual({ error: expect.stringContaining("can't be read") }); } finally { chmodSync(file, 0o644); }
+		}
 	});
 });
