@@ -40,7 +40,7 @@ export interface All {
 }
 export interface OverviewHead { meta: string; error: string | null; updated: string; stale: boolean }
 export interface Overview { title: string; head: OverviewHead; all: All; totals: Totals; failing: { name: string; why: string }[]; startFailed: string[] }
-export interface ActivityRow { id: string; dir: string; project: string; issue: string | null; icon: string; tone: string; event: string; detail: string; age: string; day: string }
+export interface ActivityRow { id: string; dir: string; project: string; issue: string | null; icon: string; tone: string; event: string; detail: string; age: string; day: string; at: number | null }
 // What the dashboard's shell holds (shellOf): the projects' rows, the Needs you rows, the activity and what each list left out.
 export interface ShellChoice { act: string; label: string; what: string; danger: boolean; count?: number }
 export interface ShellButton { act: string; label: string; variant: string; confirm?: { head: string; lead: string; choices: ShellChoice[] } }
@@ -200,11 +200,12 @@ export function shellSessionOf({ dir, ...x }: SideRow, live: SessionLive | undef
 // The newest-first timeline across the projects' feeds (feed: [{ at, row }] sorted newest first, feedOf's; label: a dir's
 // scope label; now) as shell.activity's rows: { id (`${dir}\n${row key}`), dir, project, issue (id or null), icon, tone (the
 // kind's), event (the kind's words, else the row's text), detail (the issue's title when the row names one and event used
-// the words (else the row's own text then), else the row's detail, else ""), age ("2m", "3h", "2d"; "" undated), day (Today, Yesterday or a date) }.
+// the words (else the row's own text then), else the row's detail, else ""), age ("2m", "3h", "2d"; "" undated), day (Today, Yesterday or a date),
+// at (its time in ms, null undated: what a client merging several projects' rows orders them by) }.
 export const activityOf = (feed: FeedItem[], label: (dir: string) => string, now: number): ActivityRow[] => feed.map(({ at, row: r }) => {
 	const k = FEED_KIND[r.kind];
 	return { id: `${r.dir}\n${r.key}`, dir: r.dir, project: label(r.dir), issue: r.issue, icon: k.icon, tone: k.tone, event: k.words || r.text,
-		detail: k.words ? (r.issue && r.title ? r.title : r.text) : r.detail ?? "", age: short(now, at), day: r.day };
+		detail: k.words ? (r.issue && r.title ? r.title : r.text) : r.detail ?? "", age: short(now, at), day: r.day, at: Number.isFinite(at) ? at : null };
 });
 
 // The figures across every project (facts: repoFacts' for each repo, sections: sectionOf's, in order; counted: the

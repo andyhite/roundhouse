@@ -1,18 +1,22 @@
 // What the terminal views remember between frames, apart from the tree OpenTUI draws: the pages open (Dashboard, then a
 // Project opened from it; or a Project alone, launched directly), and on each page its focused region and the selected
-// row of every region. A selection is kept by key (a project's id, an issue's id), so a list that changes under it keeps
-// the same row, and by place, so a row that disappears hands the selection to its neighbour. Back pops a page and the
-// page under it comes back as it was left: the focus history is the page stack. A resize keeps all of it; only which
-// regions the width shows changes. Pure: the app (./app.ts) feeds it keys and the current rows' keys.
+// row of every region (the Dashboard's sort and folded projects too), plus the one Dashboard dialog open, if any. A
+// selection is kept by key (a project's id, an issue's id), so a list that changes under it keeps the same row, and by
+// place, so a row that disappears hands the selection to its neighbour. Back pops a page and the page under it comes
+// back as it was left: the focus history is the page stack. A resize keeps all of it; only which regions the width
+// shows changes. Pure: the app (./app.ts) feeds it keys and the current rows' keys, and sends the loop action a
+// Dashboard key asks for (./actions.ts).
 // A Project page also keeps its browser (./browser.ts: layout, View options, search, folds, Graph level), the inspector's
 // tab and opened items, the one dialog open over it, and a Graph link being chosen. Edits are never made here: a key
 // that submits returns an effect for the app to run (`roundhouse issue …`, ./ops.ts), and its answer comes back through
 // settled(). Drafts (a comment and the comment it replies to) are kept per project and issue on the Nav, across
 // selection changes, pages, dialogs closed and refusals, until a post succeeds.
 import { browse0, groupsFor, LAYOUTS, SORTS, CLOSED, type Browse, type ViewOpts } from "./browser.ts";
+import { SORTS as COLUMNS, addDialog, findDialog, type Dialog as DashDialog, type Op, type Sort } from "./dashboard.ts";
 import { TABS, type PubField, type Tab } from "./inspector.ts";
+import { oneLine } from "./text.ts";
 
-export type Region = "projects" | "needs" | "issues" | "detail";
+export type Region = "projects" | "needs" | "activity" | "issues" | "detail";
 export interface Pick { key: string; at: number }
 interface Common { region: Region; sel: Partial<Record<Region, Pick>> }
 // A dialog over a Project page. busy: its edit is running (keys wait); error: why the last one was refused (kept draft).
@@ -27,9 +31,11 @@ export interface ProjectPage extends Common {
 	kind: "project"; id: string; inspector: boolean;
 	browse: Browse; find: boolean; tab: Tab; expanded: string[]; linking: string | null; dialog: Dialog | null; notice: string | null;
 }
-export type Page = (Common & { kind: "dashboard" }) | ProjectPage;
+export type DashboardPage = Common & { kind: "dashboard"; sort: Sort; folded: string[] };
+export type Page = DashboardPage | ProjectPage;
 export interface Draft { text: string; reply: string | null }
-export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draft> } // pages never empty
+// dialog: the Dashboard's one dialog (./dashboard.ts: a project's actions, All loops, Add, Set up, Find)
+export interface Nav { pages: Page[]; help: boolean; drafts: Record<string, Draft>; dialog: DashDialog | null } // pages never empty
 
 // S04's width classes, recomputed on every resize, and the floor below which no layout is drawn.
 export type Width = "wide" | "mid" | "narrow";
@@ -37,12 +43,12 @@ export const widthOf = (cols: number): Width => (cols >= 120 ? "wide" : cols >= 
 export const FLOOR = { cols: 80, rows: 24 };
 export const fits = (cols: number, rows: number) => cols >= FLOOR.cols && rows >= FLOOR.rows;
 
-export const dashboard = (): Page => ({ kind: "dashboard", region: "projects", sel: {} });
+export const dashboard = (): Page => ({ kind: "dashboard", region: "projects", sel: {}, sort: { col: "order", desc: false }, folded: [] });
 export const project = (id: string, issue: string | null = null): ProjectPage => ({
 	kind: "project", id, inspector: false, region: "issues", sel: issue ? { issues: { key: issue, at: 0 } } : {},
 	browse: browse0(), find: false, tab: "issue", expanded: [], linking: null, dialog: null, notice: null,
 });
-export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {} });
+export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null });
 export const top = (nav: Nav): Page => nav.pages[nav.pages.length - 1];
 export const draftKey = (projectId: string, issue: string) => `${projectId}\t${issue}`;
 export const draftOf = (nav: Nav, projectId: string, issue: string): Draft => nav.drafts[draftKey(projectId, issue)] ?? { text: "", reply: null };
@@ -51,7 +57,7 @@ export const draftOf = (nav: Nav, projectId: string, issue: string): Draft => na
 // narrower, and in Board and Graph (which take the whole width), the list shows alone and Enter opens the inspector as a page.
 export const beside = (page: ProjectPage, width: Width) => width !== "narrow" && (page.browse.opts.layout === "tree" || page.browse.opts.layout === "list");
 export function regions(page: Page, width: Width): Region[] {
-	if (page.kind === "dashboard") return ["projects", "needs"];
+	if (page.kind === "dashboard") return ["projects", "needs", "activity"];
 	return beside(page, width) ? ["issues", "detail"] : page.inspector ? ["detail"] : ["issues"];
 }
 export function focus(page: Page, width: Width): Region {
@@ -91,6 +97,10 @@ export interface Ctx {
 	keys: (region: Region) => string[]; // the rows a region shows now, in order
 	open: (region: Region, key: string) => { id: string; issue: string | null } | null; // the Project a Dashboard row opens
 	project?: ProjectCtx;
+	menu?: (key: string) => DashDialog | null; // the actions of the project a Dashboard row belongs to
+	all?: () => DashDialog; // All loops (allDialog over the views now)
+	move?: (key: string, delta: number) => Op | string; // reorder a project row: the op, or why not
+	finds?: (text: string) => { id: string; issue: string | null }[]; // Find's results, in order: what each opens
 }
 // An edit the app runs for a Project page (./ops.ts), whose answer it hands back to settled().
 export type Effect =
@@ -99,9 +109,10 @@ export type Effect =
 	| { kind: "link"; project: string; op: "add" | "rm"; blocker: string; dependent: string }
 	| { kind: "pub"; project: string; issue: string; rev: string; draft: Record<string, string> }
 	| { kind: "labels"; project: string };
-// quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an edit to run.
+// quit: leave the app; scroll: how to move the focused inspector's viewport (the app bounds it); effect: an issue edit to
+// run; op: a loop action to send (./actions.ts); notice: a line to show.
 export type Scroll = { lines: number } | { pages: number } | "start" | "end";
-export interface Outcome { nav: Nav; quit?: true; scroll?: Scroll; effect?: Effect }
+export interface Outcome { nav: Nav; quit?: true; scroll?: Scroll; effect?: Effect; op?: Op; notice?: string }
 
 const MOVES: Record<string, number> = { down: 1, j: 1, up: -1, k: -1, pagedown: 10, pageup: -10, end: Infinity, home: -Infinity };
 const scrollOf = (step: number): Scroll => (step === Infinity ? "end" : step === -Infinity ? "start" : Math.abs(step) === 1 ? { lines: step } : { pages: Math.sign(step) });
@@ -118,10 +129,46 @@ const line = (s: string) => s.replace(/\r\n?|\n/g, " "); // a single-line field:
 const clamp = (n: number, len: number) => Math.max(0, Math.min(len - 1, n));
 const cycle = <T>(list: readonly T[], at: T, by: number): T => list[(list.indexOf(at) + by + list.length) % list.length] ?? at;
 
+// A Dashboard dialog's keys: choices move and pick (a disabled one says why), an input takes text (a paste's line breaks
+// become spaces: a field is one line); Esc closes either.
+function inDialog(nav: Nav, d: DashDialog, key: Key, ctx: Ctx): Outcome {
+	const set = (x: DashDialog | null): Nav => ({ ...nav, dialog: x });
+	if (key.name === "escape") return { nav: set(null) };
+	const step = key.name === "down" || key.name === "tab" ? 1 : key.name === "up" ? -1 : 0;
+	if (d.kind === "choices") {
+		if (step) return { nav: set({ ...d, at: (d.at + step + d.choices.length) % d.choices.length }) };
+		if (key.name === "j" || key.name === "k") return { nav: set({ ...d, at: (d.at + (key.name === "j" ? 1 : -1) + d.choices.length) % d.choices.length }) };
+		if (key.name !== "return") return { nav };
+		const c = d.choices[d.at];
+		if (!c) return { nav };
+		if (!c.enabled) return { nav, notice: `${c.label}: ${c.why ?? "not available now"}` };
+		return c.next ? { nav: set(c.next) } : { nav: set(null), ...(c.op ? { op: c.op } : {}) };
+	}
+	if (d.purpose === "find" && step) {
+		const n = ctx.finds?.(d.text).length ?? 0;
+		return { nav: set({ ...d, at: n ? Math.max(0, Math.min(n - 1, d.at + step)) : 0 }) };
+	}
+	if (key.name === "backspace") return { nav: set({ ...d, text: [...d.text].slice(0, -1).join(""), at: 0 }) };
+	if (key.name === "return") {
+		const text = d.text.trim();
+		if (d.purpose === "find") {
+			const hit = ctx.finds?.(d.text)[d.at];
+			if (!hit) return { nav };
+			return { nav: { ...nav, dialog: null, pages: [...nav.pages, project(hit.id, hit.issue)] } };
+		}
+		if (!text) return { nav, notice: d.purpose === "add" ? "Type a checkout's folder first." : "Type the check command first." };
+		if (d.purpose === "add") return { nav: set(null), op: { kind: "add", path: text } };
+		return d.setup ? { nav: set(null), op: { kind: "setup", ...d.setup, check: text } } : { nav };
+	}
+	const text = typed(key);
+	return text !== null ? { nav: set({ ...d, text: d.text + oneLine(text), at: 0 }) } : { nav };
+}
+
 export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	const page = top(nav), region = focus(page, ctx.width);
 	const put = (p: Page): Nav => ({ ...nav, pages: [...nav.pages.slice(0, -1), p] });
 	if (key.ctrl && key.name === "c") return { nav, quit: true };
+	if (nav.dialog) return inDialog(nav, nav.dialog, key, ctx);
 	if (page.kind === "project" && ctx.project && (page.dialog || page.find)) return projectModal(nav, page, key, ctx.project, put);
 	if (key.name === "q") return { nav, quit: true };
 	if (key.sequence === "?") return { nav: { ...nav, help: !nav.help } };
@@ -156,6 +203,30 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 	if (key.name === "escape" || key.name === "backspace") {
 		if (page.kind === "project" && (page.inspector || region === "detail")) return { nav: put({ ...page, inspector: false, region: "issues" }) };
 		if (nav.pages.length > 1) return { nav: { ...nav, pages: nav.pages.slice(0, -1) } };
+		return { nav };
+	}
+	if (page.kind !== "dashboard" || key.name === "paste") return { nav };
+	// The Dashboard's own keys.
+	const ch = key.sequence ?? "";
+	if (ch === "A") return ctx.all ? { nav: { ...nav, dialog: ctx.all() } } : { nav };
+	if (ch === "n" || ch === "+") return { nav: { ...nav, dialog: addDialog() } };
+	if (ch === "/") return { nav: { ...nav, dialog: findDialog() } };
+	if (ch === "s" || ch === "S") {
+		const col = ch === "s" ? COLUMNS[(COLUMNS.indexOf(page.sort.col) + 1) % COLUMNS.length] : page.sort.col;
+		return { nav: put({ ...page, sort: { col, desc: ch === "S" ? !page.sort.desc : false } }), notice: `Sorted by ${col}${ch === "S" && !page.sort.desc ? ", descending" : ""}` };
+	}
+	if (region !== "projects") return { nav };
+	const keys = ctx.keys("projects"), row = keys[selected(page, "projects", keys)];
+	if (row === undefined) return { nav };
+	const id = row.split("\t")[0] ?? row;
+	if (ch === "a" || ch === "m") { const d = ctx.menu?.(row); return d ? { nav: { ...nav, dialog: d } } : { nav }; }
+	if (key.name === "space" || ch === " ") {
+		const folded = page.folded.includes(id) ? page.folded.filter((x) => x !== id) : [...page.folded, id];
+		return { nav: put({ ...page, folded, sel: { ...page.sel, projects: { key: id, at: keys.indexOf(id) } } }) };
+	}
+	if ((ch === "[" || ch === "]") && ctx.move) {
+		const out = ctx.move(row, ch === "[" ? -1 : 1);
+		return typeof out === "string" ? { nav, notice: `Can't move it: ${out}` } : { nav, op: out };
 	}
 	return { nav };
 }

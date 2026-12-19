@@ -1,0 +1,90 @@
+// What the Dashboard's dialogs send (./dashboard.ts Op), each through the daemon every client uses, on a writer
+// connection of its own that closes after it, so its outcome reaches every open client as their views change:
+// - act: views.act with the basis the dialog showed (a view that changed since is refused stale, nothing done);
+// - bulk: the same, once per previewed project, in order; one refused leaves the others acted on, and each is reported;
+// - move, remove, add: projects.move/remove/add with the registry's revision (a list changed meanwhile is refused);
+//   a move whose list no longer has the order it was decided on is refused here, never moved to another place;
+// - preview: a start's dry run (`roundhouse --dry-run --json` in its checkout), then the confirm that starts it;
+// - setup: `roundhouse projects setup <dir> --check … --project …`, what Tern's Set up runs.
+// Each answers the lines to show: a notice, or a dialog (the preview, a bulk's per-project results).
+import { DaemonError, type Connection } from "../../src/daemon/client.ts";
+import type { RunCommand } from "../../src/runtime/command.ts";
+import { isRecord } from "../../src/runtime/files.ts";
+import type { ProjectView } from "../../src/views/model.ts";
+import { startDialog, type Dialog, type Op } from "./dashboard.ts";
+
+export interface OpsDeps {
+	write: () => Promise<Connection>; // a writer connection to the daemon
+	run: RunCommand;
+	roundhouse: string[]; // the argv that runs this roundhouse
+	view: (id: string) => ProjectView | null; // the Dashboard's view of a project now
+}
+export type Done = { notice: string } | { dialog: Dialog };
+
+const why = (e: unknown) => (e instanceof DaemonError ? `${e.message}${e.next ? `. ${e.next}` : ""}` : e instanceof Error ? e.message : String(e));
+const PAST: Record<string, string> = { start: "started", pause: "paused", resume: "resumed", drain: "draining", detach: "stopped now", restart: "restarted" };
+
+async function on<T>(deps: OpsDeps, fn: (c: Connection) => Promise<T>): Promise<T> {
+	const c = await deps.write();
+	try { return await fn(c); } finally { c.close(); }
+}
+const revision = async (c: Connection): Promise<{ revision: number; order: string[] }> => {
+	const l = await c.call("projects.list");
+	if (!isRecord(l) || typeof l.revision !== "number" || !Array.isArray(l.projects)) throw new Error("the daemon's projects.list answer isn't one");
+	return { revision: l.revision, order: l.projects.map((p) => (isRecord(p) && typeof p.id === "string" ? p.id : "")) };
+};
+
+export async function runOp(op: Op, deps: OpsDeps): Promise<Done> {
+	try {
+		switch (op.kind) {
+			case "act": {
+				await on(deps, (c) => c.call("views.act", { id: op.target.id, action: op.action, basis: op.target.basis }));
+				return { notice: `${op.target.name}: ${PAST[op.action]}.` };
+			}
+			case "bulk": {
+				const lines = await on(deps, async (c) => {
+					const out: string[] = [];
+					for (const t of op.targets) {
+						try { await c.call("views.act", { id: t.id, action: op.action, basis: t.basis }); out.push(`${t.name}: ${PAST[op.action]}`); }
+						catch (e) { out.push(`${t.name}: not ${PAST[op.action]}: ${why(e)}`); }
+					}
+					return out;
+				});
+				return { dialog: { kind: "choices", title: `${op.label}: results`, lines, at: 0, choices: [{ label: "Close", enabled: true, why: null }] } };
+			}
+			case "move": {
+				await on(deps, async (c) => {
+					const l = await revision(c);
+					if (l.order.join() !== op.order.join()) throw new Error("the list changed since it was shown: look again, then move it");
+					await c.call("projects.move", { id: op.id, to: op.to, revision: l.revision });
+				});
+				return { notice: `Moved ${op.name} to place ${op.to + 1}.` };
+			}
+			case "remove": {
+				await on(deps, async (c) => c.call("projects.remove", { id: op.id, revision: (await revision(c)).revision }));
+				return { notice: `Removed ${op.name} from the list. Its history stays.` };
+			}
+			case "add": {
+				const r = await on(deps, async (c) => c.call("projects.add", { path: op.path, revision: (await revision(c)).revision }));
+				const m = isRecord(r) && isRecord(r.member) ? r.member : null;
+				return { notice: isRecord(r) && r.added === false ? `${op.path} is already listed.` : `Added ${typeof m?.id === "string" ? m.id.slice(0, 8) : op.path}. No loop was started.` };
+			}
+			case "preview": {
+				const v = deps.view(op.id);
+				if (!v) return { notice: "That project is no longer listed." };
+				if (!v.settings.path) return { dialog: startDialog(v, null, "its checkout is missing") };
+				const r = await deps.run([...deps.roundhouse, "--dry-run", "--json", "--slots", String(v.settings.slots ?? 2)], { cwd: v.settings.path, timeout: 30_000 });
+				let dry: unknown = null;
+				try { dry = JSON.parse(r.out); } catch { /* not JSON: said below */ }
+				const now = deps.view(op.id) ?? v; // the basis is the view's when the preview is shown
+				return { dialog: startDialog(now, dry, dry === null ? (r.err || r.out || `exit ${r.code}`).split("\n")[0] ?? null : null) };
+			}
+			case "setup": {
+				const r = await deps.run([...deps.roundhouse, "projects", "setup", op.dir, "--check", op.check, "--project", op.project], { timeout: 120_000 });
+				return r.code === 0 ? { notice: `${op.name} is set up.` } : { notice: `Set up ${op.name} failed: ${(r.err || r.out).split("\n")[0]}` };
+			}
+		}
+	} catch (e) {
+		return { notice: `Not done: ${why(e)}` };
+	}
+}

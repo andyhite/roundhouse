@@ -10,7 +10,7 @@ const keys = (nav, names, c = ctx()) => names.reduce((n, name) => press(n, typeo
 
 describe("terminal view navigation", () => {
 	test("Back from a Project returns to the Dashboard as it was left: the selected row and the focused region", () => {
-		let nav = keys(start(dashboard()), ["down", "tab", "tab"]);
+		let nav = keys(start(dashboard()), ["down", "tab", "tab", "tab"]);
 		expect([selected(top(nav), "projects", rows.projects), focus(top(nav), "wide")]).toEqual([1, "projects"]);
 		nav = keys(nav, ["return"]);
 		expect(top(nav)).toMatchObject({ kind: "project", id: "b" });

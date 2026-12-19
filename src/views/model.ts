@@ -1,8 +1,9 @@
 // The shared Dashboard and Project views every client draws (docs/standalone/README.md#local-api): one ProjectView per
 // registered project, composed from what already decides each part, so no client keeps a second model:
-// - summary (the Dashboard's project row), needs (its Needs you rows), issues (the Project's issues, queue, Runs and
-//   capacity boost) and decisions (the Project's Needs you inbox, with each question's answer controls) are towerView's
-//   shell, shellIssues and shellNeeds (src/tower/tower-view.ts) for the project's read alone;
+// - summary (the Dashboard's project row), needs (its Needs you rows), activity (its Activity rows, newest first), find
+//   (what Find picks from: the project, its sessions, queued and held issues), issues (the Project's issues, queue, Runs
+//   and capacity boost) and decisions (the Project's Needs you inbox, with each question's answer controls) are
+//   towerView's shell, find, shellIssues and shellNeeds (src/tower/tower-view.ts) for the project's read alone;
 // - settings are the registry member (src/projects/registry.ts), loop the supervisor's desired and observed state;
 // - actions are the loop actions with whether each is enabled now and why not, decided here (actionsOf), once for every
 //   client, each with its basis; receipts are the outcomes of the last actions taken through a view.
@@ -20,7 +21,8 @@ import type { Repo } from "../tower/facts.ts";
 import type { ShellIssues } from "../tower/issues.ts";
 import { issuesKey } from "../tower/issues.ts";
 import type { ShellNeeds } from "../tower/needs.ts";
-import type { ShellNeedRow, ShellProject } from "../tower/overview.ts";
+import type { ActivityRow, ShellNeedRow, ShellProject } from "../tower/overview.ts";
+import type { FindRow } from "../tower/window.ts";
 import { towerView } from "../tower/tower-view.ts";
 
 export const ACTIONS = ["start", "pause", "resume", "drain", "detach", "restart"] as const;
@@ -39,7 +41,7 @@ export interface ProjectView {
 	// restart: the running loop started with other settings than the project has now (status settingsChanged): a restart applies them
 	settings: { name: string; path: string | null; order: number; slots: number | null; host: string | null; location: string; restart: boolean };
 	loop: Loop; actions: Record<Action, ActionState>; receipts: Receipt[];
-	summary: ShellProject | null; needs: ShellNeedRow[];
+	summary: ShellProject | null; needs: ShellNeedRow[]; activity: ActivityRow[]; find: FindRow[];
 	issues?: ShellIssues | null; decisions?: ShellNeeds | null; // the Project scope's alone
 }
 
@@ -113,7 +115,7 @@ export function projectView(f: Facts, revision: number, now: number, home: strin
 		id: m.id, revision, at: now, state, problem,
 		settings: { name: m.shown, path: m.path, order: f.order, slots: m.slots, host: m.host, location: m.status, restart: isRecord(repo?.status) && repo.status.settingsChanged === true },
 		loop, actions: withBasis(f, actionsOf(loop, { ok: located, why: m.why })), receipts: f.receipts,
-		summary: t?.shell.projects[0] ?? null, needs: t?.shell.needs ?? [],
+		summary: t?.shell.projects[0] ?? null, needs: t?.shell.needs ?? [], activity: t?.shell.activity ?? [], find: t?.find ?? [],
 		issues: repo && t ? t.shellIssues[issuesKey(repo.dir)] ?? null : null, decisions: t?.shellNeeds ?? null,
 	};
 }

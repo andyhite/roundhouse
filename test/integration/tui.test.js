@@ -1,16 +1,20 @@
 // The terminal views (`roundhouse dashboard`, `roundhouse project [PROJECT]`, apps/tui) driven as a person drives them:
 // bin/roundhouse in a real PTY (test/support/pty.js) against a daemon in this process (src/daemon/server.ts serving
-// src/views/service.ts) in a temp HOME, its registry, loops and repo reads fakes. What navigation decides is in
-// test/apps/tui/state.test.js; here: what only the real process shows (the first key after the first frame, the
-// terminal restored on every way out, refusals on the normal screen, no loop action sent by quitting).
+// src/views/service.ts) in a temp HOME, its registry, loops and repo reads fakes. What navigation and the Dashboard
+// decide is in test/apps/tui/; here: what only the real process shows (the first key after the first frame, the
+// terminal restored on every way out, refusals on the normal screen, no loop action sent by quitting, the Dashboard's
+// states and widths, its actions reaching the daemon and showing in a second client, no desktop notifier).
+// TUI_EVIDENCE=<dir> keeps the Dashboard's screens there.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startDaemon } from "../../src/daemon/server.ts";
 import { issueTree } from "../../src/tower/issues.ts";
 import { makeViews } from "../../src/views/service.ts";
 import { ballastRepo } from "../support/graph-fixture.js";
+import { BAD_MODEL, world as dashWorld } from "../support/dashboard-fixture.js";
 import { runCommand } from "../../src/runtime/command.ts";
+import { TOOL, toolVersion } from "../../src/runtime/tool-root.ts";
 import { KEY, pty } from "../support/pty.js";
 
 const BIN = join(import.meta.dir, "../../bin/roundhouse");
@@ -53,21 +57,22 @@ async function world() {
 	return { env, acts, open, down: () => stop(), replace: async () => { await stop(); stop = await serve("bbbbbbbb-0000-4000-8000-000000000002"); } };
 }
 const restored = (t) => expect(t.modes()).toEqual({ buffer: "normal", mouse: "none", bracketedPaste: false, cursorHidden: false, cooked: true });
-// The focused region's selected row, its first words without the Tree's fold glyph (a focused region's title is marked ▌ too, and isn't a row).
-const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector|Projects|Needs you)/.test(l))?.split("▌")[1]?.replace(/^[\s▾▸◫]+/, "").slice(0, 28).trim() ?? "";
+// The focused region's selected row, its first words without a fold glyph (a focused region's title is marked ▌ too, and isn't a row).
+const chosen = (t) => t.screen().split("\n").find((l) => l.includes("▌") && !/▌(Tree|List|Board|Graph|Inspector|Projects|Needs you|Activity)/.test(l))?.split("▌")[1]?.replace(/^[\s▾▸◫]+/, "").slice(0, 28).trim() ?? "";
 
 describe("roundhouse dashboard and project in a terminal", () => {
 	test("Dashboard → Project → Back keeps the selection; resize, the floor and the keys; q quits and stops nothing", async () => {
 		const w = await world(), t = await w.open(["dashboard"], { cols: 120, rows: 32 });
 		await t.waitFor("ballast");
 		await t.send(KEY.down); // the first key, sent as soon as the first frame shows
-		await t.waitFor(() => t.line("ballast").startsWith("│▌ballast"));
-		expect(t.line("beta")).toStartWith("│ beta");
+		await t.waitFor(() => t.line("ballast").startsWith("│▌▾ ballast")); // ▾: its sessions are unfolded below it
+		expect(t.line("beta")).toStartWith("│   beta");
 		await t.send(KEY.tab);
-		await t.waitFor(() => t.line("ballast").startsWith("│▏ballast")); // selected, not focused: Needs you is
+		await t.waitFor(() => t.line("ballast").startsWith("│▏▾ ballast")); // selected, not focused: Needs you is
 		expect(t.screen()).toContain("▌Needs you");
 		await t.send(KEY.tab);
-		await t.waitFor(() => t.line("ballast").startsWith("│▌ballast"));
+		await t.send(KEY.tab);
+		await t.waitFor(() => t.line("ballast").startsWith("│▌▾ ballast"));
 		await t.send(KEY.enter);
 		await t.waitFor("Window restoration");
 		expect(t.screen()).toContain("Project · ballast");
@@ -81,15 +86,15 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		await t.waitFor(() => t.line(picked).includes("▌"));
 		await t.send(KEY.esc); // Project → Dashboard
 		await t.waitFor("Roundhouse · Dashboard");
-		expect(t.line("ballast")).toStartWith("│▌ballast");
+		expect(t.line("ballast")).toStartWith("│▌▾ ballast");
 		await t.resize(90, 30); // narrow: no Slots column, same selection
 		await t.waitFor((s) => s.includes("90×30") && !s.includes("Slots"));
-		expect(t.line("ballast")).toStartWith("│▌ballast");
+		expect(t.line("ballast")).toStartWith("│▌▾ ballast");
 		await t.resize(70, 20);
 		await t.waitFor("Roundhouse needs at least 80×24 (now 70×20).");
 		await t.resize(120, 32);
 		await t.waitFor("Slots");
-		expect(t.line("ballast")).toStartWith("│▌ballast");
+		expect(t.line("ballast")).toStartWith("│▌▾ ballast");
 		await t.send("?");
 		await t.waitFor("quit: loops and sessions keep running");
 		await t.send("?");
@@ -126,8 +131,7 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		const w = await world(), t = await w.open(["dashboard"], { cols: 100, rows: 30 });
 		await t.waitFor("ballast");
 		await t.waitFor(() => /twin .*stale/.test(t.line("twin"))); // the first twin's read failed: its row says so
-		await t.send(KEY.down);
-		await t.send(KEY.down);
+		for (let i = 0; i < 5; i++) await t.send(KEY.down); // past ballast and its three sessions
 		await t.send(KEY.enter);
 		await t.waitFor("Stale: can't read twin: kata list failed");
 		expect(t.screen()).toContain("Issues not read.");
@@ -160,5 +164,143 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		expect([piped.code, piped.err]).toEqual([2, expect.stringContaining("the terminal views need a terminal")]);
 		const help = await runCommand([process.execPath, BIN, "project", "--help"], { env: w.env, timeout: 15_000 });
 		expect([help.code, help.out]).toEqual([0, expect.stringContaining("usage: roundhouse dashboard | roundhouse project [PROJECT]")]);
+	}, 30_000);
+});
+
+// The five projects of test/support/dashboard-fixture.js (or none) behind a daemon in this process, their checkouts real
+// (empty) folders; the registry's writes are fakes that change its list (projects.move) and refresh every client.
+async function fleet({ empty = false } = {}) {
+	const home = mkdtempSync("/tmp/rh-tui-dash-");
+	cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+	const fx = dashWorld(join(home, "co"), { empty });
+	for (const m of fx.state.members) mkdirSync(m.path, { recursive: true });
+	const env = { HOME: home, XDG_STATE_HOME: home, XDG_CONFIG_HOME: home, PATH: process.env.PATH };
+	const views = makeViews({ instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000, list: fx.list, loops: fx.loops, read: fx.read, act: fx.supervise });
+	const registry = views.afterWrites({
+		"projects.list": { access: "read", run: () => fx.list() },
+		"projects.move": { access: "write", run: (p) => { fx.move(p.id, p.to); return { order: fx.state.members.map((m) => m.id) }; } },
+	});
+	const d = await startDaemon({ env, release: toolVersion(TOOL), instance: "aaaaaaaa-0000-4000-8000-000000000001", methods: { ...views.methods, ...registry } }); // this release: writers must match it
+	expect(d.code).toBe(0);
+	await views.start();
+	cleanup.push(async () => { views.close(); await d.stop(); });
+	const open = async (size) => { const t = await pty([process.execPath, BIN, "dashboard"], { ...size, env }); cleanup.push(() => t.close()); return t; };
+	return { fx, views, open };
+}
+const shot = (t, name) => { const dir = process.env.TUI_EVIDENCE; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
+// Selects the table's row of name (a project row's name follows its fold mark).
+async function pick(t, name) {
+	await t.send("\x1b[H"); // Home
+	for (let i = 0; i < 12; i++) {
+		if (chosen(t).startsWith(name)) return;
+		await t.send(KEY.down);
+	}
+	throw new Error(`no row ${name}\n${t.screen()}`);
+}
+const above = (t, a, b) => { const s = t.screen().split("\n"); return s.findIndex((l) => l.includes(a)) < s.findIndex((l) => l.includes(b)); };
+// A desktop notification a terminal would raise (OSC 9, 777, or 99 with a payload), which the views never write;
+// OpenTUI's startup asks whether the terminal has OSC 99 (`p=?`), which notifies nothing.
+const notifies = (t) => /\x1b\](9|777);|\x1b\]99;(?![^\x07\x1b]*p=\?)/.test(t.raw());
+
+describe("the Dashboard operates every project", () => {
+	test("wide then narrow: running, paused, stopped, failed and stale projects, sessions, Run workers, partial costs, rails, footer, fold and sort", async () => {
+		const w = await fleet(), t = await w.open({ cols: 130, rows: 36 });
+		await t.waitFor((s) => s.includes("echo") && s.includes("$1.75+"));
+		expect(t.line("▾ alpha")).toMatch(/▾ alpha .*Running .*2\/3 \+1 run .*1 .*\$1\.75\+/); // one session's cost unknown: "+"
+		expect(t.line("bravo")).toMatch(/bravo .*Paused/);
+		expect(t.line("charlie")).toMatch(/charlie .*Stopped .*—\/3/);
+		expect(t.line("delta")).toMatch(/delta .*Failed/);
+		expect(t.screen()).toContain(`Failed to start: ${BAD_MODEL}`);
+		expect(t.line("echo ")).toMatch(/echo .*stale/);
+		expect(t.line("a3 ")).toContain("Run worker: no regular slot");
+		expect(t.line("a1 ")).toContain("regular slot");
+		expect(t.screen()).toContain("alpha · Question: a4 Pick a sync"); // Needs you
+		expect(t.screen()).toMatch(/Activity +3/);
+		expect(t.line("Claimed")).toContain("alpha · Claimed");
+		expect(t.screen()).toContain("5 projects · 2 running · 2/6 busy +1 run · today $1.75+ · 1 needs you");
+		shot(t, "wide");
+		await t.send(" "); // fold alpha
+		await t.waitFor((s) => s.includes("▸ alpha") && !s.includes("a3 Run worker"));
+		await t.send("s");
+		await t.send("S");
+		await t.waitFor("sorted by name, descending");
+		expect(above(t, "echo ", "▸ alpha")).toBe(true);
+		expect(chosen(t)).toStartWith("alpha"); // the selection followed its row (its fold glyph, ▸, checked above)
+		await t.resize(90, 28);
+		await t.waitFor((s) => s.includes("90×28") && !s.includes("Slots"));
+		expect(t.line("▸ alpha")).toMatch(/alpha .*Running .*\$1\.75\+/);
+		expect(t.screen()).toContain("Needs you");
+		expect(t.screen()).toContain("Activity");
+		shot(t, "narrow");
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+		expect([w.fx.state.acts, notifies(t)]).toEqual([[], false]);
+	}, 30_000);
+
+	test("empty: no projects, how to add one, and the footer's zeros", async () => {
+		const w = await fleet({ empty: true }), t = await w.open({ cols: 80, rows: 24 });
+		await t.waitFor("No projects registered. Add one: press n");
+		expect(t.screen()).toContain("0 projects · 0 running · 0/0 busy · today — · 0 need you");
+		shot(t, "empty");
+		await t.send("n");
+		await t.waitFor("Add project");
+		await t.send(KEY.esc);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 30_000);
+
+	test("an action in one client shows in another: pause, retry a failed start through its preview, reorder", async () => {
+		const w = await fleet(), a = await w.open({ cols: 130, rows: 36 }), b = await w.open({ cols: 100, rows: 30 });
+		await a.waitFor("echo");
+		await b.waitFor("echo");
+		await pick(a, "alpha");
+		await a.send("a");
+		await a.waitFor("Remove… — its loop runs or is kept running: stop it first"); // availability is the view's, with why
+		await a.send(KEY.down);
+		await a.send(KEY.enter); // Pause
+		await b.waitFor(() => /alpha .*Paused/.test(b.line("alpha")));
+		await a.waitFor("alpha: paused.");
+		await pick(a, "delta");
+		await a.send("a");
+		await a.waitFor("Retry…");
+		await a.send(KEY.enter); // Retry…: the preview first
+		await a.waitFor("Retry delta?", 20_000);
+		expect(a.screen()).toContain("Host: headless · slots: 3");
+		expect(a.screen()).toContain("No preview:"); // its checkout is an empty folder: the dry run says why
+		expect(a.screen()).toContain(`The last start failed: ${BAD_MODEL}`);
+		shot(a, "retry-preview");
+		await a.send(KEY.enter); // Retry
+		await b.waitFor(() => /delta .*Running/.test(b.line("delta")) && !b.screen().includes("Failed to start"));
+		await pick(a, "charlie");
+		await a.send("[");
+		await b.waitFor(() => above(b, "charlie", "bravo"));
+		await a.waitFor("Moved charlie to place 2.");
+		await a.send("[");
+		await a.send("[");
+		await a.waitFor("Can't move it: it is first");
+		expect(w.fx.state.acts).toEqual([["pause", "alpha"], ["start", "delta"]]);
+		expect(w.fx.state.members.map((m) => m.name)).toEqual(["charlie", "alpha", "bravo", "delta", "echo"]);
+		for (const t of [a, b]) { await t.send("q"); expect(await t.exited).toBe(0); expect(notifies(t)).toBe(false); }
+	}, 45_000);
+
+	test("All loops acts on exactly the previewed set: a project that changed since is refused stale and reported, none swapped in", async () => {
+		const w = await fleet(), t = await w.open({ cols: 130, rows: 36 });
+		await t.waitFor("echo");
+		await t.send("A");
+		await t.waitFor("Start all (3)");
+		await t.send(KEY.enter);
+		await t.waitFor("Start all: exactly these 3?");
+		shot(t, "bulk-preview");
+		w.fx.act("start", w.fx.state.members.find((m) => m.name === "delta").id); // delta is started elsewhere meanwhile
+		await t.send(KEY.enter);
+		await t.waitFor("Start all: results");
+		expect(t.screen()).toContain("charlie: started");
+		expect(t.screen()).toMatch(/delta: not started: the view of delta this start was taken from isn't current/);
+		expect(t.screen()).toContain("echo: started");
+		shot(t, "bulk-results");
+		expect(w.fx.state.acts).toEqual([["start", "charlie"], ["start", "echo"]]);
+		await t.send(KEY.enter); // Close
+		await t.send("q");
+		expect(await t.exited).toBe(0);
 	}, 30_000);
 });

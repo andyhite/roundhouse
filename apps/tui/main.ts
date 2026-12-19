@@ -6,8 +6,8 @@
 // before any terminal mode changes, so that call is guarded with the import: a platform without it exits 2, untouched.
 // Ctrl-C, q, SIGINT, SIGTERM and SIGHUP all tear the renderer down before exiting (cooked mode, main screen, cursor,
 // mouse and paste modes restored), so the renderer is made with no exit handling of its own.
-import type { CliRenderer } from "@opentui/core"; // erased: the type loads nothing
 import { join } from "node:path";
+import type { CliRenderer } from "@opentui/core"; // erased: the type loads nothing
 import { connect as daemonConnect } from "../../src/daemon/client.ts";
 import { runCommand } from "../../src/runtime/command.ts";
 import { BIN, TOOL } from "../../src/runtime/tool-root.ts";
@@ -49,8 +49,10 @@ try {
 }
 const { runApp } = await import("./app.ts");
 // The issue edits are the Tern block's own commands, this checkout's roundhouse run in the project's checkout, each
-// refused there unless that checkout is still the project (--project).
-const ui = runApp(renderer, start(page), feeds, connect, ({ path, project }) => issueOps({ run: runCommand, cwd: path, project, env, bin: join(TOOL, BIN, "roundhouse") }));
+// refused there unless that checkout is still the project (--project). Loop actions go on a writer connection of their
+// own, one per action; the dry run and Set up run this roundhouse.
+const actions = { write: () => daemonConnect({ env, platform, role: "writer", client: "tui", start: false, timeout: 10_000 }), run: runCommand, roundhouse: [process.execPath, join(TOOL, BIN, "roundhouse")] };
+const ui = runApp(renderer, start(page), feeds, connect, ({ path, project }) => issueOps({ run: runCommand, cwd: path, project, env, bin: join(TOOL, BIN, "roundhouse") }), actions);
 app = ui;
 for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => ui.quit(128 + n));
 process.exit(await ui.done);

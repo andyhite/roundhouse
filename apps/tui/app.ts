@@ -1,7 +1,8 @@
-// The terminal views on @opentui/core (no React or Solid): the Dashboard (every registered project, and what needs you)
-// and the Project (one project's issues beside an inspector). ./main.ts loads this only once the renderer exists. The
-// whole tree is rebuilt from the views (./feeds.ts) and the navigation state (./state.ts) on every change, key and
-// resize, so a relayout or Back restores selection and focus from state, never from the tree.
+// The terminal views on @opentui/core (no React or Solid): the Dashboard (every registered project, its sessions, what
+// needs you and the Activity across them) and the Project (one project's issues beside an inspector). ./main.ts loads
+// this only once the renderer exists. The whole tree is rebuilt from the views (./feeds.ts) and the navigation state
+// (./state.ts) on every change, key and resize, so a relayout or Back restores selection and focus from state, never
+// from the tree.
 // - Below 80×24 nothing but that floor is drawn; width classes (wide ≥ 120, mid 100–119, narrow < 100) pick the layout.
 // - The focused region's selected row is marked ▌, a selected row in an unfocused region ▏, so focus shows without colour.
 // - Banners say when what is shown may be stale: the daemon is down or was replaced, the watch ended, the project's own
@@ -11,12 +12,17 @@
 // one issue (`roundhouse issue <id> --json` and its findings, ./ops.ts) when it is selected and again when its row's
 // updated time moves, and draws ./inspector.ts's blocks. Its edits are the Tern block's own commands (./ops.ts), run in
 // the project's checkout when a dialog submits (state.ts's effects); their answers go back through state.ts's settled.
-// Nothing here sends a loop action: quitting stops no loop and no session.
+// The Dashboard's dialogs send their loop actions (./actions.ts) through the daemon, and their outcome shows here as a
+// notice line and in every open client as the views change: no other notifier (no desktop notification, no terminal bell).
+// Nothing is sent by quitting: loops and sessions keep running.
 import { BoxRenderable, MarkdownRenderable, ScrollBoxRenderable, SyntaxStyle, TextRenderable, type CliRenderer, type KeyEvent, type Renderable } from "@opentui/core";
 import type { Connection } from "../../src/daemon/client.ts";
+import { short } from "../../src/runtime/time.ts";
 import type { ShellIssues } from "../../src/tower/issues.ts";
 import type { ProjectView } from "../../src/views/model.ts";
+import { runOp, type OpsDeps } from "./actions.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
+import { activityRows, allDialog, cellsOf, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, rowsOf, sessionLine, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Detail, type Findings, type Ops } from "./ops.ts";
@@ -26,15 +32,21 @@ import {
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
 
-const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", ok: "#8fc88f", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
+const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", ok: "#8fc88f", error: "#e07a6a", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
 
 export const KEYS = [
 	["↑ ↓  j k", "move the selection; in the inspector, its items, then scroll"],
 	["PgUp PgDn", "move by ten; in the inspector, scroll a page"],
 	["Home End", "first, last; in the inspector, top, bottom"],
 	["Tab", "next region (Shift-Tab: the previous one)"],
-	["Enter", "open the selected project, or inspect the issue"],
-	["Esc", "back: the inspector to its list, a Project to the Dashboard"],
+	["Enter", "open the selected project, session or request; inspect the issue"],
+	["Esc", "back: a dialog, the inspector, a Project"],
+	["a", "the selected project's actions: start, pause, stop…"],
+	["A", "all loops: start, restart or stop every one"],
+	["Space", "fold or unfold a project's sessions"],
+	["s  S", "sort by the next column; reverse it"],
+	["[  ]", "move the project up or down the list"],
+	["n  /", "add a project; find a project, session or issue"],
 	["/  v", "Project: search the issues; View options (layout, group, sort)"],
 	["← →", "Tree: fold, unfold; Board: lanes; Graph: up, into; inspector: tabs"],
 	["c r l p", "comment, reply, labels, publication of the issue"],
@@ -54,10 +66,10 @@ type ListModel =
 	| { kind: "board"; lanes: { key: string; label: string; cards: string[]; folded: number }[] }
 	| { kind: "canvas"; level: GraphLevel };
 
-// feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon;
-// opsFor runs the issue commands in a project's checkout, bound to its id.
-export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops): App {
-	let nav = nav0, finished = false, shown: { box: ScrollBoxRenderable; key: string } | null = null;
+// feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon
+// to read; opsFor runs the issue commands in a project's checkout, bound to its id; actions sends the Dashboard's loop actions.
+export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops, actions: Omit<OpsDeps, "view">): App {
+	let nav = nav0, finished = false, shown: { box: ScrollBoxRenderable; key: string } | null = null, notice: string | null = null;
 	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
 	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
 	let keep: { key: string; top: number; sel: string | null } | null = null;
@@ -90,7 +102,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	};
 
 	const views = () => feeds.get("dashboard")?.state?.projects ?? [];
-	const needRows = () => views().flatMap((v) => v.needs.map((n) => ({ v, n, key: `${v.id}\t${n.id}` })));
+	const dash = (): (Page & { kind: "dashboard" }) | null => { const p = nav.pages[0]; return p?.kind === "dashboard" ? p : null; };
+	const tableRows = () => { const d = dash(); return d ? rowsOf(views(), d.sort, d.folded) : []; };
 	const viewOf = (id: string): ProjectView | null => feeds.get(id)?.state?.projects.find((p) => p.id === id) ?? null;
 
 	// ── the Project page's model ─────────────────────────────────────────────────────────────────────────────
@@ -157,16 +170,27 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		const detailKeys = () => items(inspectorBlocks(page, iv, issue));
 		return { pc, keys: (region) => (region === "issues" ? keys : region === "detail" ? detailKeys() : []) };
 	}
+	const dashView = (key: string) => views().find((v) => v.id === key.split("\t")[0]) ?? null;
 	const ctx = (width: Width): Ctx => {
 		const page = top(nav), p = page.kind === "project" ? projectCtx(page, width) : null;
 		return {
 			width,
-			keys: (region) => region === "projects" ? views().map((v) => v.id) : region === "needs" ? needRows().map((x) => x.key) : p ? p.keys(region) : [],
+			keys: (region) => region === "projects" ? tableRows().flatMap((x) => (x.key === null ? [] : [x.key])) : region === "needs" ? needRowsOf(views()).map((x) => x.key)
+				: region === "activity" ? activityRows(views()).map((x) => x.key) : p ? p.keys(region) : [],
 			open: (region, key) => {
-				if (region === "projects") return { id: key, issue: null };
-				const hit = needRows().find((x) => x.key === key);
+				if (region === "projects") { const x = tableRows().find((t) => t.key === key); return x ? { id: x.v.id, issue: x.kind === "session" ? x.s.issue : null } : null; }
+				if (region === "activity") { const a = activityRows(views()).find((x) => x.key === key); return a ? { id: a.v.id, issue: a.a.issue } : null; }
+				const hit = needRowsOf(views()).find((x) => x.key === key);
 				return hit ? { id: hit.v.id, issue: hit.n.issue } : null;
 			},
+			menu: (key) => { const v = dashView(key), d = dash(); return v && d ? menuOf(v, views(), d.sort) : null; },
+			all: () => allDialog(views()),
+			move: (key, delta) => {
+				const v = dashView(key), d = dash();
+				if (!v || !d) return "it is no longer listed";
+				return moveWhy(views(), v.id, delta, d.sort) ?? moveOp(views(), v, delta);
+			},
+			finds: (q) => found(views(), q).map(({ v, f }) => ({ id: v.id, issue: f.kind === "session" || f.kind === "issue" ? f.issue ?? null : null })),
 			...(p ? { project: p.pc } : {}),
 		};
 	};
@@ -193,6 +217,19 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		}
 	}
 
+	// Sends op; its outcome is a notice or a dialog. Offline, nothing is sent: what a dialog showed can't be checked.
+	const send = (op: Op) => {
+		const f = feeds.get("dashboard");
+		if (f?.down || f?.ended) { notice = "Offline: nothing was sent. Actions come back once the daemon answers."; return; }
+		notice = "Working…";
+		void runOp(op, { ...actions, view: (id) => views().find((v) => v.id === id) ?? null }).then((out) => {
+			if (finished) return;
+			if ("notice" in out) notice = out.notice;
+			else { notice = null; nav = { ...nav, dialog: out.dialog }; }
+			redraw();
+		});
+	};
+
 	// ── drawing ────────────────────────────────────────────────────────────────────────────────────────────────
 	const text = (content: string, o: Record<string, unknown> = {}) => new TextRenderable(r, { content, fg: C.fg, wrapMode: "none", truncate: false, flexShrink: 0, ...o });
 	const wrapped = (content: string, o: Record<string, unknown> = {}) => text(content, { wrapMode: "word", ...o });
@@ -201,7 +238,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	// A selectable row: its mark, then line, on the selection's background.
 	const row = (line: string, mark: string, o: Record<string, unknown> = {}) =>
 		text(`${mark}${line}`, { ...(mark === "▌" ? { bg: C.sel } : mark === "▏" ? { bg: C.selDim } : {}), ...o });
-	const markOf = (page: Page, region: Region, i: number, at: number, width: Width) => (i !== at ? " " : focus(page, width) === region && !nav.help && !(page.kind === "project" && page.dialog) ? "▌" : "▏");
+	const markOf = (page: Page, region: Region, i: number, at: number, width: Width) => (i !== at ? " " : focus(page, width) === region && !nav.help && !nav.dialog && !(page.kind === "project" && page.dialog) ? "▌" : "▏");
 	const title = (page: Page, region: Region, label: string, width: Width) => text(`${focus(page, width) === region ? "▌" : " "}${label}`, { attributes: 1 });
 	const tone = (style: string | undefined) => (style === "muted" ? { fg: C.muted } : style === "warn" ? { fg: C.warn } : style === "ok" ? { fg: C.ok } : {});
 
@@ -221,43 +258,87 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 
 	const loopText = (v: ProjectView) => v.summary?.loop.text ?? (typeof v.loop.observed?.act === "string" ? v.loop.observed.act : v.loop.desired?.run ? "starting" : "stopped");
 
-	function dashboardBody(page: Page, body: BoxRenderable, inner: number, width: Width) {
-		const list = views(), wide = width === "wide";
+	// A rail (Needs you, Activity): its title, then its rows, each a line fitted to w.
+	function rail(page: Page, parent: BoxRenderable, region: Region, label: string, lines: { key: string; line: string; tone?: string }[], none: string, w: number, width: Width, o: Record<string, unknown>) {
+		const b = box({ flexDirection: "column", flexGrow: 1, flexBasis: 0, ...o });
+		parent.add(b);
+		b.add(title(page, region, `${label}${lines.length ? `  ${lines.length}` : ""}`, width));
+		const s = scroller();
+		b.add(s);
+		const at = selected(page, region, lines.map((x) => x.key));
+		let chosen: Renderable | null = null;
+		if (!lines.length) s.add(text(` ${none}`, { fg: C.muted }));
+		lines.forEach((x, i) => {
+			const t = row(fit(x.line, w - 2), markOf(page, region, i, at, width), x.tone ? { fg: x.tone } : {});
+			s.add(t);
+			if (i === at) chosen = t;
+		});
+		return () => { if (chosen) s.scrollChildIntoView(chosen); };
+	}
+
+	function dashboardBody(page: Page & { kind: "dashboard" }, body: BoxRenderable, inner: number, width: Width) {
+		const list = views(), wide = width === "wide", now = Date.now();
 		const split = box({ flexDirection: wide ? "row" : "column", flexGrow: 1 });
 		body.add(split);
 		const left = box({ flexDirection: "column", flexGrow: 1, flexShrink: 1 });
 		split.add(left);
 		const tw = wide ? inner - 41 : inner;
-		const cols: [string, number][] = [["Loop", 12], ...(width !== "narrow" ? [["Slots", 11] as [string, number]] : []), ["Ready", 5], ["Needs", 5], ["State", 8]];
-		const nw = tw - 3 - cols.reduce((n, [, w]) => n + w + 1, 0);
-		left.add(title(page, "projects", "Projects", width));
-		left.add(text(` ${fit("Project", nw, true)}${cols.map(([h, w]) => ` ${h === "Loop" || h === "Slots" || h === "State" ? fit(h, w, true) : right(h, w)}`).join("")}`, { fg: C.muted }));
+		type Col = "loop" | "slots" | "ready" | "needs" | "today" | "state";
+		const cols: [Col, string, number][] = [["loop", "Loop", 10], ...(width !== "narrow" ? [["slots", "Slots", 11] as [Col, string, number]] : []), ["ready", "Ready", 6], ["needs", "Needs", 6], ["today", "Today", 8], ["state", "State", 7]];
+		const nw = tw - 3 - cols.reduce((n, [, , w]) => n + w + 1, 0);
+		const numeric = (c: Col) => c === "ready" || c === "needs" || c === "today";
+		const arrow = (c: string) => (page.sort.col === c ? (page.sort.desc ? "↓" : "↑") : "");
+		left.add(title(page, "projects", `Projects${page.sort.col !== "order" || page.sort.desc ? ` · sorted by ${page.sort.col}${page.sort.desc ? ", descending" : ""}` : ""}`, width));
+		left.add(text(` ${fit(`  Project${arrow("name")}`, nw, true)}${cols.map(([c, h, w]) => ` ${numeric(c) ? right(`${h}${arrow(c)}`, w) : fit(`${h}${arrow(c)}`, w, true)}`).join("")}`, { fg: C.muted }));
 		const sc = scroller();
 		left.add(sc);
-		const at = selected(page, "projects", list.map((v) => v.id));
+		const rows = tableRows(), keys = rows.flatMap((x) => (x.key === null ? [] : [x.key])), at = selected(page, "projects", keys);
 		let chosen: Renderable | null = null;
-		if (!list.length) sc.add(text(" No projects registered. Add one: roundhouse projects add <dir>", { fg: C.muted }));
-		list.forEach((v, i) => {
-			const cells: Record<string, string> = { Loop: loopText(v), Slots: v.summary?.marks?.text ?? (v.settings.slots === null ? "" : String(v.settings.slots)), Ready: v.summary?.ready == null ? "" : String(v.summary.ready), Needs: v.needs.length ? String(v.needs.length) : "", State: v.state === "fresh" ? "" : v.state };
-			const line = `${fit(v.settings.name, nw, true)}${cols.map(([h, w]) => ` ${h === "Ready" || h === "Needs" ? right(cells[h] ?? "", w) : fit(cells[h] ?? "", w, true)}`).join("")}`;
-			const t = row(line, markOf(page, "projects", i, at, width), v.state === "fresh" ? {} : { fg: C.warn });
+		if (!list.length) sc.add(text(" No projects registered. Add one: press n, or roundhouse projects add <dir>.", { fg: C.muted }));
+		for (const x of rows) {
+			if (x.kind === "note") { sc.add(text(`     ${fit(x.text, tw - 6)}`, { fg: x.error ? C.error : C.muted })); continue; }
+			const i = keys.indexOf(x.key), mark = markOf(page, "projects", i, at, width);
+			let t: TextRenderable;
+			if (x.kind === "session") t = row(`   ${fit(sessionLine(x.s), tw - 5)}`, mark, { fg: C.muted });
+			else {
+				const v = x.v, cells = cellsOf(v), fold = v.summary?.sessions.length ? (x.open ? "▾ " : "▸ ") : "  ";
+				const tone = cells.loop === "Failed" ? { fg: C.error } : v.state === "fresh" ? {} : { fg: C.warn };
+				t = row(`${fit(`${fold}${v.settings.name}`, nw, true)}${cols.map(([c, , w]) => ` ${numeric(c) ? right(cells[c], w) : fit(cells[c], w, true)}`).join("")}`, mark, tone);
+			}
 			sc.add(t);
 			if (i === at) chosen = t;
-		});
-		const rail = box({ flexDirection: "column", flexShrink: 0, ...(wide ? { width: 40, border: ["left"] } : { height: 10, border: ["top"] }), borderColor: C.border });
-		split.add(rail);
-		const needs = needRows(), nat = selected(page, "needs", needs.map((x) => x.key)), rw = (wide ? 39 : inner) - 1;
-		rail.add(title(page, "needs", `Needs you${needs.length ? `  ${needs.length}` : ""}`, width));
-		const rs = scroller();
-		rail.add(rs);
-		let need: Renderable | null = null;
-		if (!needs.length) rs.add(text(" Nothing needs you.", { fg: C.muted }));
-		needs.forEach((x, i) => {
-			const t = row(fit(`${x.v.settings.name} · ${x.n.issue ? `${x.n.issue} ` : ""}${x.n.title}`, rw), markOf(page, "needs", i, nat, width));
-			rs.add(t);
-			if (i === nat) need = t;
-		});
-		return () => { if (chosen) sc.scrollChildIntoView(chosen); if (need) rs.scrollChildIntoView(need); };
+		}
+		const rails = box({ flexDirection: wide ? "column" : "row", flexShrink: 0, ...(wide ? { width: 40, border: ["left"] } : { height: 9, border: ["top"] }), borderColor: C.border });
+		split.add(rails);
+		const rw = wide ? 39 : Math.floor(inner / 2);
+		const needs = needRowsOf(list).map((x) => ({ key: x.key, line: `${x.v.settings.name} · ${x.n.type ? `${x.n.type}: ` : ""}${x.n.issue ? `${x.n.issue} ` : ""}${x.n.title}` }));
+		const acts = activityRows(list).map((x) => ({ key: x.key, line: `${x.a.at === null ? "  " : short(now, x.a.at)} ${x.v.settings.name} · ${x.a.event}${x.a.detail ? `: ${x.a.detail}` : ""}`,
+			...(x.a.tone === "error" ? { tone: C.error } : x.a.tone === "warning" ? { tone: C.warn } : {}) }));
+		const n = rail(page, rails, "needs", "Needs you", needs, "Nothing needs you.", rw, width, {});
+		const a = rail(page, rails, "activity", "Activity", acts, "No activity yet.", rw, width, wide ? { border: ["top"], borderColor: C.border } : { border: ["left"], borderColor: C.border });
+		return () => { if (chosen) sc.scrollChildIntoView(chosen); n(); a(); };
+	}
+
+	// The open dialog, over the page: its lines, then its choices (the selected one marked; a disabled one muted, with
+	// why) or its input (and Find's results).
+	function dashDialogBox(d: DashDialog): BoxRenderable {
+		const w = Math.min(84, r.width - 4), iw = w - 4;
+		const lines: [string, Record<string, unknown>][] = d.lines.map((l) => [l, { fg: C.muted }]);
+		if (d.kind === "choices") d.choices.forEach((c, i) => lines.push([`${i === d.at ? "▌" : " "}${fit(`${c.label}${c.enabled ? "" : ` — ${c.why ?? "not available now"}`}`, iw - 1)}`, { ...(c.enabled ? {} : { fg: C.muted }), ...(i === d.at ? { bg: C.sel } : {}) }]));
+		else {
+			lines.push([`> ${fit(d.text, iw - 3)}▏`, { bg: C.selDim }]);
+			if (d.purpose === "find") {
+				const hits = found(views(), d.text).slice(0, 12);
+				if (!hits.length) lines.push([d.text ? "Nothing matches." : "Type to find a project, session, queued or held issue.", { fg: C.muted }]);
+				hits.forEach(({ f }, i) => lines.push([`${i === d.at ? "▌" : " "}${fit(`${f.label} · ${f.detail}`, iw - 1)}`, i === d.at ? { bg: C.sel } : {}]));
+			}
+		}
+		const h = Math.min(r.height - 2, lines.reduce((n, [l]) => n + Math.max(1, Math.ceil(Bun.stringWidth(l) / iw)), 0) + 3);
+		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: Math.max(1, Math.floor((r.height - h) / 2)), width: w, height: h, border: true, borderColor: C.accent,
+			backgroundColor: "#1c1c1c", flexDirection: "column", paddingX: 1, title: ` ${fit(d.title, w - 6)} ` });
+		for (const [l, o] of lines) sheet.add(wrapped(l, o));
+		sheet.add(text(d.kind === "choices" ? "↑↓ choose · Enter · Esc closes" : d.purpose === "find" ? "type · ↑↓ choose · Enter opens · Esc closes" : "type or paste · Enter · Esc closes", { fg: C.muted }));
+		return sheet;
 	}
 
 	// One issue as a list row in w cells: indent, fold glyph, title, then its state and priority in fixed columns.
@@ -482,7 +563,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	}
 
 	function footer(page: Page, width: Width): string {
-		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · ? keys · q quit";
+		if (page.kind === "dashboard") return "↑↓ move · Tab region · Enter open · a actions · A all loops · Space fold · s sort · / find · n add · ? keys · q quit";
 		const back = nav.pages.length > 1 ? " · Esc back" : "";
 		if (page.dialog) return "Esc closes the dialog";
 		if (page.find) return "type to search · Enter list · Esc clear";
@@ -508,9 +589,11 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		for (const b of banners(page)) root.add(text(` ${fit(b, r.width - 2)}`, { fg: C.warn }));
 		const body = box({ flexDirection: "column", flexGrow: 1, border: true, borderColor: C.border });
 		root.add(body);
+		if (page.kind === "dashboard") root.add(text(` ${fit(footerOf(views()), r.width - 2)}`));
+		if (notice) root.add(text(` ${fit(notice, r.width - 2)}`, { fg: C.accent }));
 		root.add(text(` ${fit(footer(page, width), r.width - 2)}`, { fg: C.muted }));
 		const after = page.kind === "dashboard" ? dashboardBody(page, body, inner, width) : projectBody(page, body, inner, width);
-		const dlg = page.kind === "project" ? dialogBox(page) : null;
+		const dlg = nav.dialog ? dashDialogBox(nav.dialog) : page.kind === "project" ? dialogBox(page) : null;
 		if (dlg) root.add(dlg);
 		if (nav.help) {
 			const w = Math.min(76, r.width - 4), h = Math.min(KEYS.length + 4, r.height - 2);
@@ -535,6 +618,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		}
 		nav = out.nav;
 		if (out.effect) run(out.effect);
+		if (out.notice) notice = out.notice;
+		if (out.op) send(out.op);
 		sync();
 		draw();
 	})());

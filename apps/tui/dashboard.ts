@@ -1,0 +1,199 @@
+// What the terminal Dashboard decides from the shared views (src/views/model.ts), apart from drawing: its table's rows
+// (each project, then its failure and, unless folded, its running sessions), their cells, the sort, the Needs you and
+// Activity rails merged across projects, Find, the footer, and every dialog its actions open (./state.ts holds the
+// open one). What an action may do is the view's own (ProjectView.actions: enabled, why not, and the basis it is
+// decided from), never decided here: a dialog names the basis it was opened on, so a view that changed meanwhile is
+// refused stale by the daemon rather than acted on. Pure: the app (./app.ts) passes the views in.
+import type { Action, ProjectView } from "../../src/views/model.ts";
+import type { ActivityRow, ShellSession } from "../../src/tower/overview.ts";
+import type { FindRow } from "../../src/tower/window.ts";
+
+export const SORTS = ["order", "name", "loop", "slots", "ready", "needs", "today"] as const;
+export type SortCol = (typeof SORTS)[number];
+export interface Sort { col: SortCol; desc: boolean }
+
+// What a dialog's choice or an input sends to the daemon (./actions.ts runs it). act and bulk carry the basis each project's
+// view showed when the dialog opened; preview asks for a start's dry run first, then a confirm of its own.
+export interface Target { id: string; name: string; basis: string }
+export type Op =
+	| { kind: "act"; action: Action; target: Target }
+	| { kind: "bulk"; action: Action; label: string; targets: Target[] }
+	| { kind: "preview"; id: string }
+	| { kind: "move"; id: string; name: string; to: number; order: string[] }
+	| { kind: "remove"; id: string; name: string }
+	| { kind: "add"; path: string }
+	| { kind: "setup"; id: string; name: string; dir: string; check: string; project: string };
+export interface Choice { label: string; enabled: boolean; why: string | null; op?: Op; next?: Dialog }
+export type Dialog =
+	| { kind: "choices"; title: string; lines: string[]; choices: Choice[]; at: number }
+	| { kind: "input"; purpose: "add" | "find" | "setup"; title: string; lines: string[]; text: string; at: number; setup?: Omit<Op & { kind: "setup" }, "check" | "kind"> };
+
+export type Row =
+	| { kind: "project"; key: string; v: ProjectView; open: boolean }
+	| { kind: "session"; key: string; v: ProjectView; s: ShellSession }
+	| { kind: "note"; key: null; v: ProjectView; text: string; error: boolean };
+
+// A project's last start failure (the supervisor's, or its status's start error), null when it didn't fail or a start
+// is wanted again since.
+export function failureOf(v: ProjectView): string | null {
+	const d = v.loop.desired;
+	if (d?.run) return null;
+	if (d?.stop === "failed") return typeof d.error === "string" ? d.error : "its last start failed";
+	if (v.summary?.loop.key === "failed") return typeof v.loop.observed?.error === "string" ? v.loop.observed.error : "its last start failed";
+	return null;
+}
+export const loopWord = (v: ProjectView): string => (failureOf(v) ? "Failed" : v.summary?.loop.text ?? (v.loop.desired?.run ? "Starting" : "Stopped"));
+// today's spend as overview.ts's usd() writes it ("$1.20"; "—" unknown): the number, null when unknown.
+const dollars = (text: string | undefined): number | null => (text && /^\$\d+(\.\d+)?$/.test(text) ? Number(text.slice(1)) : null);
+
+// A project row's cells. Slots: regular sessions busy of the loop's slots, then what runs in no regular slot (manual
+// Run workers and a boost's temporary slots) as "+N run"; a loop that isn't running shows its saved count. Today: "+"
+// when some session's cost is unknown.
+export function cellsOf(v: ProjectView): Record<"loop" | "slots" | "ready" | "needs" | "today" | "state", string> {
+	const s = v.summary, m = s?.marks;
+	const slots = m ? `${m.slots ? `${m.busy}/${m.slots}` : "—"}${m.extra ? ` +${m.extra} run` : ""}` : v.settings.slots === null ? "" : `—/${v.settings.slots}`;
+	const today = s ? `${s.today.text}${s.today.partial && s.today.text !== "—" ? "+" : ""}` : "";
+	return { loop: loopWord(v), slots, ready: s?.ready == null ? "" : String(s.ready), needs: v.needs.length ? String(v.needs.length) : "", today, state: v.state === "fresh" ? "" : v.state };
+}
+
+const sortKey: Record<SortCol, (v: ProjectView) => number | string> = {
+	order: (v) => v.settings.order, name: (v) => v.settings.name.toLowerCase(), loop: loopWord,
+	slots: (v) => v.summary?.marks?.busy ?? -1, ready: (v) => v.summary?.ready ?? -1, needs: (v) => v.needs.length, today: (v) => dollars(v.summary?.today.text) ?? -1,
+};
+export function sorted(views: ProjectView[], sort: Sort): ProjectView[] {
+	const key = sortKey[sort.col], dir = sort.desc ? -1 : 1;
+	return [...views].sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -dir : x > y ? dir : 0) || a.settings.order - b.settings.order; });
+}
+
+// The table's rows: each project, its failure (always: it is why Retry is offered), then its sessions unless folded.
+export function rowsOf(views: ProjectView[], sort: Sort, folded: string[]): Row[] {
+	return sorted(views, sort).flatMap((v): Row[] => {
+		const open = !folded.includes(v.id), fail = failureOf(v), sessions = v.summary?.sessions ?? [];
+		return [{ kind: "project", key: v.id, v, open },
+			...(fail ? [{ kind: "note" as const, key: null, v, text: `Failed to start: ${fail}`, error: true }] : []),
+			...(open ? sessions.map((s): Row => ({ kind: "session", key: `${v.id}\t${s.id}`, v, s })) : [])];
+	});
+}
+export const sessionLine = (s: ShellSession) => `${s.issue} ${s.title} · ${s.activity.label} · ${s.origin === "Regular slot" ? "regular slot" : `${s.origin === "Manual Run" ? "Run worker" : "temporary slot"}: no regular slot`}${s.since ? ` · ${s.since}` : ""}`;
+
+export const needRows = (views: ProjectView[]) => views.flatMap((v) => v.needs.map((n) => ({ v, n, key: `${v.id}\t${n.id}` })));
+// Every project's Activity, newest first (undated last), keyed by project and row.
+export const activityRows = (views: ProjectView[], max = 50): { v: ProjectView; a: ActivityRow; key: string }[] =>
+	views.flatMap((v) => v.activity.map((a) => ({ v, a, key: `${v.id}\t${a.id}` }))).sort((x, y) => (y.a.at ?? -Infinity) - (x.a.at ?? -Infinity)).slice(0, max);
+
+// Find: every project's find rows (the project, its sessions, queued and held issues) whose words hold each word typed.
+export function found(views: ProjectView[], text: string): { v: ProjectView; f: FindRow }[] {
+	const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+	return views.flatMap((v) => v.find.map((f) => ({ v, f }))).filter(({ f }) => { const hay = `${f.label} ${f.detail}`.toLowerCase(); return words.every((w) => hay.includes(w)); });
+}
+
+// The footer's figures across every project: loops running, regular sessions of their slots, what runs in no regular
+// slot, today's spend ("+" when some session's cost is unknown) and how many requests need you.
+export function footerOf(views: ProjectView[]): string {
+	const running = views.filter((v) => v.summary?.loop.key === "running" || v.summary?.loop.key === "paused" || v.summary?.loop.key === "draining").length;
+	let busy = 0, slots = 0, extra = 0, spend = 0, known = false, partial = false;
+	for (const v of views) {
+		const m = v.summary?.marks, t = v.summary?.today;
+		if (m) { busy += m.busy; slots += m.slots; extra += m.extra; }
+		const d = dollars(t?.text);
+		if (d !== null) { spend += d; known = true; }
+		if (!t || t.partial) partial = true;
+	}
+	const needs = views.reduce((n, v) => n + v.needs.length, 0);
+	return [`${views.length} project${views.length === 1 ? "" : "s"}`, `${running} running`, `${busy}/${slots} busy${extra ? ` +${extra} run` : ""}`,
+		`today ${known ? `$${spend.toFixed(2)}${partial ? "+" : ""}` : "—"}`, `${needs} need${needs === 1 ? "s" : ""} you`].join(" · ");
+}
+
+const target = (v: ProjectView, action: Action): Target => ({ id: v.id, name: v.settings.name, basis: v.actions[action].basis });
+const choice = (v: ProjectView, action: Action, label: string, rest: Partial<Choice>): Choice => ({ label, enabled: v.actions[action].enabled, why: v.actions[action].why, ...rest });
+const cancel: Choice = { label: "Cancel", enabled: true, why: null };
+
+// What Stop asks: Stop now (detach: its sessions run on and the next loop picks them up) or Let them finish (drain).
+export function stopDialog(v: ProjectView): Dialog {
+	const n = v.summary?.sessions.length ?? 0;
+	return { kind: "choices", title: `Stop ${v.settings.name}'s loop?`, at: 0,
+		lines: [n ? `${n === 1 ? "1 session is" : `${n} sessions are`} running.` : "No session is running."],
+		choices: [choice(v, "detach", "Stop now: it exits at once; its sessions keep running and the next start picks them up", { op: { kind: "act", action: "detach", target: target(v, "detach") } }),
+			choice(v, "drain", "Let them finish: it starts nothing new and exits once they're done", { op: { kind: "act", action: "drain", target: target(v, "drain") } }), cancel] };
+}
+
+// What Start shows before it starts: the host and slots it runs with and what it would launch now (dry: the dry run's
+// JSON, or why it couldn't be read). Its Start carries the basis of the view the preview was made for.
+export function startDialog(v: ProjectView, dry: unknown, error: string | null): Dialog {
+	const lines = [`Host: ${v.settings.host ?? "headless"} · slots: ${v.settings.slots ?? 2} · checkout: ${v.settings.path ?? "missing"}`];
+	const d = dry !== null && typeof dry === "object" ? dry as Record<string, unknown> : null;
+	if (error || !d) lines.push(`No preview: ${error ?? "the dry run answered nothing"}`);
+	else if (typeof d.error === "string") lines.push(`No preview: ${d.error}`);
+	else {
+		const launch = Array.isArray(d.launch) ? d.launch as Record<string, unknown>[] : [], skipped = Array.isArray(d.skipped) ? d.skipped.length : 0;
+		lines.push(launch.length ? `Would launch: ${launch.map((l) => `${String(l.role)} ${String(l.id)}${l.title ? ` ${String(l.title)}` : ""}`).join(", ")}` : "Would launch nothing now.");
+		if (skipped) lines.push(`${skipped} other open issue${skipped === 1 ? "" : "s"} skipped (roundhouse --dry-run says why).`);
+	}
+	const fail = failureOf(v);
+	if (fail) lines.push(`The last start failed: ${fail}`);
+	return { kind: "choices", title: `${fail ? "Retry" : "Start"} ${v.settings.name}?`, lines, at: 0,
+		choices: [choice(v, "start", fail ? "Retry" : "Start", { op: { kind: "act", action: "start", target: target(v, "start") } }), cancel] };
+}
+
+// A project's actions, each enabled or not as its view says (why not beside it).
+export function menuOf(v: ProjectView, views: ProjectView[], sort: Sort): Dialog {
+	const paused = v.actions.resume.enabled;
+	const setup = v.summary?.setup ?? null;
+	const move = (delta: number): Choice => {
+		const why = moveWhy(views, v.id, delta, sort);
+		return { label: delta < 0 ? "Move up" : "Move down", enabled: why === null, why, ...(why === null ? { op: moveOp(views, v, delta) } : {}) };
+	};
+	const wanted = v.loop.desired?.run === true || v.loop.observed?.alive === true;
+	return { kind: "choices", title: v.settings.name, at: 0, lines: [`${loopWord(v)} · ${v.settings.path ?? "checkout missing"}`],
+		choices: [
+			choice(v, "start", failureOf(v) ? "Retry…" : "Start…", { op: { kind: "preview", id: v.id } }),
+			paused ? choice(v, "resume", "Resume", { op: { kind: "act", action: "resume", target: target(v, "resume") } }) : choice(v, "pause", "Pause", { op: { kind: "act", action: "pause", target: target(v, "pause") } }),
+			choice(v, "restart", "Restart…", { next: { kind: "choices", title: `Restart ${v.settings.name}'s loop?`, at: 0,
+				lines: ["It detaches the loop and starts it again on the same host, mode, slots and pause: a paused loop comes back paused."],
+				choices: [choice(v, "restart", "Restart", { op: { kind: "act", action: "restart", target: target(v, "restart") } }), cancel] } }),
+			{ label: "Stop…", enabled: v.actions.drain.enabled || v.actions.detach.enabled, why: v.actions.drain.why, next: stopDialog(v) },
+			{ label: "Set up…", enabled: setup !== null && v.settings.path !== null, why: setup ? "its checkout is missing" : "it is set up",
+				...(setup && v.settings.path ? { next: setupDialog(v, setup, v.settings.path) } : {}) },
+			move(-1), move(1),
+			{ label: "Remove…", enabled: !wanted, why: wanted ? "its loop runs or is kept running: stop it first" : null,
+				next: { kind: "choices", title: `Remove ${v.settings.name} from the list?`, at: 0, lines: ["Its state dir and history stay; roundhouse projects add lists it again. Nothing is deleted."],
+					choices: [{ label: "Remove", enabled: true, why: null, op: { kind: "remove", id: v.id, name: v.settings.name } }, cancel] } },
+			cancel,
+		] };
+}
+
+function setupDialog(v: ProjectView, setup: { check: string; project: string }, dir: string): Dialog {
+	return { kind: "input", purpose: "setup", title: `Set up ${v.settings.name}`, text: setup.check, at: 0, setup: { id: v.id, name: v.settings.name, dir, project: setup.project },
+		lines: [`Writes .roundhouse/config.json with this check and binds the folder to Kata project ${setup.project}, as one commit on main (roundhouse projects setup).`,
+			"If it fails: roundhouse doctor in the checkout says why; roundhouse init --reconnect <uuid> or --new recovers a moved identity.", "The check command:"] };
+}
+
+// Reordering moves a project one place in the registry's order, so only that sort shows where it lands.
+export function moveWhy(views: ProjectView[], id: string, delta: number, sort: Sort): string | null {
+	if (sort.col !== "order" || sort.desc) return "the list is sorted: sort by order (s) to reorder";
+	const order = sorted(views, sort).map((v) => v.id), at = order.indexOf(id) + delta;
+	return at < 0 ? "it is first" : at >= order.length ? "it is last" : null;
+}
+export function moveOp(views: ProjectView[], v: ProjectView, delta: number): Op {
+	const order = sorted(views, { col: "order", desc: false }).map((x) => x.id);
+	return { kind: "move", id: v.id, name: v.settings.name, to: order.indexOf(v.id) + delta, order };
+}
+
+// All loops: start, restart or stop every project that action is enabled for now, previewed as exactly those projects,
+// each acted on with the basis shown here (one that changed since is refused stale, never swapped for another).
+export function allDialog(views: ProjectView[]): Dialog {
+	const set = (action: Action) => views.filter((v) => v.actions[action].enabled).map((v) => target(v, action));
+	const preview = (action: Action, label: string, extra: Choice[] = []): Choice => {
+		const targets = set(action);
+		return { label: `${label} (${targets.length})`, enabled: targets.length > 0, why: targets.length ? null : `no project can ${action === "drain" ? "stop" : action} now`,
+			next: { kind: "choices", title: `${label}: exactly these ${targets.length}?`, at: 0, lines: targets.map((t) => `${t.name}  ${t.id.slice(0, 8)}`),
+				choices: [{ label, enabled: true, why: null, op: { kind: "bulk", action, label, targets } }, ...extra, cancel] } };
+	};
+	const stopNow = set("detach");
+	return { kind: "choices", title: "All loops", at: 0, lines: ["Each acts on the projects listed in its preview, one at a time; the results are shown per project."],
+		choices: [preview("start", "Start all"), preview("restart", "Restart all"),
+			preview("drain", "Stop all, letting sessions finish", [{ label: "Stop all now instead", enabled: stopNow.length > 0, why: null, op: { kind: "bulk", action: "detach", label: "Stop all now", targets: stopNow } }]), cancel] };
+}
+
+export const addDialog = (): Dialog => ({ kind: "input", purpose: "add", title: "Add project", text: "", at: 0, lines: ["The folder of a checkout (~ and relative paths expand). A worktree adds its main checkout. Adding starts no loop."] });
+export const findDialog = (): Dialog => ({ kind: "input", purpose: "find", title: "Find", text: "", at: 0, lines: [] });
