@@ -3,7 +3,7 @@
 // Find, the actions menu as each view's own availability says, bulk targets with their basis, and the dialogs' keys.
 import { describe, expect, test } from "bun:test";
 import { runOp } from "../../../apps/tui/actions.ts";
-import { activityRows, allDialog, cellsOf, failureOf, footerOf, found, menuOf, moveWhy, resultsDialog, rowsOf, sessionLine, sheetOf, startDialog } from "../../../apps/tui/dashboard.ts";
+import { activityRows, allDialog, cellsOf, failureOf, findOpen, footerOf, found, menuOf, moveWhy, needRows, openOf, orphaned, resultsDialog, rowsOf, sessionLine, setupDialog, sheetOf, startDialog } from "../../../apps/tui/dashboard.ts";
 import { dashboard, press, start, top } from "../../../apps/tui/state.ts";
 import { wrap } from "../../../apps/tui/text.ts";
 import { projectView } from "../../../src/views/model.ts";
@@ -214,7 +214,7 @@ describe("the Dashboard's actions", () => {
 	test("keys: Space folds, s sorts, [ ] reorder or say why not, n takes a pasted path on one line, / opens what it finds", () => {
 		const views = viewsOf(world("/r"));
 		const ctx = { width: "wide", keys: () => [IDS.alpha, `${IDS.alpha}\tx`], open: () => null, move: (k, d) => (d < 0 ? "it is first" : { kind: "move", id: k }),
-			finds: (q) => found(views, q).map(({ v, f }) => ({ id: v.id, issue: f.issue ?? null })) };
+			finds: (q) => found(views, q).map(findOpen) };
 		const key = (nav, name, sequence = name) => press(nav, { name, sequence }, ctx);
 		let nav = key(start(dashboard()), "space", " ").nav;
 		expect(top(nav).folded).toEqual([IDS.alpha]);
@@ -229,7 +229,8 @@ describe("the Dashboard's actions", () => {
 		nav = key(nav, "/").nav;
 		for (const ch of "window") nav = key(nav, ch).nav;
 		nav = key(nav, "return").nav;
-		expect([nav.dialog, top(nav)]).toEqual([null, expect.objectContaining({ kind: "project", id: IDS.alpha, sel: { issues: { key: "a1", at: 0 } } })]);
+		// the hit is a1's session: its project opens on a1 (nothing selected until its view is read) with that session as its goal
+		expect([nav.dialog, top(nav)]).toEqual([null, expect.objectContaining({ kind: "project", id: IDS.alpha, sel: { issues: { key: "a1", at: -1 } }, goal: { kind: "session", issue: "a1", attempt: "r1" } })]);
 	});
 
 	test("Set up sends the project's id with the checkout its form names; a refusal reopens the form on the view now, the typed check kept", async () => {
@@ -257,5 +258,30 @@ describe("the Dashboard's actions", () => {
 		expect(await runOp(op, deps)).toEqual({ notice: `Set up charlie failed: ${refusal} It is no longer listed or no longer needs setup; your check was: true x` });
 		deps.run = async () => ({ code: 0, out: "{}", err: "" });
 		expect(await runOp(op, deps)).toEqual({ notice: "charlie is set up." });
+	});
+
+	test("what each row opens: a project alone, a session's issue and session, a request, an Activity row's issue (an approval's request), Find's the same", () => {
+		const views = viewsOf(world("/r")), rows = rowsOf(views, ORDER, []), open = (region, key) => openOf(views, rows, region, key);
+		expect(open("projects", IDS.alpha)).toEqual({ id: IDS.alpha, goal: null });
+		expect(open("projects", `${IDS.alpha}\trun r2`)).toEqual({ id: IDS.alpha, goal: { kind: "session", issue: "a2", attempt: "r2" } });
+		const need = needRows(views)[0];
+		expect(open("needs", need.key)).toEqual({ id: IDS.alpha, goal: { kind: "need", need: need.n.id, issue: "a4" } });
+		const [claimed, warning, landed] = activityRows(views);
+		expect([claimed, warning, landed].map((x) => open("activity", x.key))).toEqual([
+			{ id: IDS.alpha, goal: { kind: "issue", issue: "a1" } }, { id: IDS.bravo, goal: null }, { id: IDS.alpha, goal: { kind: "issue", issue: "a0" } }]);
+		// an approval asked opens the issue's request waiting on you, whichever it is by then
+		const asked = views.map((v) => (v.id !== IDS.alpha ? v : { ...v, activity: v.activity.map((a) => (a.issue === "a1" ? { ...a, event: "Approval asked" } : a)) }));
+		expect(openOf(asked, rows, "activity", claimed.key)).toEqual({ id: IDS.alpha, goal: { kind: "need", need: null, issue: "a1" } });
+		expect([open("activity", "nope"), open("needs", "nope"), open("projects", "nope")]).toEqual([null, null, null]);
+		expect(found(views, "alpha").map(findOpen)).toContainEqual({ id: IDS.alpha, goal: null });
+	});
+
+	test("a Dashboard dialog whose project left the registry closes with why, quoting what was typed; one whose projects are listed stays", () => {
+		const views = viewsOf(world("/r")), v = byName(views), listed = (gone) => (id) => id !== gone;
+		expect(orphaned(menuOf(v.alpha, views, ORDER), listed(IDS.bravo))).toBeNull();
+		expect(orphaned(menuOf(v.alpha, views, ORDER), listed(IDS.alpha))).toBe("alpha is no longer registered: alpha closed.");
+		expect(orphaned(allDialog(views), listed(IDS.bravo))).toBe("bravo (bbbbbbbb) is no longer registered: All loops closed.");
+		const setup = setupDialog(v.charlie, { check: "true", project: "charlie" }, "/r/charlie", "bun test");
+		expect(orphaned(setup, listed(IDS.charlie))).toBe("charlie is no longer registered: Set up charlie closed; what you typed: bun test.");
 	});
 });

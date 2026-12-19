@@ -2,11 +2,11 @@
 // selection by key, Back), the width classes and floor, fitting text by display width, and the Project page's edits,
 // Runs, boost and answers: the effect each dialog sends carries the token it was opened on, and a refusal keeps it.
 import { describe, expect, test } from "bun:test";
-import { dashboard, draftOf, fits, focus, needDraft, press, project, reconcile, selected, selectedKey, settled, start, top, widthOf } from "../../../apps/tui/state.ts";
+import { arrive, dashboard, draftOf, fits, focus, needDraft, press, project, reconcile, selected, selectedKey, settled, start, top, widthOf } from "../../../apps/tui/state.ts";
 import { fit, right } from "../../../apps/tui/text.ts";
 
 const rows = { projects: ["a", "b", "c"], needs: ["b\tq1"], issues: ["i1", "i2", "i3"], detail: [] };
-const ctx = (width = "wide", keys = rows) => ({ width, keys: (r) => keys[r], open: (r, k) => (r === "projects" ? { id: k, issue: null } : { id: k.split("\t")[0], issue: "i3" }) });
+const ctx = (width = "wide", keys = rows) => ({ width, keys: (r) => keys[r], open: (r, k) => (r === "projects" ? { id: k, goal: null } : { id: k.split("\t")[0], goal: { kind: "issue", issue: "i3" } }) });
 const keys = (nav, names, c = ctx()) => names.reduce((n, name) => press(n, typeof name === "string" ? { name } : name, c).nav, nav);
 
 describe("terminal view navigation", () => {
@@ -23,7 +23,7 @@ describe("terminal view navigation", () => {
 		expect([top(nav).kind, selected(top(nav), "projects", rows.projects), nav.pages.length]).toEqual(["dashboard", 1, 1]);
 	});
 
-	test("a need opens its project with its issue selected", () => {
+	test("a row opened to an issue selects it once its view is read", () => {
 		const nav = keys(start(dashboard()), ["tab", "return"]);
 		expect([top(nav).id, selected(top(nav), "issues", rows.issues)]).toEqual(["b", 2]);
 	});
@@ -81,6 +81,61 @@ describe("terminal view navigation", () => {
 	test("width classes and the 80×24 floor", () => {
 		expect([widthOf(79), widthOf(99), widthOf(100), widthOf(119), widthOf(120)]).toEqual(["narrow", "narrow", "mid", "mid", "wide"]);
 		expect([fits(80, 24), fits(79, 24), fits(80, 23)]).toEqual([true, false, false]);
+	});
+});
+
+// A Project opened from a Dashboard row or Find result, and its view as arrive() sees it (sight): issues i1 i2 i3 shown,
+// c1 closed (folded away), h1 hidden by the view, requests q1 (i2's) and q2 (i3's), session r1 running.
+describe("opening a Dashboard row's exact destination", () => {
+	const ROWS = { i1: {}, i2: {}, i3: {}, c1: { closed: true }, h1: {} };
+	const sight = (o = {}) => () => ({ issues: ["i1", "i2", "i3"], row: (i) => (ROWS[i] ? { closed: Boolean(ROWS[i].closed) } : null),
+		needs: [{ id: "q1", issue: "i2" }, { id: "q2", issue: "i3" }], session: (a) => a === "r1", stale: null, ...o });
+	const opened = (goal, s = sight()) => arrive({ ...start(dashboard()), pages: [dashboard(), project("p", goal)] }, s);
+	const at = (nav) => { const p = top(nav); return [p.dest, focus(p, "wide"), selectedKey(p, p.dest, p.dest === "needs" ? ["q1", "q2"] : rows.issues), p.notice, p.goal]; };
+
+	test("until its view is read nothing is selected, not even the first row; then the goal's row is", () => {
+		const nav = { ...start(dashboard()), pages: [dashboard(), project("p", { kind: "issue", issue: "i2" })] };
+		expect(arrive(nav, () => null)).toBe(nav);
+		expect(selected(top(nav), "issues", ["i1", "i3"])).toBe(-1);
+		expect(at(arrive(nav, sight()))).toEqual(["issues", "issues", "i2", null, null]);
+	});
+
+	test("a request opens Needs you with it selected; an approval's opens the issue's request", () => {
+		expect(at(opened({ kind: "need", need: "q2", issue: "i3" }))).toEqual(["needs", "needs", "q2", null, null]);
+		expect(at(opened({ kind: "need", need: null, issue: "i2" }))).toEqual(["needs", "needs", "q1", null, null]);
+	});
+
+	test("a session opens its issue with its details over it", () => {
+		const nav = opened({ kind: "session", issue: "i3", attempt: "r1" });
+		expect(at(nav)).toEqual(["issues", "issues", "i3", null, null]);
+		expect(nav.session).toEqual({ project: "p", attempt: "r1", issue: "i3", mode: "details", busy: null, error: null, note: null });
+		// under another page, or with an overlay already open, it opens no overlay of its own
+		const open = { project: "x", attempt: "r9", issue: "z", mode: "details", busy: null, error: null, note: null };
+		expect(arrive({ ...start(dashboard()), session: open, pages: [dashboard(), project("p", { kind: "session", issue: "i3", attempt: "r1" })] }, sight()).session).toBe(open);
+	});
+
+	test("each unavailable destination opens as far as it can and says why, never on another row", () => {
+		const none = (goal, s) => at(opened(goal, s)).slice(2, 4);
+		expect(at(opened({ kind: "need", need: "q9", issue: "i1" }))).toEqual(["issues", "issues", "i1", "That request no longer waits on you (answered or withdrawn).", null]);
+		expect(none({ kind: "need", need: null, issue: "i1" })).toEqual(["i1", "No request of i1 waits on you now."]);
+		expect(none({ kind: "need", need: "q9", issue: null })).toEqual([null, "That request no longer waits on you (answered or withdrawn)."]);
+		expect(none({ kind: "issue", issue: "gone" })).toEqual([null, "gone is no longer among this project's issues (closed and dropped, moved or deleted)."]);
+		expect(none({ kind: "issue", issue: "c1" })).toEqual([null, "c1 is closed, and closed issues are folded away here: v › Closed issues shows them."]);
+		expect(none({ kind: "issue", issue: "h1" })).toEqual([null, "h1 isn't shown by this view (its search, folds or layout)."]);
+		const ended = opened({ kind: "session", issue: "i2", attempt: "r0" });
+		expect([...at(ended).slice(2, 4), ended.session]).toEqual(["i2", "i2's session has ended: its History tab lists it (select it, then i).", null]);
+		expect(none({ kind: "issue", issue: "i2" }, () => ({ why: "this project is no longer registered" }))[1]).toBe("Can't open i2: this project is no longer registered.");
+		expect(none({ kind: "need", need: "q1", issue: "i2" }, () => ({ why: "its issues aren't read (kata list failed)" }))[1]).toBe("Can't open that request: its issues aren't read (kata list failed).");
+		expect(none({ kind: "issue", issue: "gone" }, sight({ stale: "offline: the daemon doesn't answer" }))[1]).toMatch(/deleted\)\. This view may be out of date \(offline: the daemon doesn't answer\)\.$/);
+		// what wasn't there is never stood in for: a key moves from nothing to the first row
+		const nav = opened({ kind: "issue", issue: "gone" });
+		expect(selected(top(keys(nav, ["down"])), "issues", rows.issues)).toBe(0);
+	});
+
+	test("Find opens its result's destination the same way", () => {
+		const c = { ...ctx(), finds: () => [{ id: "p", goal: { kind: "need", need: "q2", issue: "i3" } }] };
+		const nav = keys(start(dashboard()), [{ name: "/", sequence: "/" }, { name: "q", sequence: "q" }, "return"], c);
+		expect(at(arrive(nav, sight()))).toEqual(["needs", "needs", "q2", null, null]);
 	});
 });
 

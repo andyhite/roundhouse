@@ -35,13 +35,13 @@ import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
 import { detailLines, nextWaiting, transcriptFollow, CHOICE_LABEL, type AgentInfo, type QuestionRead, type SessionRef, type TranscriptFollow } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
-import { activityRows, allDialog, cellsOf, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
+import { activityRows, allDialog, cellsOf, findOpen, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, openOf, orphaned, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
 import {
-	beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, widthOf,
-	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
+	arrive, beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, widthOf,
+	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Sight, type Width,
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
 import { guideNow, liveKey, liveNow, needBlocks, needLines, needNow, questionLines, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
@@ -123,10 +123,14 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		if (finished) return;
 		try { fn(); } catch (e) { quit(1, `roundhouse: ${e instanceof Error ? e.stack ?? e.message : String(e)}`); }
 	};
-	// A view changed: a dialog bound to what left it closes (state.ts reconcile), a Run start whose process printed its
-	// receipt is settled, then the page redraws.
+	// A view changed. A Project launched alone whose feed ended (a refusal no retry changes) quits with why; nothing else
+	// does. A page opened to a goal reaches it (state.ts arrive), a dialog bound to what left closes (state.ts reconcile;
+	// a Dashboard one, dashboard.ts orphaned), a Run start whose process printed its receipt is settled, then the page redraws.
 	const redraw = guard(() => {
 		if (handed) return; // drawn afresh once the terminal is back
+		const root = nav.pages[0], ended = root?.kind === "project" ? feeds.get(root.id)?.ended : null;
+		if (root?.kind === "project" && ended) { quit(1, `roundhouse project: ${viewOf(root.id)?.settings.name ?? root.id} isn't being followed any more: ${ended}`); return; }
+		nav = arrive(nav, sight);
 		nav = reconcile(nav, (pid, kind, key) => {
 			const v = viewOf(pid), iv = v?.issues;
 			if (!v) return true;
@@ -135,6 +139,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			if (kind === "run") return !iv?.runs || iv.runs.active.some((r) => r.id === key);
 			return !iv || Boolean(iv.boost);
 		});
+		const why = nav.dialog && feeds.get("dashboard")?.state ? orphaned(nav.dialog, (id) => views().some((v) => v.id === id)) : null;
+		if (why) { nav = { ...nav, dialog: null }; notice = why; moved++; }
 		starting.checked();
 		draw();
 	});
@@ -302,6 +308,23 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		const detailKeys = () => (page.dest === "needs" ? [] : items(inspectorBlocks(page, iv, issue)));
 		return { pc, keys: (region) => (region === page.dest ? keys : region === "detail" ? detailKeys() : []) };
 	}
+	// What a page opened to a goal can see of its project now (state.ts Sight): nothing until its feed has read it.
+	function sight(page: ProjectPage): Sight {
+		const feed = feeds.get(page.id), v = viewOf(page.id);
+		if (feed?.ended) return { why: `this project isn't being followed (${feed.ended})` };
+		if (!feed?.state) return null;
+		if (!v) return { why: "this project is no longer registered" };
+		if (v.issues === undefined || (v.state === "reading" && !v.issues)) return null;
+		if (!v.issues) return { why: `its issues aren't read${v.problem ? ` (${v.problem})` : ""}` };
+		const iv = v.issues;
+		return {
+			issues: shown({ ...page, dest: "issues" }, widthOf(r.width)).keys,
+			row: (i) => { const x = rowOf(iv, i); return x ? { closed: Boolean(x.closed) } : null; },
+			needs: (v.decisions?.rows ?? []).map((x) => ({ id: x.id, issue: x.item.issue })),
+			session: (attempt) => Boolean(v.summary?.sessions.some((s) => s.id === `run ${attempt}`)),
+			stale: feed.down ? `offline: ${feed.down}` : v.state !== "fresh" ? `${v.state}${v.problem ? `: ${v.problem}` : ""}` : null,
+		};
+	}
 	const dashView = (key: string) => views().find((v) => v.id === key.split("\t")[0]) ?? null;
 	// What i opens: the Dashboard's selected session row; on a Project, the History attempt selected in its inspector,
 	// else the selected issue's running session.
@@ -328,12 +351,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			width,
 			keys: (region) => p ? p.keys(region) : region === "projects" ? tableRows().flatMap((x) => (x.key === null ? [] : [x.key])) : region === "needs" ? needRowsOf(views()).map((x) => x.key)
 				: region === "activity" ? activityRows(views()).map((x) => x.key) : [],
-			open: (region, key) => {
-				if (region === "projects") { const x = tableRows().find((t) => t.key === key); return x ? { id: x.v.id, issue: x.kind === "session" ? x.s.issue : null } : null; }
-				if (region === "activity") { const a = activityRows(views()).find((x) => x.key === key); return a ? { id: a.v.id, issue: a.a.issue } : null; }
-				const hit = needRowsOf(views()).find((x) => x.key === key);
-				return hit ? { id: hit.v.id, issue: hit.n.issue } : null;
-			},
+			open: (region, key) => openOf(views(), tableRows(), region, key),
 			menu: (key) => { const v = dashView(key), d = dash(); return v && d ? menuOf(v, views(), d.sort) : null; },
 			all: () => allDialog(views()),
 			move: (key, delta) => {
@@ -341,7 +359,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				if (!v || !d) return "it is no longer listed";
 				return moveWhy(views(), v.id, delta, d.sort) ?? moveOp(views(), v, delta);
 			},
-			finds: (q) => found(views(), q).map(({ v, f }) => ({ id: v.id, issue: f.kind === "session" || f.kind === "issue" ? f.issue ?? null : null })),
+			finds: (q) => found(views(), q).map(findOpen),
 			sheet,
 			session: () => sessionHere(width),
 			agent: (pid, attempt) => agents.get(sessionKey({ project: pid, attempt }))?.info ?? null,

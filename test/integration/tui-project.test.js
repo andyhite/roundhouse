@@ -123,27 +123,35 @@ async function world({ work = false, stopped = false, installed = null, guided =
 			status: { ...r.status, active: [...r.status.active, { runId: "r5", id: "w2", role: "generator", title: "w2", state: "running", start: NOW - 60_000, tab: "11", reported: reported() }] } };
 		return { ...g, issues: g.issues.filter((i) => !gone.has(i.id)), ...(stopped && { status: { ...g.status, running: false, active: [] } }) };
 	};
-	const views = makeViews({
-		instance: "aaaaaaaa-0000-4000-8000-000000000001", env, poll: 3_600_000,
-		list: async () => ({ revision: 1, projects }),
-		loops: async () => ({ loops: [{ id: ID, desired: { revision: 1, run: true, mode: "continuous", paused: false }, observed: { stale: false, act: "running", alive: true } }] }),
-		read: async () => read(), act: async () => ({}),
-	});
-	const d = await startDaemon({ env, release: "1.0.0", instance: "aaaaaaaa-0000-4000-8000-000000000001", methods: { ...views.methods, "projects.list": { access: "read", run: () => ({ revision: 1, projects }) } } });
-	expect(d.code).toBe(0);
-	await views.start();
-	cleanup.push(async () => { views.close(); await d.stop(); });
-	const open = async (cols, rows, o = {}) => {
-		const t = await pty([...argv, "project", "ballast"], { cols, rows, env, ...o });
+	// restart: the daemon replaced by another instance serving the same rows (a reconnect, read afresh)
+	const serve = async (instance) => {
+		const views = makeViews({
+			instance, env, poll: 3_600_000,
+			list: async () => ({ revision: 1, projects }),
+			loops: async () => ({ loops: [{ id: ID, desired: { revision: 1, run: true, mode: "continuous", paused: false }, observed: { stale: false, act: "running", alive: true } }] }),
+			read: async () => read(), act: async () => ({}),
+		});
+		const d = await startDaemon({ env, release: "1.0.0", instance, methods: { ...views.methods, "projects.list": { access: "read", run: () => ({ revision: 1, projects }) } } });
+		expect(d.code).toBe(0);
+		await views.start();
+		let up = true;
+		const stop = async () => { if (up) { up = false; views.close(); await d.stop(); } };
+		cleanup.push(stop);
+		return { views, stop };
+	};
+	let daemon = await serve("aaaaaaaa-0000-4000-8000-000000000001");
+	const open = async (cols, rows, { args = ["project", "ballast"], ...o } = {}) => {
+		const t = await pty([...argv, ...args], { cols, rows, env, ...o });
 		cleanup.push(() => t.close());
 		return t;
 	};
 	// drop: the issues the next read leaves out (a selection disappearing under the view); member: change the registry's
 	// entry for ballast, then refresh (a path another project took, a missing checkout, a relocation)
-	return { home, repo, state, kata, open, repoOf, env, release, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); },
-		ask: (id) => { live.ask = id; writeFileSync(stateFile, JSON.stringify(reported())); }, reread: () => views.refresh(ID),
+	return { home, repo, state, kata, open, repoOf, env, release, drop: async (...ids) => { gone = new Set(ids); await daemon.views.refresh(ID); },
+		ask: (id) => { live.ask = id; writeFileSync(stateFile, JSON.stringify(reported())); }, reread: () => daemon.views.refresh(ID),
 		answers: () => readFileSync(inbox, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).answer),
-		member: async (o) => { projects[0] = { ...projects[0], ...o }; await views.refresh(ID); } };
+		member: async (o) => { projects[0] = { ...projects[0], ...o }; await daemon.views.refresh(ID); },
+		restart: async () => { await daemon.stop(); daemon = await serve("bbbbbbbb-0000-4000-8000-000000000002"); } };
 }
 
 const shot = (t, name) => { const dir = process.env.TUI_SHOTS; if (dir) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, `${name}.txt`), `${t.screen()}\n`); } };
@@ -277,6 +285,69 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.waitFor(/In progress · 3/); // lanes side by side
 		await t.send(RIGHT); // to the next lane
 		shot(t, "wide-board");
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
+
+	test("a comment dialog keeps its issue and draft from wide to narrow to wide, and posts to that issue", async () => {
+		const w = await world(), t = await w.open(140, 42);
+		await t.waitFor("Window restoration");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		await t.send("c");
+		await t.send("kept through resizes");
+		await t.waitFor("kept through resizes█");
+		await t.resize(90, 30); // narrow: the list alone, the dialog over it
+		await t.waitFor((s) => s.includes("Comment on n601") && s.includes("kept through resizes█") && !s.includes("Inspector"));
+		shot(t, "narrow-comment-resized");
+		await t.resize(140, 42);
+		await t.waitFor((s) => s.includes("Inspector") && s.includes("Comment on n601") && s.includes("kept through resizes█"));
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("Posted your comment on n601.");
+		expect(w.kata.read().writes.filter((x) => x[0] === "comment")).toEqual([["comment", "n601", "kept through resizes", null]]);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
+
+	test("a daemon restart under an open dialog: the same rows and selection, the draft kept, and the post goes to the dialog's issue", async () => {
+		const w = await world(), t = await w.open(140, 42);
+		await t.waitFor("Window restoration");
+		await t.send(KEY.down);
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		const rows = t.screen().split("\n").filter((l) => l.includes("│")).map((l) => l.slice(0, 50)); // the list's side
+		await t.send("c");
+		await t.send("across a restart");
+		await t.waitFor("across a restart█");
+		await w.restart();
+		await t.waitFor((s) => s.includes("The daemon restarted; this view was read afresh.") && !s.includes("Offline: "));
+		expect(t.screen()).toContain("Comment on n601");
+		expect(t.screen()).toContain("across a restart█");
+		shot(t, "wide-comment-restarted");
+		await t.send(KEY.esc); // the dialog closes, its draft kept: the list under it is as it was
+		await t.waitFor(() => chosen(t).includes("Restore windows after a crash"));
+		expect(t.screen().split("\n").filter((l) => l.includes("│")).map((l) => l.slice(0, 50))).toEqual(rows);
+		await t.send("c");
+		await t.waitFor("across a restart█");
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("Posted your comment on n601.");
+		expect(w.kata.read().writes.filter((x) => x[0] === "comment")).toEqual([["comment", "n601", "across a restart", null]]);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
+	}, 60_000);
+
+	test("Enter on a Dashboard Needs you row opens that request selected in its Project's Needs you; Back returns to the row", async () => {
+		const w = await world({ work: true }), t = await w.open(140, 42, { args: ["dashboard"] });
+		await t.waitFor("Proposal: kn1");
+		await t.send(KEY.tab); // Needs you
+		await downTo(t, "kn1"); // the last of three: not the row a fresh list would select
+		await t.send(KEY.enter);
+		await t.waitFor((s) => s.includes("Project · ballast") && s.includes("[3 Needs you") && chosen(t).includes("Pick the focus order"));
+		shot(t, "dashboard-need-opened");
+		await t.send(KEY.esc);
+		await t.waitFor("Roundhouse · Dashboard");
+		expect(chosen(t)).toContain("kn1");
 		await t.send("q");
 		expect(await t.exited).toBe(0);
 	}, 60_000);

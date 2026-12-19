@@ -129,6 +129,33 @@ describe("roundhouse dashboard and project in a terminal", () => {
 		expect(w.acts).toEqual([]);
 	}, 30_000);
 
+	test("project NAME exits on its own, q with 0 and Ctrl-C too, sending nothing: its loop keeps running and no Dashboard is touched", async () => {
+		const w = await world();
+		for (const key of ["q", "\x03"]) {
+			const t = await w.open(["project", "ballast"], { cols: 100, rows: 30 });
+			await t.waitFor("Project · ballast");
+			await t.send(key);
+			expect(await t.exited).toBe(0);
+			await t.settle();
+			restored(t);
+		}
+		expect(w.acts).toEqual([]);
+		// its feed ending: the daemon replaced by one that no longer lists beta refuses its scope, and it exits with why
+		const t = await w.open(["project", "beta"], { cols: 100, rows: 30 });
+		await t.waitFor("Project · beta");
+		const at = projects.findIndex((p) => p.id === ids.beta), [beta] = projects.splice(at, 1);
+		cleanup.push(() => { projects.splice(at, 0, beta); });
+		await w.replace();
+		expect(await t.exited).toBe(1);
+		await t.settle();
+		restored(t);
+		expect(t.screen().replace(/\s+/g, " ")).toContain(`roundhouse project: beta isn't being followed any more: ${ids.beta} isn't a registered project`);
+		const d = await w.open(["dashboard"], { cols: 100, rows: 30 }); // a Dashboard opened since still shows its loop running, its sessions on
+		await d.waitFor(() => /ballast\s+Running\s+3\/3/.test(d.line("ballast")));
+		await d.send("q");
+		expect(await d.exited).toBe(0);
+	}, 30_000);
+
 	test("banners say what may be stale: a project's failed read, the daemon down, then replaced; the views keep their rows meanwhile", async () => {
 		const w = await world(), t = await w.open(["dashboard"], { cols: 100, rows: 30 });
 		await t.waitFor("ballast");

@@ -6,7 +6,9 @@
 // refused stale by the daemon rather than acted on. Pure: the app (./app.ts) passes the views in.
 import type { Action, ProjectView } from "../../src/views/model.ts";
 import type { ActivityRow, ShellSession } from "../../src/tower/overview.ts";
+import { FEED_KIND } from "../../src/tower/feed.ts";
 import type { FindRow } from "../../src/tower/window.ts";
+import type { Goal, Open, Region } from "./state.ts";
 import { fit, wrap } from "./text.ts";
 
 export const SORTS = ["order", "name", "loop", "slots", "ready", "needs", "today"] as const;
@@ -111,6 +113,39 @@ export const activityRows = (views: ProjectView[], max = 50): { v: ProjectView; 
 export function found(views: ProjectView[], text: string): { v: ProjectView; f: FindRow }[] {
 	const words = text.toLowerCase().split(/\s+/).filter(Boolean);
 	return views.flatMap((v) => v.find.map((f) => ({ v, f }))).filter(({ f }) => { const hay = `${f.label} ${f.detail}`.toLowerCase(); return words.every((w) => hay.includes(w)); });
+}
+
+// What a Dashboard row or Find result opens in its Project (state.ts arrive reaches it): a session its issue with the
+// session's details (a session with no run id only its issue); a request that request; an Activity row its issue, or for
+// an approval asked the issue's request still waiting. Feed entries name no Run, so a Run's activity opens its issue,
+// whose inspector shows the Run. A project row, Find's project and "more" rows open the project alone.
+const sessionGoal = (id: string, issue: string): Goal => (id.startsWith("run ") ? { kind: "session", issue, attempt: id.slice(4) } : { kind: "issue", issue });
+export function openOf(views: ProjectView[], rows: Row[], region: Region, key: string): Open | null {
+	if (region === "projects") {
+		const x = rows.find((t) => t.key === key);
+		return !x ? null : { id: x.v.id, goal: x.kind === "session" ? sessionGoal(x.s.id, x.s.issue) : null };
+	}
+	if (region === "activity") {
+		const x = activityRows(views).find((r) => r.key === key), issue = x?.a.issue;
+		return !x ? null : { id: x.v.id, goal: !issue ? null : x.a.event === FEED_KIND.approval?.words ? { kind: "need", need: null, issue } : { kind: "issue", issue } };
+	}
+	const x = needRows(views).find((r) => r.key === key);
+	return x ? { id: x.v.id, goal: { kind: "need", need: x.n.id, issue: x.n.issue } } : null;
+}
+export const findOpen = ({ v, f }: { v: ProjectView; f: FindRow }): Open =>
+	({ id: v.id, goal: !f.issue ? null : f.kind === "session" ? sessionGoal(f.id, f.issue) : f.kind === "issue" ? { kind: "issue", issue: f.issue } : null });
+
+// A Dashboard dialog whose project left the registry (an action, a bulk, a reorder, Set up, a start's preview) closes
+// rather than act on what is no longer listed: why, with what was typed into it, so nothing typed is lost; null while
+// every project it acts on is still listed.
+export function orphaned(d: Dialog, listed: (id: string) => boolean): string | null {
+	const of = (op: Op | undefined): { id: string; name?: string }[] => !op || op.kind === "add" ? [] : op.kind === "act" ? [op.target] : op.kind === "bulk" ? op.targets : [{ id: op.id, ...("name" in op ? { name: op.name } : {}) }];
+	const all = (x: Dialog): { id: string; name?: string }[] => x.kind === "input" ? (x.setup ? [x.setup] : []) : x.choices.flatMap((c) => [...of(c.op), ...(c.next ? all(c.next) : [])]);
+	const names = new Map<string, string>(); // a preview names only its id
+	for (const t of all(d)) if (!listed(t.id)) names.set(t.id, t.name ?? names.get(t.id) ?? t.id);
+	const gone = [...names.values()];
+	if (!gone.length) return null;
+	return `${gone.join(", ")} ${gone.length > 1 ? "are" : "is"} no longer registered: ${d.title} closed${d.kind === "input" && d.text ? `; what you typed: ${d.text}` : ""}.`;
 }
 
 // The footer's figures across every project: loops running, regular sessions of their slots, what runs in no regular

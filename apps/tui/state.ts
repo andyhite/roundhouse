@@ -24,6 +24,10 @@
 // show` gives a command for it (./agents.ts): a steer (its draft kept per attempt until a post of that revision
 // succeeds) bound to the generation shown, a permission bound to the exact request and generation shown, a reveal. Its
 // edits settle through settledAgent like a dialog's; none is a Kata answer.
+// A Project pushed from the Dashboard (a row's Enter, a Find result) carries its goal: the issue, the request waiting on
+// you or the session the row names. Until the project's view is read nothing is selected (never a neighbour standing in
+// for it); then arrive() selects it, opens a session's overlay, or, when it can't be reached, opens as far as it can (a
+// request answered falls back to its issue) and says why on the page's notice line.
 import { browse0, groupsFor, LAYOUTS, SORTS, CLOSED, type Browse, type ViewOpts } from "./browser.ts";
 import { SORTS as COLUMNS, addDialog, findDialog, scrolled, type Dialog as DashDialog, type Op, type Sheet, type Sort } from "./dashboard.ts";
 import { TABS, type PubField, type Tab } from "./inspector.ts";
@@ -54,10 +58,15 @@ export type Dialog = { busy: number | null; error: string | null } & (
 	| { kind: "answer"; need: string; issue: string; asks: string | null; hold: string | null; digest: string | null; focus: number }
 	// a live agent question (its row `live <run>`), on the ask id and omp run shown; focus: the field (0) or Send (1)
 	| { kind: "live"; need: string; run: string; ask: string; generation: string | null; issue: string; focus: number });
+// goal: what the page was opened to show, until its view is read (arrive)
 export interface ProjectPage extends Common {
-	kind: "project"; id: string; inspector: boolean; dest: Dest;
+	kind: "project"; id: string; inspector: boolean; dest: Dest; goal: Goal | null;
 	browse: Browse; find: boolean; tab: Tab; expanded: string[]; linking: string | null; dialog: Dialog | null; notice: string | null;
 }
+// What a Dashboard row or Find result opens in its Project: an issue; a request waiting on you (need: its Needs you row's
+// id; null: whichever of the issue's waits); a session's issue with the session's details over it.
+export type Goal = { kind: "issue"; issue: string } | { kind: "need"; need: string | null; issue: string | null } | { kind: "session"; issue: string; attempt: string };
+export interface Open { id: string; goal: Goal | null }
 export type DashboardPage = Common & { kind: "dashboard"; sort: Sort; folded: string[] };
 export type Page = DashboardPage | ProjectPage;
 // rev is the draft's last change, stamped from seq so it never repeats, even after a cleared draft starts over: a
@@ -91,10 +100,12 @@ export const mayQuit = (nav: Nav, k: { name?: string; ctrl?: boolean; meta?: boo
 };
 
 export const dashboard = (): Page => ({ kind: "dashboard", region: "projects", sel: {}, sort: { col: "order", desc: false }, folded: [] });
-export const project = (id: string, issue: string | null = null): ProjectPage => ({
-	kind: "project", id, inspector: false, dest: "issues", region: "issues", sel: issue ? { issues: { key: issue, at: 0 } } : {},
-	browse: browse0(), find: false, tab: "issue", expanded: [], linking: null, dialog: null, notice: null,
-});
+// A goal's row is picked by key at no place (-1): a list that lacks it selects nothing rather than its first row.
+export const project = (id: string, goal: Goal | null = null): ProjectPage => {
+	const dest: Dest = goal?.kind === "need" ? "needs" : "issues", key = !goal ? null : goal.kind === "need" ? goal.need ?? "" : goal.issue;
+	return { kind: "project", id, inspector: false, dest, goal, region: dest, sel: key === null ? {} : { [dest]: { key, at: -1 } },
+		browse: browse0(), find: false, tab: "issue", expanded: [], linking: null, dialog: null, notice: null };
+};
 export const start = (page: Page): Nav => ({ pages: [page], help: false, drafts: {}, dialog: null, seq: 0, session: null });
 export const top = (nav: Nav): Page => nav.pages[nav.pages.length - 1];
 export const draftKey = (projectId: string, issue: string) => `${projectId}\t${issue}`;
@@ -165,12 +176,12 @@ export interface ProjectCtx {
 export interface Ctx {
 	width: Width;
 	keys: (region: Region) => string[]; // the rows a region shows now, in order
-	open: (region: Region, key: string) => { id: string; issue: string | null } | null; // the Project a Dashboard row opens
+	open: (region: Region, key: string) => Open | null; // the Project a Dashboard row opens, and what in it
 	project?: ProjectCtx;
 	menu?: (key: string) => DashDialog | null; // the actions of the project a Dashboard row belongs to
 	all?: () => DashDialog; // All loops (allDialog over the views now)
 	move?: (key: string, delta: number) => Op | string; // reorder a project row: the op, or why not
-	finds?: (text: string) => { id: string; issue: string | null }[]; // Find's results, in order: what each opens
+	finds?: (text: string) => Open[]; // Find's results, in order: what each opens
 	sheet?: (d: DashDialog) => Sheet; // how the open Dashboard dialog is laid out on the screen now
 	session?: () => SessionRef | { why: string }; // the session i opens here (the selected row's, issue's or attempt's), or why none
 	agent?: (project: string, attempt: string) => AgentInfo | null; // its `agent show` as last read, null until read
@@ -244,7 +255,7 @@ function inDialog(nav: Nav, d: DashDialog, key: Key, ctx: Ctx): Outcome {
 		if (d.purpose === "find") {
 			const hit = ctx.finds?.(d.text)[d.at];
 			if (!hit) return { nav };
-			return { nav: { ...nav, dialog: null, pages: [...nav.pages, project(hit.id, hit.issue)] } };
+			return { nav: { ...nav, dialog: null, pages: [...nav.pages, project(hit.id, hit.goal)] } };
 		}
 		if (!text) return { nav, notice: d.purpose === "add" ? "Type a checkout's folder first." : "Type the check command first." };
 		if (d.purpose === "add") return { nav: set(null), op: { kind: "add", path: text } };
@@ -386,7 +397,7 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 		if (row === undefined) return { nav };
 		if (page.kind === "dashboard") {
 			const to = ctx.open(region, row);
-			return to ? { nav: { ...nav, pages: [...nav.pages, project(to.id, to.issue)] } } : { nav };
+			return to ? { nav: { ...nav, pages: [...nav.pages, project(to.id, to.goal)] } } : { nav };
 		}
 		if (region !== "detail") return { nav: put({ ...page, region: "detail", inspector: !beside(page, ctx.width) || page.inspector }) };
 		return { nav };
@@ -424,8 +435,8 @@ export function press(nav: Nav, key: Key, ctx: Ctx): Outcome {
 
 function move<P extends Page>(page: P, region: Region, keys: string[], step: number): P {
 	const at = selected(page, region, keys);
-	if (at < 0) return page;
-	const to = clamp(at + step, keys.length);
+	if (!keys.length) return page;
+	const to = at < 0 ? 0 : clamp(at + step, keys.length); // nothing selected (a goal that wasn't there): the first row
 	return { ...page, sel: { ...page.sel, [region]: { key: keys[to] ?? "", at: to } } };
 }
 const choose = (page: ProjectPage, region: Region, key: string, keys: string[]): ProjectPage =>
@@ -759,5 +770,53 @@ export function reconcile(nav: Nav, exists: (projectId: string, kind: Bound, key
 		return out;
 	});
 	return changed ? { ...nav, pages } : nav;
+}
+
+// What a Project's view shows now, as arrive() needs it: null while it isn't read yet; why nothing of it can be reached
+// (no longer registered, its issues unread, not followed); else issues: the issue list's rows (keys) as the page shows
+// them; row: an issue among the project's, null when it isn't; needs: the requests waiting on you, in order; session:
+// whether that attempt still runs; stale: why what's shown may be out of date (offline, a failed read), else null.
+export type Sight = null | { why: string } | {
+	issues: string[]; row: (issue: string) => { closed: boolean } | null; needs: { id: string; issue: string | null }[];
+	session: (attempt: string) => boolean; stale: string | null;
+};
+// Each Project page still on its way to a goal reaches it once its view is read: the row selected, a session's overlay
+// opened (on the top page, unless another overlay is open), or the page opened as far as it can with why on its notice.
+export function arrive(nav: Nav, sight: (page: ProjectPage) => Sight): Nav {
+	if (!nav.pages.some((p) => p.kind === "project" && p.goal && sight(p))) return nav; // nothing to reach yet
+	let session = nav.session;
+	const pages = nav.pages.map((p, i): Page => {
+		if (p.kind !== "project" || !p.goal) return p;
+		const s = sight(p), g = p.goal;
+		if (!s) return p;
+		const what = g.kind === "need" ? "that request" : g.issue;
+		if ("why" in s) return { ...p, goal: null, notice: `Can't open ${what}: ${s.why}.` };
+		const notes: string[] = [];
+		let out: ProjectPage = { ...p, goal: null };
+		const toIssue = (issue: string) => {
+			const at = s.issues.indexOf(issue), row = s.row(issue);
+			out = { ...out, dest: "issues", region: "issues", sel: { ...out.sel, issues: { key: issue, at } } };
+			if (at < 0) notes.push(!row ? `${issue} is no longer among this project's issues (closed and dropped, moved or deleted).`
+				: row.closed ? `${issue} is closed, and closed issues are folded away here: v › Closed issues shows them.`
+				: `${issue} isn't shown by this view (its search, folds or layout).`);
+		};
+		if (g.kind === "need") {
+			const at = s.needs.findIndex((n) => (g.need ? n.id === g.need : n.issue === g.issue)), hit = s.needs[at];
+			if (hit) out = { ...out, sel: { ...out.sel, needs: { key: hit.id, at } } };
+			else {
+				notes.push(g.need ? "That request no longer waits on you (answered or withdrawn)." : `No request of ${g.issue} waits on you now.`);
+				if (g.issue) toIssue(g.issue);
+			}
+		} else {
+			toIssue(g.issue);
+			if (g.kind === "session") {
+				if (!s.session(g.attempt)) notes.push(`${g.issue}'s session has ended: its History tab lists it (select it, then i).`);
+				else if (i === nav.pages.length - 1 && !session) session = overlay({ project: p.id, attempt: g.attempt, issue: g.issue });
+			}
+		}
+		if (notes.length && s.stale) notes.push(`This view may be out of date (${s.stale}).`);
+		return notes.length ? { ...out, notice: notes.join(" ") } : out;
+	});
+	return { ...nav, pages, session };
 }
 

@@ -23,9 +23,9 @@ Commands omit the `roundhouse` prefix where clear. “None” in the proposed co
 | Sync now | `roundhouse sync [--json]` | None | Project menu (only with a `source`) |
 | All loops: start / restart / stop active | Loop over projects | `start\|restart\|stop --all` with exact target preview and confirmation | All loops menu; show per-project results |
 | Update available | Block compares running and installed code | `version`, `update --check`, `update`, `projects status --json` | Distinguish install from restarting outdated loops |
-| Needs you / Activity | `roundhouse waiting`; `$(roundhouse state-dir)/feed.jsonl` | Aggregated across projects by the daemon | Right panel; Enter opens the request in `project` |
+| Needs you / Activity | `roundhouse waiting`; `$(roundhouse state-dir)/feed.jsonl` | Aggregated across projects by the daemon | Right panel; Enter opens the exact destination in `project`: a request selected in its Needs you, an Activity row's issue (an approval's waiting request), a session's issue with its details; one no longer there opens as far as it can and says why |
 | Stale / offline / Reconnect | None | Daemon connection state in the status stream | Banner, disabled controls, Reconnect |
-| Quick find (project, sessions, queued, held) | `roundhouse next --queue` per project | None; the TUI filters the aggregate | Find picker |
+| Quick find (project, sessions, queued, held) | `roundhouse next --queue` per project | None; the TUI filters the aggregate | Find picker; a result opens like its Dashboard row |
 | Status line, toasts, sidebar, indicator | See native-only | Live updates through `projects status --json --watch` | Footer and in-app notices; no second OS notifier |
 
 ## 2. Project view (`roundhouse project [name]`)
