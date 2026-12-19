@@ -313,6 +313,25 @@ describe("through the daemon and the CLI", () => {
 		expect(l.projects.map((p) => [p.id, p.shown])).toEqual([[id, "A"]]);
 	});
 
+	test("projects.set with a path checks every field and the revision before it relocates: a refused one moves nothing; together they save in one revision", async () => {
+		const w = world();
+		await daemon(w);
+		const a = await w.repo("a"), id = w.idOf(a), moved = join(w.root, "moved");
+		const writer = await client(w, "writer");
+		cleanup.push(() => writer.close());
+		await writer.call("projects.add", { path: a });
+		renameSync(a, moved);
+		const before = await writer.call("projects.list");
+		expect(before.projects[0]).toMatchObject({ path: a, status: "missing" });
+		expect(await kind(writer.call("projects.set", { id, path: moved, slots: 0 }))).toBe("params");
+		expect(await kind(writer.call("projects.set", { id, path: moved, name: " x" }))).toBe("params");
+		expect(await kind(writer.call("projects.set", { id, path: moved, slots: 3, revision: before.revision + 1 }))).toBe("stale");
+		expect(await writer.call("projects.list")).toEqual(before); // still missing at its old path, nothing written
+		expect(await writer.call("projects.set", { id, path: moved, slots: 3, name: "A", revision: before.revision })).toMatchObject({ path: moved, member: { slots: 3, name: "A" } });
+		const after = await writer.call("projects.list");
+		expect([after.revision, after.projects[0]]).toEqual([before.revision + 1, expect.objectContaining({ path: moved, status: "ok", slots: 3, shown: "A" })]);
+	});
+
 	test("projects import previews without writing, applies through the daemon, leaves kv.json alone, and a torn kv.json imports nothing", async () => {
 		const w = world();
 		await daemon(w);

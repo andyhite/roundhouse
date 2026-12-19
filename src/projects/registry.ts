@@ -240,29 +240,33 @@ export function moveProject(deps: RegistryDeps, req: { id: string; to: number; r
 	});
 }
 
-// Sets id's display name, slots or host preference (null clears one; an absent field is left).
-export function setProject(deps: RegistryDeps, req: { id: string; name?: string | null; slots?: number | null; host?: Host | null; revision?: number }): Promise<{ member: Member }> {
+// Sets id's display name, slots or host preference (null clears one; an absent field is left) and, with path, points id at
+// its moved checkout there, all in one registry update: every field and the path are checked before anything is written,
+// so a refused or stale request changes nothing (the record is rewritten only once the whole change is accepted).
+export function setProject(deps: RegistryDeps, req: { id: string; name?: string | null; slots?: number | null; host?: Host | null; path?: string; revision?: number }): Promise<{ member: Member; path?: string }> {
 	return update(deps, req.revision, async (reg) => {
 		const { m } = member(reg, req.id);
 		const before = JSON.stringify(m);
+		let path: string | undefined;
+		if (req.path !== undefined) {
+			const r = await resolvePath(deps, req.path);
+			if (!r.ok) throw new RegistryError("refused", r.why, r.next);
+			if (r.id !== req.id) throw new RegistryError("refused", `${r.root} is project ${r.id}, not ${req.id}`, "Pick the checkout that holds this project's identity, or add that one as a project of its own.");
+			if (r.moved) await requireState(deps.run, r.root, deps);
+			path = r.root;
+		}
 		if (req.name !== undefined) m.name = req.name;
 		if (req.slots !== undefined) m.slots = req.slots;
 		if (req.host !== undefined) m.host = req.host;
-		return { result: { member: m }, changed: JSON.stringify(m) !== before };
+		return { result: { member: m, ...(path !== undefined && { path }) }, changed: JSON.stringify(m) !== before };
 	});
 }
 
 // Points id at the checkout path: only one that holds id's own identity (a moved checkout, whose record is rewritten).
 // A copy, another project or a checkout with no identity is refused, so membership never moves by name or path alone.
-export function relocateProject(deps: RegistryDeps, req: { id: string; path: string; revision?: number }): Promise<{ id: string; path: string }> {
-	return update(deps, req.revision, async (reg) => {
-		member(reg, req.id);
-		const r = await resolvePath(deps, req.path);
-		if (!r.ok) throw new RegistryError("refused", r.why, r.next);
-		if (r.id !== req.id) throw new RegistryError("refused", `${r.root} is project ${r.id}, not ${req.id}`, "Pick the checkout that holds this project's identity, or add that one as a project of its own.");
-		if (r.moved) await requireState(deps.run, r.root, deps);
-		return { result: { id: r.id, path: r.root }, changed: false };
-	});
+export async function relocateProject(deps: RegistryDeps, req: { id: string; path: string; revision?: number }): Promise<{ id: string; path: string }> {
+	const r = await setProject(deps, req);
+	return { id: req.id, path: r.path ?? req.path };
 }
 
 // ── importing the Tern plugin's list ──────────────────────────────────────────────────────────────

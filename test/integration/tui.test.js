@@ -668,6 +668,31 @@ describe("the Dashboard operates every project", () => {
 		await a.waitFor("hotel (88888888) is shown as Hotel.", 20_000);
 		await b.waitFor("Hotel");
 		expect((await listProjects(deps)).projects[1]).toMatchObject({ shown: "Hotel", host: "tern", path: hotel });
+		// hotel's checkout moved: a refused name with the new path relocates nothing; a concurrent edit makes the combined save
+		// stale, the edits kept and nothing moved; tried again, the path and the name save together
+		const moved = `${hotel}-moved`;
+		renameSync(hotel, moved);
+		await settings("Hotel");
+		await a.send("x".repeat(60)); // 65 characters: over the limit
+		await a.send(KEY.down);
+		await a.send("-moved");
+		await a.send(KEY.enter);
+		await a.waitFor("Not saved: --display-name takes a name of 1 to 64 characters", 20_000);
+		expect((await listProjects(deps)).projects[1]).toMatchObject({ path: hotel, status: "missing" });
+		await esc(a, (s) => !s.includes("Hotel · Project settings"));
+		await settings("Hotel");
+		await a.send(" Inn");
+		await a.send(KEY.down);
+		await a.send("-moved");
+		await setProject(deps, { id: H, slots: 3 });
+		await a.send(KEY.enter);
+		await a.waitFor("Not saved: the registry is at revision 6, not 5", 20_000);
+		expect([a.line("Display name"), a.line("Checkout")]).toEqual([expect.stringContaining("> Hotel Inn"), expect.stringContaining(`> ${moved}`)]);
+		expect((await listProjects(deps)).projects[1]).toMatchObject({ path: hotel, status: "missing", slots: 3 });
+		await a.send(KEY.enter);
+		await a.waitFor(`Hotel (88888888) is now at ${moved}; nothing was moved.`, 20_000);
+		await b.waitFor("Hotel Inn");
+		expect((await listProjects(deps)).projects[1]).toMatchObject({ shown: "Hotel Inn", path: moved, status: "ok", slots: 3, host: "tern" });
 		for (const t of [a, b]) { await t.send("q"); expect(await t.exited).toBe(0); }
 		expect(acts).toEqual([]); // nothing started, stopped or restarted
 	}, 90_000);

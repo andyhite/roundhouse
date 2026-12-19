@@ -7,7 +7,7 @@
 // reviewed basis (revision, owner, launch settings, membership, the action and options asked) on the no-terminal and the
 // terminal paths, and the foreground run's follow, signals and exit. Nothing starts a process apart from git.
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "../../../src/daemon/client.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
@@ -128,6 +128,31 @@ describe("registry operations and targeting", () => {
 		expect(slots.out).toBe(`Saved 4 slots; loop ${pid} runs that many from now on.`);
 		expect(JSON.parse(readFileSync(join(a.st, "slots"), "utf8"))).toEqual({ run: w.launches[0].pid * 10, slots: 4 });
 		expect((await list()).projects[0].slots).toBe(4);
+	});
+
+	test("set --path with other settings is one change: a moved checkout with refused slots or name, or a concurrent edit, stays unmoved; a valid combined save moves it and saves the rest", async () => {
+		const w = await world(), a = w.checkout("alpha"), moved = join(w.root, "moved");
+		await w.cli(["projects", "add", a.dir]);
+		renameSync(a.dir, moved);
+		const list = async () => JSON.parse((await w.cli(["projects", "list", "--json"])).out);
+		const set = (rev, ...flags) => w.cli(["projects", "set", a.id, "--revision", String(rev), "--path", moved, ...flags]);
+		const r0 = await list(), record = readFileSync(join(a.st, "project.json"), "utf8");
+		expect(r0.projects[0]).toMatchObject({ path: a.dir, status: "missing" });
+		for (const [flags, why] of [[["--slots", "0"], "--slots takes a whole number from 1 to 1000"], [["--slots", "1001"], "--slots"], [["--display-name", "x".repeat(65)], "--display-name takes a name"]]) {
+			const r = await set(r0.revision, ...flags);
+			expect([r.code, r.err]).toEqual([2, expect.stringContaining(why)]);
+		}
+		await w.cli(["projects", "set", a.id, "--host", "tern"]); // another client, after the form read r0
+		const r1 = await list();
+		const stale = await set(r0.revision, "--slots", "4");
+		expect([stale.code, stale.err]).toEqual([1, expect.stringContaining(`the registry is at revision ${r1.revision}, not ${r0.revision}`)]);
+		expect(await list()).toEqual(r1);
+		expect(r1.projects[0]).toMatchObject({ path: a.dir, status: "missing" });
+		expect(readFileSync(join(a.st, "project.json"), "utf8")).toBe(record); // the state record still names the old folder
+		const ok = await set(r1.revision, "--slots", "4", "--display-name", "Alpha");
+		expect(ok).toEqual({ code: 0, out: [`alpha (${a.id.slice(0, 8)}) is now at ${moved}; nothing was moved.`, `alpha (${a.id.slice(0, 8)}) is shown as Alpha.`, "Saved 4 slots: the next start runs that many."].join("\n"), err: "" });
+		const r2 = await list();
+		expect([r2.revision, r2.projects[0]]).toEqual([r1.revision + 1, expect.objectContaining({ path: moved, status: "ok", slots: 4, shown: "Alpha", host: "tern" })]);
 	});
 
 	test("no target is the checkout the command runs in; an unregistered one names the add", async () => {

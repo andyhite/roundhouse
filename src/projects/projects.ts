@@ -26,7 +26,9 @@
 //   that many from now on), --host tern|headless|none (the preference for future starts; a running loop keeps its
 //   host), --path DIR (the project's checkout moved there: only a checkout holding its identity), --revision N (the
 //   registry revision the change was decided on, as the Dashboard's Project settings sends it: another is stale, nothing
-//   changed; without it, the revision listed now). These start the daemon when none runs.
+//   changed; without it, the revision listed now). set checks every value before it connects and sends the path with
+//   the other fields as one projects.set, so a refused value or a stale revision changes nothing, the path included.
+//   These start the daemon when none runs.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DaemonError, connect as daemonConnect, type ConnectOptions, type Connection } from "../daemon/client.ts";
@@ -39,7 +41,7 @@ import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { isUuid } from "../runtime/project-state.ts";
 import { subscribe, watchViews, type ScopeParams, type State } from "../views/client.ts";
 import { ACTIONS } from "../views/model.ts";
-import { RegistryError, listProjects, parseTernKv, previewImport, readRegistry, type ImportPreview, type Listed } from "./registry.ts";
+import { RegistryError, listProjects, parseTernKv, previewImport, readRegistry, validName, validSlots, type ImportPreview, type Listed } from "./registry.ts";
 
 export const USAGE = "usage: roundhouse projects list [--json] | status [ID|NAME] [--json] [--watch] | import [--kv FILE] [--apply DIGEST] [--json] | add <dir> [--name NAME] [--slots N] [--host tern|headless] [--json] | remove <project> [--json] | move <project> (--before <project> | --last) [--json] | set <project> [--display-name NAME | --clear-name] [--slots N] [--host tern|headless|none] [--path DIR] [--revision N] [--json]";
 // The Tern block's setup helpers (./project.ts), JSON for its pickers and dialogs.
@@ -211,9 +213,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 		for (let i = 0; i < rest.length; i++) {
 			const a = rest[i] ?? "", v = rest[i + 1];
 			if (a === "--json") json = true;
-			else if ((a === "--name" && sub === "add") || (a === "--display-name" && sub === "set")) { if (v === undefined) return usage(`${a} takes a name`); name = v; i++; }
+			else if ((a === "--name" && sub === "add") || (a === "--display-name" && sub === "set")) { if (v === undefined || !validName(v)) return usage(`${a} takes a name of 1 to 64 characters without control characters or outer spaces`); name = v; i++; }
 			else if (a === "--clear-name" && sub === "set") name = null;
-			else if (a === "--slots" && (sub === "add" || sub === "set")) { if (!/^\d+$/.test(v ?? "")) return usage("--slots takes a whole number from 1 to 1000"); slots = Number(v); i++; }
+			else if (a === "--slots" && (sub === "add" || sub === "set")) { const n = Number(v); if (!/^\d+$/.test(v ?? "") || !validSlots(n)) return usage("--slots takes a whole number from 1 to 1000"); slots = n; i++; }
 			else if (a === "--host" && (sub === "add" || sub === "set")) { if (!validHost(v) && !(v === "none" && sub === "set")) return usage(`--host takes tern or headless${sub === "set" ? " (none clears it)" : ""}`); host = v === "none" ? null : v; i++; }
 			else if (a === "--path" && sub === "set") { if (!v) return usage("--path takes the checkout's new folder"); path = v; i++; }
 			else if (a === "--revision" && sub === "set") { if (!/^\d+$/.test(v ?? "")) return usage("--revision takes the registry's revision, a whole number"); expected = Number(v); i++; }
@@ -252,17 +254,15 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 					}
 					print(await c.call("projects.move", { id: p.id, to, revision }), `Moved ${label}${before !== undefined ? ` before ${before}` : " to the end"}.`);
 				} else {
+					// One projects.set carries the path with the other fields: a refused field or a stale revision moves nothing.
+					const out = await c.call("projects.set", { id: p.id, revision, ...(path !== undefined && { path: typedPath(path, cwd, env) }), ...(name !== undefined && { name }), ...(slots !== undefined && { slots }), ...(host !== undefined && { host }) });
 					const said: string[] = [];
-					let out: unknown = null;
-					if (path !== undefined) { out = await c.call("projects.relocate", { id: p.id, path: typedPath(path, cwd, env), revision }); said.push(`${label} is now at ${typedPath(path, cwd, env)}; nothing was moved.`); }
-					if (name !== undefined || slots !== undefined || host !== undefined) {
-						out = await c.call("projects.set", { id: p.id, revision, ...(name !== undefined && { name }), ...(slots !== undefined && { slots }), ...(host !== undefined && { host }) });
-						if (name !== undefined) said.push(name === null ? `${label} shows its folder's name again.` : `${label} is shown as ${name}.`);
-						if (host !== undefined) said.push(`Host preference ${host ?? "cleared"}: it applies from the next start; a running loop keeps its host.`);
-						if (slots !== undefined) {
-							const pid = applySlots(p.id, slots, env, platform, alive);
-							said.push(`Saved ${slots} slot${slots === 1 ? "" : "s"}${pid ? `; loop ${pid} runs that many from now on` : ": the next start runs that many"}.`);
-						}
+					if (path !== undefined) said.push(`${label} is now at ${typedPath(path, cwd, env)}; nothing was moved.`);
+					if (name !== undefined) said.push(name === null ? `${label} shows its folder's name again.` : `${label} is shown as ${name}.`);
+					if (host !== undefined) said.push(`Host preference ${host ?? "cleared"}: it applies from the next start; a running loop keeps its host.`);
+					if (slots !== undefined) {
+						const pid = applySlots(p.id, slots, env, platform, alive);
+						said.push(`Saved ${slots} slot${slots === 1 ? "" : "s"}${pid ? `; loop ${pid} runs that many from now on` : ": the next start runs that many"}.`);
 					}
 					print(out, said.join("\n"));
 				}

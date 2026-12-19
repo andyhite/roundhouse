@@ -5,7 +5,8 @@
 //   projects.add { path, name?, slots?, host?, revision? } → { member, added }
 //   projects.remove { id, revision? }                    → { removed }
 //   projects.move { id, to, revision? }                  → { order }
-//   projects.set { id, name?, slots?, host?, revision? } → { member }   (null clears a field)
+//   projects.set { id, name?, slots?, host?, path?, revision? } → { member, path? }   (null clears a field; path: as
+//     projects.relocate, in the same update, so a refused field or a stale revision moves nothing)
 //   projects.relocate { id, path, revision? }            → { id, path }
 //   projects.import { entries, source, digest }          → the applied preview (previewImport's, run by the client)
 import { isAbsolute } from "node:path";
@@ -25,6 +26,7 @@ const opt = <T>(p: Record<string, unknown>, key: string, ok: (v: unknown) => v i
 const req = (p: Record<string, unknown>) => ({
 	id: (): string => { if (!isUuid(p.id)) throw bad("id must be a project's uuid"); return p.id; },
 	path: (): string => { if (typeof p.path !== "string" || !isAbsolute(p.path) || p.path.length > 4096) throw bad("path must be an absolute path"); return p.path; },
+	optPath: (): string | undefined => (p.path === undefined ? undefined : req(p).path()),
 	revision: (): number | undefined => { if (p.revision === undefined) return undefined; if (typeof p.revision !== "number" || !Number.isSafeInteger(p.revision) || p.revision < 0) throw bad("revision must be a whole number"); return p.revision; },
 	name: () => opt(p, "name", validName, "a name of 1 to 64 characters without control characters or outer spaces"),
 	slots: () => opt(p, "slots", validSlots, "a whole number from 1 to 1000"),
@@ -49,7 +51,7 @@ export function registryMethods(deps: RegistryDeps): Record<string, Method> {
 			if (typeof to !== "number" || !Number.isSafeInteger(to) || to < 0) throw bad("to must be a place, 0 or more");
 			return answer(() => moveProject(deps, { id: r.id(), to, revision: r.revision() }));
 		} },
-		"projects.set": { access: "write", run: (p) => { const r = req(p); return answer(() => setProject(deps, { id: r.id(), name: r.name(), slots: r.slots(), host: r.host(), revision: r.revision() })); } },
+		"projects.set": { access: "write", run: (p) => { const r = req(p); return answer(() => setProject(deps, { id: r.id(), name: r.name(), slots: r.slots(), host: r.host(), path: r.optPath(), revision: r.revision() })); } },
 		"projects.relocate": { access: "write", run: (p) => { const r = req(p); return answer(() => relocateProject(deps, { id: r.id(), path: r.path(), revision: r.revision() })); } },
 		"projects.import": { access: "write", run: (p) => {
 			const { entries, source, digest } = p;
