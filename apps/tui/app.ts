@@ -31,10 +31,17 @@ import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspec
 import { checkoutFor, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
 import {
 	beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, needDraft, press, reconcile, selected, selectedKey, settled, top, widthOf,
-	type Ctx, type Effect, type Nav, type Page, type ProjectCtx, type ProjectPage, type Region, type Width,
+	type Ctx, type Effect, type Nav, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Width,
 } from "./state.ts";
 import { fit, freeText, right } from "./text.ts";
 import { needBlocks, needLines, needNow, queueLines, runBlocks, runNow, type QLine } from "./work.ts";
+
+// Moves a laid-out inspector box as the key asked; the native box bounds it to its content.
+function scrollBox(box: ScrollBoxRenderable, s: Scroll) {
+	if (s === "start") box.scrollTo(0);
+	else if (s === "end") box.scrollTo(Infinity);
+	else box.scrollBy("lines" in s ? s.lines : s.pages, "lines" in s ? "absolute" : "viewport");
+}
 
 const C = { fg: "#d8d8d8", muted: "#8a8a8a", accent: "#7fc8b0", warn: "#e0b060", ok: "#8fc88f", error: "#e07a6a", sel: "#2f4f47", selDim: "#2a2a2a", border: "#555555" };
 
@@ -78,10 +85,13 @@ interface Shown { iv: ShellIssues | null; nv: ShellNeeds | null; m: ListModel | 
 // feeds holds the root page's feed already read once (under "dashboard" or the project's id); connect reaches the daemon
 // to read; opsFor runs the issue commands in a project's checkout, bound to its id; actions sends the Dashboard's loop actions.
 export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, connect: () => Promise<Connection>, opsFor: (at: { path: string; project: string }) => Ops, actions: Omit<OpsDeps, "view">): App {
-	let nav = nav0, finished = false, viewport: { box: ScrollBoxRenderable; key: string } | null = null, notice: string | null = null;
+	let nav = nav0, finished = false, viewport: { box: ScrollBoxRenderable; key: string; laid: boolean } | null = null, notice: string | null = null;
 	// draw() rebuilds the whole tree, so the inspector's viewport is kept here for the issue and tab it shows: its offset, and
 	// the item selected when the selection last scrolled into view (a redraw that leaves the selection alone leaves the offset alone).
 	let keep: { key: string; top: number; sel: string | null } | null = null;
+	// Scroll keys that reached a box not yet laid out (a burst faster than a frame: each key redraws a fresh box, whose
+	// range is still empty, so a scroll there would be clamped to 0 and lost). Applied in order once the box shown is laid out.
+	let pend: Scroll[] = [];
 	const { promise: done, resolve } = Promise.withResolvers<number>();
 	const got = new Map<string, Got>(), labelsOf = new Map<string, string[]>();
 	// Run starts waiting for the view to list their Run (a start that became the project's loop never exits), by project and issue
@@ -500,11 +510,20 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 			if (i === at) chosen = it;
 		}
 		const key = `${page.id}\t${issue}\t${page.tab}`, prior = keep?.key === key ? keep : null, selKey = keys[at] ?? null;
-		viewport = { box: d, key };
+		const me = { box: d, key, laid: false };
+		viewport = me;
+		if (!prior) pend = [];
 		return () => {
 			if (prior) d.scrollTo(prior.top); // the native box bounds it to the content, again once laid out
 			if (chosen && prior && prior.sel !== selKey) d.scrollChildIntoView(chosen);
 			keep = { key, top: prior?.top ?? 0, sel: selKey };
+			d.afterLayout(() => {
+				if (viewport !== me) return; // redrawn before its frame: the next box takes the pending keys
+				me.laid = true;
+				for (const s of pend) scrollBox(d, s);
+				pend = [];
+				if (keep?.key === key) keep.top = d.scrollTop;
+			});
 		};
 	}
 
@@ -713,7 +732,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	}
 
 	function draw() {
-		if (viewport && viewport.box.scrollHeight > 0) keep = { key: viewport.key, top: viewport.box.scrollTop, sel: keep?.key === viewport.key ? keep.sel : null };
+		if (viewport?.laid) keep = { key: viewport.key, top: viewport.box.scrollTop, sel: keep?.key === viewport.key ? keep.sel : null };
 		viewport = null;
 		for (const c of r.root.getChildren()) { r.root.remove(c); c.destroyRecursively(); }
 		if (!fits(r.width, r.height)) {
@@ -748,11 +767,10 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		for (const f of feeds.values()) f.generation = false; // the restart note is seen once something is pressed
 		const out = press(nav, k, ctx(widthOf(r.width)));
 		if (out.quit) { quit(0); return; }
-		const s = out.scroll, box = viewport?.box;
-		if (s && box) {
-			if (s === "start") box.scrollTo(0);
-			else if (s === "end") box.scrollTo(Infinity);
-			else box.scrollBy("lines" in s ? s.lines : s.pages, "lines" in s ? "absolute" : "viewport");
+		const s = out.scroll;
+		if (s && viewport) {
+			if (viewport.laid) scrollBox(viewport.box, s);
+			else pend.push(s);
 		}
 		nav = out.nav;
 		if (out.effect) run(out.effect);

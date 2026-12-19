@@ -275,12 +275,30 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 			await t.waitFor(() => rowOf("FIRST lay") === top - 3);
 			for (let i = 0; i < 3; i++) await t.send(KEY.up, 30);
 			await t.waitFor(() => rowOf("FIRST lay") === top);
+			// Keys inside one frame (one write: each redraws before the box it moved is laid out) keep every move, also with a
+			// feed update between them and End's position as the base.
+			await t.send(KEY.down.repeat(3), 0);
+			await t.waitFor(() => rowOf("FIRST lay") === top - 3);
+			await t.send(KEY.up.repeat(3), 0);
+			await t.waitFor(() => rowOf("FIRST lay") === top);
+			await t.send(KEY.down.repeat(3), 0);
+			await w.drop("chk");
+			await t.send(KEY.down.repeat(2), 0);
+			await t.waitFor(() => rowOf("FIRST lay") === top - 5);
+			await t.send(END + KEY.up.repeat(2), 0);
+			await t.waitFor(() => rowOf("LAST lay") === last + 2);
 
 			await t.send(END);
 			await t.waitFor("LAST lay");
 			await t.resize(cols + 20, rows + 6); // wider and taller: still at the end, within the content
 			await t.waitFor("LAST lay");
 			expect(t.screen()).not.toContain("FIRST lay");
+			await t.send(HOME); // a burst across a resize back keeps its moves too
+			await t.waitFor("FIRST lay");
+			await t.send(KEY.down.repeat(3), 0);
+			await t.resize(cols, rows);
+			await t.send(KEY.down, 0);
+			await t.waitFor(() => rowOf("FIRST lay") === top - 4);
 
 			await t.send(KEY.esc); // another issue starts at its top, and so does this one when it comes back
 			await t.send(KEY.down);
