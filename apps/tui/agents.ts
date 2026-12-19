@@ -106,3 +106,27 @@ export function nextWaiting(waiting: SessionRef[], current: { project: string; a
 	const at = current ? waiting.findIndex((w) => w.project === current.project && w.attempt === current.attempt) : -1;
 	return waiting[(at + 1) % waiting.length] ?? null;
 }
+
+// A session's transcript as the overlay reads it: open() starts the first read, the one drawing the overlay may start;
+// tick() (the overlay's one-second timer) starts each later one. A result only updates the state and calls changed (a
+// redraw), which never reads again, so a read costs one process at a time, at most one per tick, whatever the results
+// (empty, refused) or the redraws; none once a session that had ended (ended() when the read started) was read to its end.
+// shortcut: keeps the last 2000 lines (older ones stay in the CLI's transcript), raise it if sessions need more on screen
+export type TranscriptRead = (from: number) => Promise<{ ok: true; transcript: { lines: string[]; next: number } } | { ok: false; error: string }>;
+export interface TranscriptState { lines: string[]; next: number; reading: boolean; error: string | null; done: boolean; started: boolean }
+export interface TranscriptFollow { state: TranscriptState; open: () => void; tick: () => void }
+export function transcriptFollow(read: TranscriptRead, ended: () => boolean, changed: () => void): TranscriptFollow {
+	const t: TranscriptState = { lines: [], next: 0, reading: false, error: null, done: false, started: false };
+	const tick = () => {
+		if (t.reading || t.done) return;
+		const end = ended();
+		t.reading = t.started = true;
+		void read(t.next).then((x) => {
+			t.reading = false;
+			if (x.ok) { t.lines = [...t.lines, ...x.transcript.lines].slice(-2_000); t.next = x.transcript.next; t.error = null; t.done = end; }
+			else t.error = x.error;
+			changed();
+		});
+	};
+	return { state: t, tick, open: () => { if (!t.started) tick(); } };
+}

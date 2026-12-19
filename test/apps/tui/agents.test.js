@@ -3,7 +3,7 @@
 // opened on and its draft through a refusal, a permission carries the exact request and generation shown, a transcript
 // read starts at the last cursor, and the next waiting agent is the one after the session shown.
 import { describe, expect, test } from "bun:test";
-import { agentOf, nextWaiting, permitChoices } from "../../../apps/tui/agents.ts";
+import { agentOf, nextWaiting, permitChoices, transcriptFollow } from "../../../apps/tui/agents.ts";
 import { issueOps } from "../../../apps/tui/ops.ts";
 import { dashboard, draftOf, press, settledAgent, start, steerDraft } from "../../../apps/tui/state.ts";
 
@@ -117,5 +117,83 @@ describe("the agent commands the overlay runs", () => {
 		expect(r).toEqual({ ok: true, transcript: { lines: ["00:00:01 agent: one", "00:00:01 agent: two"], next: 120 } });
 		const refused = await fake(() => ({ code: 1, err: "a1's agent has no transcript yet.\n" })).ops.agentTranscript("r1", 0);
 		expect(refused).toEqual({ ok: false, error: "a1's agent has no transcript yet." });
+	});
+});
+
+// The overlay's wiring (apps/tui/app.ts): every result redraws, every draw calls open(), the 1s timer calls tick().
+describe("the transcript's reads", () => {
+	const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+	function world(answer, ended = () => false) {
+		const froms = [];
+		let draws = 0, f;
+		const read = (from) => { froms.push(from); return answer(from); };
+		f = transcriptFollow(read, ended, () => { draws++; f.open(); });
+		return { f, froms, draws: () => draws };
+	}
+	const empty = (from) => Promise.resolve({ ok: true, transcript: { lines: [], next: from } });
+	const data = (from) => Promise.resolve({ ok: true, transcript: { lines: [`line ${from}`], next: from + 1 } });
+	const refused = () => Promise.resolve({ ok: false, error: "no transcript yet" });
+
+	for (const [name, answer] of [["empty", empty], ["data", data], ["refused", refused]]) {
+		test(`an instant ${name} result redraws without reading again: one read per tick`, async () => {
+			const w = world(answer);
+			w.f.open();
+			await settle();
+			for (let i = 0; i < 50; i++) w.f.open(); // keypresses and unrelated redraws
+			await settle();
+			expect(w.froms.length).toBe(1);
+			expect(w.draws()).toBe(1);
+			for (let i = 0; i < 3; i++) { w.f.tick(); await settle(); }
+			expect(w.froms.length).toBe(4);
+			expect(w.draws()).toBe(4);
+		});
+	}
+
+	test("never two at once, and each read starts at the last cursor", async () => {
+		const pending = [];
+		const w = world((from) => new Promise((ok) => pending.push(() => ok({ ok: true, transcript: { lines: [`l${from}`], next: from + 5 } }))));
+		w.f.open();
+		w.f.tick();
+		w.f.open();
+		expect(w.froms).toEqual([0]);
+		pending.shift()();
+		await settle();
+		w.f.tick();
+		w.f.tick();
+		expect(w.froms).toEqual([0, 5]);
+		pending.shift()();
+		await settle();
+		expect(w.f.state).toMatchObject({ lines: ["l0", "l5"], next: 10, reading: false, error: null, done: false });
+	});
+
+	test("an ended session gets one more read, to its end, then none", async () => {
+		let ended = false;
+		const w = world(data, () => ended);
+		w.f.open();
+		await settle();
+		ended = true;
+		w.f.tick();
+		await settle();
+		expect(w.f.state.done).toBe(true);
+		for (let i = 0; i < 5; i++) { w.f.tick(); w.f.open(); }
+		await settle();
+		expect(w.froms).toEqual([0, 1]);
+		expect(w.f.state.lines).toEqual(["line 0", "line 1"]);
+	});
+
+	test("a refused read keeps the lines read so far and the cursor", async () => {
+		let refuse = false;
+		const w = world((from) => (refuse ? refused() : data(from)));
+		w.f.open();
+		await settle();
+		refuse = true;
+		w.f.tick();
+		await settle();
+		expect(w.f.state).toMatchObject({ lines: ["line 0"], next: 1, error: "no transcript yet" });
+		refuse = false;
+		w.f.tick();
+		await settle();
+		expect(w.froms).toEqual([0, 1, 1]);
+		expect(w.f.state.error).toBe(null);
 	});
 });

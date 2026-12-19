@@ -28,7 +28,7 @@ import type { ShellIssues } from "../../src/tower/issues.ts";
 import type { ShellNeeds } from "../../src/tower/needs.ts";
 import type { ProjectView } from "../../src/views/model.ts";
 import { runOp, type OpsDeps } from "./actions.ts";
-import { detailLines, nextWaiting, CHOICE_LABEL, type AgentInfo, type SessionRef } from "./agents.ts";
+import { detailLines, nextWaiting, transcriptFollow, CHOICE_LABEL, type AgentInfo, type SessionRef, type TranscriptFollow } from "./agents.ts";
 import { canvas, CLOSED, graphLevel, groupsFor, LAYOUTS, lanes, linkRefusal, lines, outline, SORTS, stacked, stateLabel, type GraphLevel, type Line } from "./browser.ts";
 import { activityRows, allDialog, cellsOf, footerOf, found, menuOf, moveOp, moveWhy, needRows as needRowsOf, rowsOf, sessionLine, sheetOf, type Dialog as DashDialog, type Op } from "./dashboard.ts";
 import { follow, type Feed } from "./feeds.ts";
@@ -148,8 +148,8 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	const sessionKey = (o: { project: string; attempt: string }) => `${o.project}\t${o.attempt}`;
 	// A session's last `agent show` (info) or why it couldn't be read, when, and the issue's attempts (history).
 	const agents = new Map<string, { info: AgentInfo | null; error: string | null; at: number; reading: boolean; history: Attempt[] | null }>();
-	// A transcript read so far: its lines, the cursor the next read starts at, and done once a finished one was read to its end.
-	const transcripts = new Map<string, { lines: string[]; next: number; reading: boolean; error: string | null; done: boolean }>();
+	// A transcript read so far (agents.ts transcriptFollow), per session.
+	const transcripts = new Map<string, TranscriptFollow>();
 	let follows = true; // the transcript keeps to its end (End again after scrolling up)
 	function readAgent(o: SessionRef) {
 		const k = sessionKey(o), have = agents.get(k), at = atOf(o.project);
@@ -161,26 +161,19 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 		void ops.agentShow(o.attempt).then((x) => { entry.reading = false; entry.at = Date.now(); if (x.ok) entry.info = x.agent; else entry.error = x.error; redraw(); });
 		if (!entry.history) void ops.detail(o.issue).then((x) => { if (x.ok) { entry.history = x.detail.history?.attempts ?? []; redraw(); } });
 	}
-	// shortcut: keeps the last 2000 lines (older ones stay in the CLI's transcript), raise it if sessions need more on screen
-	function readTranscript(o: SessionRef) {
-		const k = sessionKey(o), t = transcripts.get(k) ?? { lines: [], next: 0, reading: false, error: null, done: false }, at = atOf(o.project);
-		transcripts.set(k, t);
-		if (t.reading || t.done) return;
-		if ("why" in at) { t.error = at.why; return; }
-		const ended = agents.get(k)?.info?.run === "done"; // read once more after it ended: that read reaches its end
-		t.reading = true;
-		void opsFor(at).agentTranscript(o.attempt, t.next).then((x) => {
-			t.reading = false;
-			if (x.ok) { t.lines = [...t.lines, ...x.transcript.lines].slice(-2_000); t.next = x.transcript.next; t.error = null; t.done = ended; }
-			else t.error = x.error;
-			redraw();
-		});
+	function transcriptOf(o: SessionRef) {
+		const k = sessionKey(o), have = transcripts.get(k);
+		if (have) return have;
+		const f = transcriptFollow((from) => { const at = atOf(o.project); return "why" in at ? Promise.resolve({ ok: false as const, error: at.why }) : opsFor(at).agentTranscript(o.attempt, from); },
+			() => agents.get(k)?.info?.run === "done", redraw); // read once more after it ended: that read reaches its end
+		transcripts.set(k, f);
+		return f;
 	}
 	const tick = setInterval(guard(() => {
 		const o = nav.session;
 		if (!o) return;
 		readAgent(o);
-		if (o.mode === "transcript") readTranscript(o);
+		if (o.mode === "transcript") transcriptOf(o).tick();
 	}), 1_000);
 	// w: the sessions waiting on you (this Project's, or every project's on the Dashboard), the next after the one shown.
 	function nextAgent() {
@@ -829,7 +822,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 	// scroll keys move; the transcript keeps to its end while follows), a steer's field or a permission's choices.
 	function sessionBox(o: Overlay): { box: BoxRenderable; after: () => void } {
 		readAgent(o);
-		if (o.mode === "transcript") readTranscript(o);
+		if (o.mode === "transcript") transcriptOf(o).open();
 		const w = Math.min(100, r.width - 4), iw = w - 4, g = agents.get(sessionKey(o)), a = g?.info ?? null;
 		const head = { details: "Session", transcript: "Transcript", steer: "Steer", permit: "Permit or deny" }[o.mode];
 		const sheet = box({ position: "absolute", left: Math.floor((r.width - w) / 2), top: 1, width: w, height: r.height - (notice ? 3 : 2), border: true, borderColor: C.accent,
@@ -846,14 +839,14 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 					for (const l of detailLines(a, g?.history ?? null)) put(l.text, l.style === "head" ? { attributes: 1, marginTop: 1 } : tone(l.style));
 				}
 			} else {
-				const t = transcripts.get(sessionKey(o));
+				const t = transcripts.get(sessionKey(o))?.state;
 				if (!t?.lines.length) put(t?.error ?? (t?.done ? "Nothing in its transcript yet." : "Reading…"), t?.error ? { fg: C.warn } : { fg: C.muted });
 				for (const l of t?.lines ?? []) put(l);
 				if (t?.lines.length && t.error) put(t.error, { fg: C.warn });
 			}
 			sheet.add(sc);
 			if (o.mode === "transcript") {
-				const t = transcripts.get(sessionKey(o));
+				const t = transcripts.get(sessionKey(o))?.state;
 				add(a?.run === "done" ? (t?.done ? "Ended: read to its end." : "Ended: reading to its end…") : follows ? "Following: new lines appear at the end." : "Scrolled up: End follows the end again.", { fg: C.muted });
 			}
 			const key = `session\t${sessionKey(o)}\t${o.mode}`, prior = keep?.key === key ? keep : null, me = { box: sc, key, laid: false };
