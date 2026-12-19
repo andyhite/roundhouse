@@ -272,4 +272,16 @@ describe("shared views", () => {
 		await v.sync();
 		expect(s.state().projects.map((p) => p.id)).toEqual([B]);
 	});
+
+	test("a project added to the registry is subscribable at once, before any refresh has run", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const C = "33333333-3333-4333-8333-333333333333";
+		w.members.push({ ...w.members[0], id: C, shown: "gamma", path: "/x/gamma" });
+		const c = wire(v);
+		const s = await subscribe(c.conn, { scope: "project", id: C }, () => {});
+		expect(s.state().projects.map((p) => p.id)).toEqual([C]);
+		// an id the registry doesn't hold is still refused
+		expect(await kindOf(c.conn.call("views.subscribe", { scope: "project", id: "44444444-4444-4444-8444-444444444444" }))).toBe("refused");
+	});
 });

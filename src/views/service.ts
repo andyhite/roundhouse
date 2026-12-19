@@ -190,8 +190,10 @@ export function makeViews(deps: ViewsDeps) {
 		if (!sub || sub.sink.id !== s.conn.id) throw new MethodError(rpcError("refused", "no such subscription on this connection", "Subscribe again (views.subscribe)."));
 		return sub;
 	};
-	const projectId = (p: Record<string, unknown>) => {
+	// A miss syncs the registry once before refusing: a client that just wrote it (projects.add) reads its own write.
+	const projectId = async (p: Record<string, unknown>) => {
 		if (!isUuid(p.id)) throw bad("id must be a project's uuid");
+		if (!entries.has(p.id)) await sync().catch((e) => log(`views: sync: ${message(e)}`));
 		if (!entries.has(p.id)) throw new MethodError(rpcError("refused", `${p.id} isn't a registered project`, "List the projects to see their ids."));
 		return p.id;
 	};
@@ -199,7 +201,7 @@ export function makeViews(deps: ViewsDeps) {
 		"views.subscribe": { access: "read", run: async (p, s) => {
 			const scope: Scope = p.scope === "dashboard" ? { kind: "dashboard" } : p.scope === "project" && isUuid(p.id) ? { kind: "project", id: p.id } : (() => { throw bad("scope must be dashboard, or project with a project's id"); })();
 			await start();
-			if (scope.kind === "project") projectId(p);
+			if (scope.kind === "project") await projectId(p);
 			if ([...subs.values()].filter((x) => x.sink.id === s.conn.id).length >= SUBS_PER_CONN) throw new MethodError(rpcError("refused", `a connection holds at most ${SUBS_PER_CONN} subscriptions`, "Unsubscribe one first."));
 			const sub: Sub = { id: randomUUID(), scope, sink: s.conn, seq: 0, behind: false };
 			subs.set(sub.id, sub);
@@ -210,13 +212,13 @@ export function makeViews(deps: ViewsDeps) {
 		"views.unsubscribe": { access: "read", run: (p, s) => { const sub = own(p, s); subs.delete(sub.id); return { sub: sub.id }; } },
 		"views.detail": { access: "read", run: async (p) => {
 			await start();
-			const id = projectId(p);
+			const id = await projectId(p);
 			if (typeof p.session !== "string" || !/^[\x21-\x7e]{1,128}$/.test(p.session)) throw bad("session must be a session's run id or issue id");
 			return { id, transcript: transcriptOf((entries.get(id) as Entry).raw, p.session) };
 		} },
 		"views.act": { access: "write", run: async (p, s) => {
 			await start();
-			const id = projectId(p);
+			const id = await projectId(p);
 			const action = ACTIONS.find((a) => a === p.action);
 			if (!action) throw bad(`action must be one of ${ACTIONS.join(", ")}`);
 			if (typeof p.basis !== "string") throw bad("basis must be the view's basis");
