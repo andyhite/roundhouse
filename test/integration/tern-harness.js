@@ -120,12 +120,13 @@ const shot = (name) => {
 };
 // A wait that times out also names the last few failures serve logged of a plugin (a hook or UI entry that raised, a
 // mount refused): a failed mount shows only its error's text, with nothing of where it was raised.
+const serveLog = () => { try { return readFileSync(join(env.STENCIL_LOG_DIR, "tern-serve.log"), "utf8").split("\n"); } catch { return []; } };
 const failures = () => {
-	let log = "";
-	try { log = readFileSync(join(env.STENCIL_LOG_DIR, "tern-serve.log"), "utf8"); } catch { return ""; }
-	const lines = log.split("\n").filter((l) => /\b(WARN|ERROR)\b/.test(l) && /plugin[^\n]*fail|fail[^\n]*plugin/i.test(l)).slice(-5);
+	const lines = serveLog().filter((l) => /\b(WARN|ERROR)\b/.test(l) && /plugin[^\n]*fail|fail[^\n]*plugin/i.test(l)).slice(-5);
 	return lines.length ? `\nTern's serve logged:\n${lines.join("\n")}` : "";
 };
+// The last few lines serve logged that hold text (a plugin's own tern.log lines, say), for a wait's why.
+const servedLines = (text) => JSON.stringify(serveLog().filter((l) => l.includes(text)).slice(-5));
 // Tern pauses a UI entry whose mount, update or event overran its 50 ms budget (a busy machine does that, and the check
 // runs its groups side by side) and draws a card with a Reload button in its place: "UI event exceeded 50ms", or, when
 // its load overran, "error converting Lua nil to table". A person presses Reload, so a wait does: it presses it before
@@ -339,5 +340,5 @@ const board = (r, b) => r.put("loop.lock/board.json", { draining: false, idle: n
 const running = (r, rec) => r.put(`runs/${rec.runId}.json`, { role: "generator", state: "running", start: Date.now() - 12 * 60_000, ...rec });
 
 export {
-	board, classed, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, repo, revivals, run, running, setNav, setProjects, shot, start, stop, test, typeInto, until, within,
+	board, classed, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, repo, revivals, run, running, servedLines, setNav, setProjects, shot, start, stop, test, typeInto, until, within,
 };

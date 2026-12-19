@@ -11,7 +11,7 @@
 import { afterAll, afterEach, beforeAll, expect } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { board, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, setNav, setProjects, shot, start, stop, test, typeInto, until } from "./tern-harness.js";
+import { board, clickUntil, ctl, data, ends, focused, Missing, mount, nodes, onEnd, owner, pausedCard, plugin, press, project, revivals, run, running, servedLines, setNav, setProjects, shot, start, stop, test, typeInto, until } from "./tern-harness.js";
 import { BOARD } from "../../src/config/load.ts";
 import { issueTree, issueView } from "../../src/tower/issues.ts";
 
@@ -535,7 +535,7 @@ test("the sidebar mounts in Tern's sidebar with roundhouse's summary, stays acro
 		else if (Date.now() - shown > 3_000) { verticalTabs(); command("toggle"); command("toggle"); retoggled++; shown = Date.now(); }
 		const t = s?.text ?? "";
 		return t.includes("Sidebar at work") && t.includes("Name the sidebar");
-	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}; the last one drawn: ${JSON.stringify(drew)}; toggled off and on again ${retoggled} times; tabs ${ctl("state").tab_orientation}` });
+	}, 20_000, { why: () => `; the sidebar: ${JSON.stringify(sidebar())}; the last one drawn: ${JSON.stringify(drew)}; toggled off and on again ${retoggled} times; tabs ${ctl("state").tab_orientation}; roundhouse's mounts: ${JSON.stringify(ctl("tree", "[data-plugin='roundhouse']").nodes.map((n) => [n.class, n.text.slice(0, 60), n.rect]))}; serve's roundhouse lines: ${servedLines("roundhouse:")}` });
 	const tabs = ctl("state").tabs.length;
 	ctl("plugins", "run", "new_tab");
 	await until("a new tab", () => ctl("state").tabs.length === tabs + 1, 5_000);

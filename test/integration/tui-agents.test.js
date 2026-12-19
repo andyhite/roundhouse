@@ -126,6 +126,8 @@ describe("the session overlay in the terminal views", () => {
 		expect(t.screen()).not.toContain("roundhouse agent open");
 		shot(t, "agents-details-headless");
 		await t.send(KEY.esc);
+		// The list takes keys only once the overlay has closed: a key sent before that goes to the overlay.
+		await t.waitFor((s) => !s.includes("Session · tab ·"));
 		await pick(t, SPLIT);
 		await t.send("i");
 		await t.waitFor("Session · split ·");

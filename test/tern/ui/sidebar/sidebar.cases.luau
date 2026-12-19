@@ -246,6 +246,22 @@ case("a mount that fails leaves the sidebar off in that window until the next to
 	yes(w.mounts.roundhouse, "mounted again by the toggle")
 end)
 
+case("a kv read that fails (kv.json torn) keeps the sidebar mounted with its rows, and a toggle meanwhile still hides it", function(w)
+	local m = scene(w, "side")
+	local kv = w.tern.kv
+	local real = rawget(kv, "get")
+	rawset(kv, "get", function()
+		error("EOF while parsing a list at line 1 column 14", 0)
+	end)
+	w.advance(4000)
+	eq(w.mounts.roundhouse, m, "the same mount through two failed reads")
+	eq(#rows(m), 4, "its rows still drawn")
+	w.commands.toggle.run(w.cx)
+	eq(w.mounts.roundhouse, nil, "the toggle read it as on, so it hid it")
+	rawset(kv, "get", real)
+	eq(w.kv.get("shown"), false, "kv shown off")
+end)
+
 -- ---- what a press does
 
 case("a stuck agent's row shows its tab, switching Tern session; its d key opens its selection in the dashboard", function(w)

@@ -27,7 +27,7 @@
 --   dashboard, which acts on it as its own buttons do (it checks the loop still offers it, and Stop asks in its own
 --   sheet), so nothing here confirms or stops a loop.
 local Block = require("./block")
-local get, focus, toBlock = Block.get, Block.focus, Block.toBlock
+local get, set, focus, toBlock = Block.get, Block.set, Block.focus, Block.toBlock
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with the host's periods by the tests (ROUNDHOUSE_TIME_SCALE).
@@ -237,7 +237,7 @@ tern.command({
 	title = "Roundhouse: Toggle sidebar",
 	icon = "repeat",
 	run = function(_cx)
-		tern.kv.set("shown", not (get("shown") == true))
+		set("shown", not (get("shown") == true))
 		panelFailed = false
 		sync()
 	end,
@@ -248,7 +248,7 @@ tern.command({
 	title = "Roundhouse: Toggle status bar indicator",
 	icon = "repeat",
 	run = function(_cx)
-		tern.kv.set("indicator", not (get("indicator") ~= false))
+		set("indicator", not (get("indicator") ~= false))
 		indFailed = false
 		sync()
 	end,

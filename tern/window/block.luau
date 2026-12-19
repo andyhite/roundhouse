@@ -8,9 +8,21 @@ local M = {}
 M.BLOCK = "roundhouse.loops"
 M.PROJECT = "roundhouse.project"
 
+-- A torn kv.json raises; the read then answers the key's last value read whole (it retries on the next call): nil would
+-- read as unset, and turn the sidebar off or flip a toggle on a read that only failed.
+local lastRead: { [string]: any } = {}
 function M.get(key: string): any
-	local ok, value = pcall(tern.kv.get, key) -- a torn kv.json raises; it retries on the next call
-	return if ok then value else nil
+	local ok, value = pcall(tern.kv.get, key)
+	if ok then
+		lastRead[key] = value
+		return value
+	end
+	return lastRead[key]
+end
+-- Sets key and remembers it as its last value: a torn read right after answers what was just set.
+function M.set(key: string, value: any)
+	tern.kv.set(key, value)
+	lastRead[key] = value
 end
 
 -- A percent-encoded part of a roundhouse:// URL, decoded.
