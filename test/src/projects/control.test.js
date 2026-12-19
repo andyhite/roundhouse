@@ -288,6 +288,36 @@ describe("loop controls", () => {
 		await w.settle(a, b, c);
 		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir, b.dir]);
 	});
+
+	test("restart --all: the preview shows the slots each relaunches with; a registry-only edit after it is skipped, the rest restart once", async () => {
+		const w = await world(), a = w.checkout("alpha"), b = w.checkout("beta");
+		for (const p of [a, b]) await w.cli(["projects", "add", p.dir, "--slots", "2"]);
+		const la = await running(w, a);
+		await running(w, b);
+		await w.cli(["projects", "set", "alpha", "--slots", "5"]); // saved, not the loop's revision
+		const preview = await w.cli(["restart", "--all", "--json"], { ask: null });
+		const pv = JSON.parse(preview.out);
+		expect(pv.targets.map((t) => [t.id, t.launch.slots])).toEqual([[a.id, 5], [b.id, 2]]);
+		const set = pv.targets.map((t) => t.token).join(",");
+		await w.cli(["projects", "set", "beta", "--slots", "6"]);
+		const r = await w.cli(["restart", "--all", "--confirm", set, "--json"]);
+		expect([r.code, JSON.parse(r.out).results.map((x) => [x.id, x.outcome, x.did])]).toEqual([1, [[a.id, "done", "restarting"], [b.id, "skipped", null]]]);
+		expect(w.signals).toEqual([{ pid: la.pid + 500_000, name: "SIGUSR1" }]);
+		w.exitLoop(a, la, 0, false);
+		await w.settle(a, b);
+		const la2 = w.launches.at(-1);
+		expect([la2.cwd, ...la2.argv.slice(-2)]).toEqual([a.dir, "--slots", "5"]);
+		w.takeLock(a, la2);
+		await w.settle(a);
+
+		// a terminal: the preview says 6 for beta; the count changed while the question is open
+		const asked = await w.cli(["restart", "--all"], { ask: async () => { await w.cli(["projects", "set", "beta", "--slots", "3"]); return true; } });
+		expect(asked.out).toMatch(/ {2}alpha .* on host headless, 5 slots\n {2}beta .* on host headless, 6 slots\n/);
+		expect(asked.out).toContain(`alpha (${a.id.slice(0, 8)}): restarting`);
+		expect(asked.out).toContain(`beta (${b.id.slice(0, 8)}): skipped: it changed since the preview`);
+		expect(w.signals).toEqual([{ pid: la.pid + 500_000, name: "SIGUSR1" }, { pid: la2.pid + 500_000, name: "SIGUSR1" }]); // never beta's
+		expect(w.loops()[b.id].restart).toBeNull();
+	});
 });
 
 describe("foreground run", () => {

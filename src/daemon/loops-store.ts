@@ -41,6 +41,9 @@ export interface Desired {
 	error: string | null; // a failed start's
 	at: number;
 }
+// The slots a launch of d runs with: the member's saved count (projects set --slots) at that launch, else the one d
+// was started with; a Runs-only loop has none. A restart is reviewed on it (views' expectOf, the CLI's --all).
+export const launchSlots = (saved: number | null | undefined, d: Pick<Desired, "mode" | "slots">): number | null => d.mode === "runs" ? null : saved ?? d.slots;
 export interface Receipt { op: string; key: string; result: unknown; at: number }
 export interface Store { version: 1; loops: Record<string, Desired>; ops: Receipt[] }
 

@@ -1006,4 +1006,31 @@ describe("actions from a view", () => {
 		await s.reconcile(a.id);
 		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir]);
 	});
+
+	test("a restart whose saved slots changed after the view, or between its refresh and the action, signals nothing; a fresh one relaunches with them", async () => {
+		const member = (w, slots) => { const f = join(w.home, "registry.json"), r = JSON.parse(readFileSync(f, "utf8")); r.projects[0].slots = slots; writeFileSync(f, JSON.stringify(r)); };
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await running(w, s, a);
+		// changed between the view's refresh and the action: the supervisor's own check
+		const racing = await views(w, s, { act: async (k, ask) => { member(w, 5); return s.act(k, ask); } });
+		expect(await kind(act(racing, { id: a.id, action: "restart", basis: basisOf(racing, a.id, "restart") }))).toBe("stale");
+		// changed after the view was taken (a registry-only edit: the loop's revision doesn't move): the view's basis
+		const v = await views(w, s), old = basisOf(v, a.id, "restart"), revision = w.loops()[a.id].revision;
+		member(w, 7);
+		await v.refresh(a.id);
+		expect(w.loops()[a.id].revision).toBe(revision);
+		expect(await kind(act(v, { id: a.id, action: "restart", basis: old }))).toBe("stale");
+		expect(w.signals).toEqual([]);
+		expect(w.launches).toHaveLength(1);
+		expect(w.loops()[a.id]).toMatchObject({ run: true, revision, restart: null, effects: [] });
+		// what the supervisor checks: the slots the relaunch takes
+		expect(await kind(s.act("restart", { id: a.id, revision, client: "tern", expect: { owner: (await s.list()).loops[0].observed.owner, checkout: a.dir, slots: 5 } }))).toBe("stale");
+		const r = await act(v, { id: a.id, action: "restart", basis: basisOf(v, a.id, "restart") });
+		expect([r.receipt.outcome, r.result.desired.slots]).toEqual(["restarting", 7]);
+		expect(w.signals).toEqual([{ pid: w.launches[0].pid + w.CHILD, name: "SIGUSR1", wanted: true }]);
+		w.exitLoop(a, w.launches[0].pid, 0);
+		await s.reconcile(a.id);
+		await w.advance(s, 1000, a.id);
+		expect(w.launches.at(-1).argv.slice(-2)).toEqual(["--slots", "7"]);
+	});
 });

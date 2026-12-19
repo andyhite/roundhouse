@@ -139,7 +139,7 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, platf
 		const d = l?.desired ?? null, revision = d?.revision ?? 0;
 		const expect = expectOf(p, { desired: d, observed: l?.observed ?? null }, action);
 		const launch = verb === "start" ? { host: host ?? p.host ?? "headless", mode: runs ? "runs" : "continuous", slots: p.slots ?? 2, paused }
-			: verb === "restart" && d ? { host: d.host, mode: d.mode, slots: d.slots, paused: d.paused } : null;
+			: verb === "restart" && d ? { host: d.host, mode: d.mode, slots: p.slots ?? d.slots, paused: d.paused } : null; // a restart relaunches with the saved slots (launchSlots)
 		const basis = createHash("sha256").update(JSON.stringify([method, host ?? null, runs, paused, p.id, revision, expect, launch])).digest("hex").slice(0, 16);
 		return { id: p.id, name: p.shown, revision, basis, launch, pid: l?.observed.pid ?? null, expect };
 	};

@@ -262,13 +262,14 @@ describe("shared views", () => {
 		await v.refresh(A);
 		expect(s.state().projects[0].settings.name).toBe("alpha (renamed)");
 		expect(s.state().projects[0].actions).toEqual(was);
-		// slots, host, session name or the checkout's path: start (and for the path, restart) is stale, drain isn't
+		// slots, host, session name or the checkout's path: start is stale; restart for the slots it relaunches with and
+		// the path; drain isn't
 		for (const [k, val] of [["slots", 5], ["host", "headless"], ["name", "other"], ["path", "/y/alpha"]]) {
 			const before = { ...w.members[0] };
 			w.members[0][k] = val;
 			await v.refresh(A);
 			const now = s.state().projects[0].actions;
-			expect([k, now.start.basis === was.start.basis, now.restart.basis === was.restart.basis, now.drain.basis === was.drain.basis]).toEqual([k, false, k !== "path", true]);
+			expect([k, now.start.basis === was.start.basis, now.restart.basis === was.restart.basis, now.drain.basis === was.drain.basis]).toEqual([k, false, k === "host" || k === "name", true]);
 			expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: was.start.basis }))).toBe("stale");
 			Object.assign(w.members[0], before);
 		}

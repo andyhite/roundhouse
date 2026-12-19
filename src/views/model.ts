@@ -81,11 +81,15 @@ export function actionsOf(loop: Loop, location: { ok: boolean; why: string | nul
 
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
 // What action reaches and runs with, which the supervisor checks again when it acts: the owner generation and, for a
-// start, the checkout and launch settings (a restart: the checkout it relaunches in). The CLI's bulk actions bind to it too.
+// start, the checkout and launch settings; for a restart, the checkout it relaunches in and the slots it relaunches
+// with (launchSlots: the saved count, which projects set changes without moving the loop's revision). The CLI's bulk
+// actions bind to it too.
 export function expectOf(m: Listed, loop: Loop, action: Action): Expect {
 	const owner = typeof loop.observed?.owner === "string" ? loop.observed.owner : null;
 	if (action === "start") return { owner, checkout: m.path, launch: { host: m.host, slots: m.slots, name: m.name } };
-	return action === "restart" ? { owner, checkout: m.path } : { owner };
+	if (action !== "restart") return { owner };
+	const d = loop.desired, saved = typeof d?.slots === "number" ? d.slots : null;
+	return { owner, checkout: m.path, slots: d?.mode === "runs" ? null : m.slots ?? saved };
 }
 // What action on f's project is decided from: a view whose basis for it differs from this can't authorize it.
 export const basisOf = (f: Facts, action: Action) => {

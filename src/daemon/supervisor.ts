@@ -38,9 +38,10 @@
 // That holds for a no-op drain or detach too: with an op it moves the revision on itself, since a loop started by hand
 // later moves none. Its result is the state after delivery: desired.effects lists any effect still owed.
 // An action taken from a view (views.act) also carries what the view showed (expect): the owner generation (a hash of
-// the live owner's lock token, else of the pending launch's id: observed.owner, never the token) and, for a start or
-// restart, the checkout and launch settings it would run with. They are checked in the checkout's queue against the live
-// owner, the state record and the registry, at the action: a difference is stale, and nothing is saved or sent.
+// the live owner's lock token, else of the pending launch's id: observed.owner, never the token) and, for a start, the
+// checkout and launch settings it would run with; for a restart, the checkout and the slots it relaunches with
+// (launchSlots). They are checked in the checkout's queue against the live owner, the state record and the registry,
+// at the action: a difference is stale, and nothing is saved or sent.
 import { createHash, randomUUID } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, chmodSync } from "node:fs";
@@ -56,7 +57,7 @@ import { TOOL } from "../runtime/tool-root.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
 import { bookkeeping, supervision, type PluginProject } from "../projects/supervise.ts";
 import { readRegistry, unresolvedWork } from "../projects/registry.ts";
-import { LOOPS_FILE, MODEL_FLAGS, readLoops, validHost, validModels, type Desired, type Effect, type EffectKind, type Host, type Launch, type Mode, type Models, type OpKind, type Receipt, type Signal, type Store } from "./loops-store.ts";
+import { LOOPS_FILE, MODEL_FLAGS, launchSlots, readLoops, validHost, validModels, type Desired, type Effect, type EffectKind, type Host, type Launch, type Mode, type Models, type OpKind, type Receipt, type Signal, type Store } from "./loops-store.ts";
 import { MethodError, rpcError, type Hello, type RpcError } from "./protocol.ts";
 import type { Method } from "./server.ts";
 
@@ -75,7 +76,7 @@ export type Spawn = (argv: string[], opts: { cwd: string; env: NodeJS.ProcessEnv
 // An action as a client asked it (validated); client: the hello's, whose interface picks a start's default host.
 export interface Ask { id: string; op?: string; revision?: number; mode?: Mode; host?: Host; paused?: boolean; models?: Models; client: string; expect?: Expect }
 // What a view's action was decided on (see the header); a field left out isn't checked.
-export interface Expect { owner: string | null; checkout?: string | null; launch?: { host: Host | null; slots: number | null; name: string | null } }
+export interface Expect { owner: string | null; checkout?: string | null; launch?: { host: Host | null; slots: number | null; name: string | null }; slots?: number | null }
 // Which loop an action reaches: the live owner, else the launch that may yet take the lock. A hash: the token is the lock's.
 export const generation = (owner: LockOwner | null, launch: Launch | null) =>
 	owner ? `o:${createHash("sha256").update(String(owner.token)).digest("hex").slice(0, 16)}` : launch?.id ? `l:${createHash("sha256").update(launch.id).digest("hex").slice(0, 16)}` : null;
@@ -270,7 +271,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		}
 		await save(id, { launch: { at, pid: null, id: launchId }, since: at }); // intent first: a crash from here on is reconciled, not repeated
 		o.owner = generation(null, { at, pid: null, id: launchId });
-		const slots = member?.slots ?? d.slots, models = Object.entries(d.models ?? {}).flatMap(([k, v]) => [MODEL_FLAGS[k as keyof Models], v]);
+		const slots = launchSlots(member?.slots, d), models = Object.entries(d.models ?? {}).flatMap(([k, v]) => [MODEL_FLAGS[k as keyof Models], v]);
 		const argv = [...roundhouse, "run", ...(d.host === "headless" ? ["--host", "headless"] : ["--session", d.session]), "--checkout", id, "--launch", launchId, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(slots), ...(d.paused ? ["--pause"] : [])]), ...models];
 		const stderrFile = join(st, "loop.stderr");
 		let child: Launched;
@@ -314,12 +315,13 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		const { owner, pid } = ownerOf(id);
 		const starting = !owner && (o.child !== null || was?.launch != null); // a launch hasn't taken the lock yet
 		const x = ask.expect;
-		const member = kind === "start" || x?.launch ? readRegistry(env, platform).projects.find((m) => m.id === id) : undefined;
+		const member = kind === "start" || kind === "restart" || x?.launch || x?.slots !== undefined ? readRegistry(env, platform).projects.find((m) => m.id === id) : undefined;
 		if (x) {
 			const rec = x.checkout !== undefined ? recordAt(stateOf(id), id) : null;
 			const why = x.owner !== generation(owner, was?.launch ?? null) ? "its loop's owner changed"
 				: x.checkout !== undefined && (rec && "checkout" in rec ? rec.checkout : null) !== x.checkout ? "its checkout moved"
 				: x.launch && member && (member.host !== x.launch.host || member.slots !== x.launch.slots || member.name !== x.launch.name) ? "its host, slots or session name changed"
+				: x.slots !== undefined && (was ? launchSlots(member?.slots, was) : null) !== x.slots ? "the slots it would relaunch with changed"
 				: null;
 			if (why) throw new MethodError(rpcError("stale", `the view this ${kind} of ${id} was decided on isn't current: ${why}`, "Take a fresh view and decide again; nothing was changed."));
 		}
@@ -367,7 +369,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 				}
 			} else { // restart
 				did = "restarting";
-				next = { ...was!, since: null, restart: owner ? pid : null, effects: [...was!.effects, ...(owner ? owe(kind) : [])] };
+				next = { ...was!, slots: member?.slots ?? was!.slots, since: null, restart: owner ? pid : null, effects: [...was!.effects, ...(owner ? owe(kind) : [])] }; // slots: what the relaunch takes, as its answer says
 				o.exit = null;
 				o.keep = {};
 			}
@@ -461,7 +463,8 @@ const realSpawn: Spawn = (argv, { cwd, env, stderr }) => {
 // expect: what the action was reviewed on (Expect, see the header), as views.act sends it and the CLI's bulk actions do.
 const strOrNull = (v: unknown) => v === null || typeof v === "string";
 const validExpect = (v: unknown): v is Expect => isRecord(v) && strOrNull(v.owner) && (v.checkout === undefined || strOrNull(v.checkout))
-	&& (v.launch === undefined || (isRecord(v.launch) && (v.launch.host === null || validHost(v.launch.host)) && (v.launch.slots === null || (int(v.launch.slots) && v.launch.slots > 0)) && strOrNull(v.launch.name)));
+	&& (v.launch === undefined || (isRecord(v.launch) && (v.launch.host === null || validHost(v.launch.host)) && (v.launch.slots === null || (int(v.launch.slots) && v.launch.slots > 0)) && strOrNull(v.launch.name)))
+	&& (v.slots === undefined || v.slots === null || (int(v.slots) && v.slots > 0));
 function loopMethods(list: () => Promise<unknown>, act: (kind: OpKind, ask: Ask) => Promise<unknown>): Record<string, Method> {
 	const bad = (why: string) => new MethodError(rpcError("params", why));
 	const ask = (p: Record<string, unknown>, hello: Hello, start: boolean): Ask => {
