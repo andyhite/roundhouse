@@ -165,9 +165,19 @@ export async function requireState(run: RunCommand, cwd: string, { env = process
 	if (!checkout) throw new Error(`${cwd} isn't in a git repo`);
 	const s = await projectState(checkout, { env, platform, run });
 	if (!s.ok) throw Object.assign(new Error(`${s.why}. ${s.next}`), { state: s });
-	if (expect !== undefined && s.id !== expect) throw new Error(`${s.root} is project ${s.id}, not ${expect}: its checkout moved or was replaced. Nothing was started or changed. Point ${expect} at where its checkout is now (projects.relocate), then start its loop again.`);
+	if (expect !== undefined && s.id !== expect) throw new Error(`${s.root} is project ${s.id}, not ${expect}: its checkout moved or was replaced. Nothing was started or changed. Point ${expect} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again.`);
 	if (s.moved) writeRecord(s.dir, s.id, s.root);
 	return s;
+}
+
+// Why the checkout cwd is in isn't project want, or null when it is: read only, so a command bound to a project
+// (--project, --checkout) refuses before it reads or writes anything of another one at that path.
+export async function notProject(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv, want: string): Promise<string | null> {
+	const checkout = await checkoutOf(run, cwd, env);
+	if (!checkout) return `${cwd} isn't in a git repo, so it isn't project ${want}.`;
+	const s = await projectState(checkout, { env });
+	if (!s.ok) return `${s.root} can't be confirmed as project ${want}: ${s.why}. ${s.next}`;
+	return s.id === want ? null : `${s.root} is project ${s.id} now, not ${want}: its checkout moved or was replaced. Point ${want} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again.`;
 }
 
 // The state dir of the checkout cwd is in, for a read: the dir, or null with no usable state (nothing made or changed).

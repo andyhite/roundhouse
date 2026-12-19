@@ -123,7 +123,7 @@ test("waiting looks up at most 8 issues at once, however many wait", async () =>
 
 test("a bad invocation exits 2 with the usage, before kata is asked anything", async () => {
 	const f = fixture(asked("h1", [c("generator", "which one?", 2)]));
-	const reply = "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [-m <text>]";
+	const reply = "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [--checkout <uuid>] [-m <text>]";
 	for (const [args, usage] of [
 		[["waiting", "h1"], "usage: roundhouse waiting"], // takes no argument
 		[["reply"], reply], // no id
@@ -133,6 +133,7 @@ test("a bad invocation exits 2 with the usage, before kata is asked anything", a
 		[["reply", "h1", "-m", "a", "-m", "b"], reply], // twice
 		[["reply", "h1", "--budget", "3", "--budget", "4"], reply],
 		[["reply", "h1", "--bogus", "x"], reply],
+		[["reply", "h1", "--checkout", "not-a-uuid"], reply],
 		[["reply", "h1", "-m", "a", "b"], reply], // an argument no option owns
 		[["reply", "h1"], reply], // no text and a terminal for stdin
 	]) {
@@ -395,8 +396,21 @@ describe("a reply bound to its hold", () => {
 		const f = fixture(held());
 		for (const bad of [["--hold"], ["--hold", "nope"], ["--hold", "0123456789abcdef", "--hold", "0123456789abcdef"]]) {
 			const r = await f.cli(["reply", "h1", ...bad, "-m", "sync"]);
-			expect([r.code, r.err.trim()]).toEqual([2, "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [-m <text>]"]);
+			expect([r.code, r.err.trim()]).toEqual([2, "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [--checkout <uuid>] [-m <text>]"]);
 		}
 		expect(f.log()).toEqual([]);
+	});
+
+	test("--checkout binds the reply to the checkout's identity: another project at this path is refused (exit 1) before kata is asked; its own posts", async () => {
+		const f = fixture(held());
+		const own = JSON.parse(readFileSync(join(f.dir, ".roundhouse/state.json"), "utf8")).id, other = "33333333-3333-4333-8333-333333333333";
+		let r = await f.cli(["reply", "h1", "--checkout", other, "-m", "sync"]);
+		expect(r.code).toBe(1);
+		expect(r.err.trim()).toEndWith(` is project ${own} now, not ${other}: its checkout moved or was replaced. Point ${other} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again. Nothing was posted.`);
+		expect(f.log()).toEqual([]);
+		expect(existsSync(join(f.state, "replied"))).toBe(false);
+		r = await f.cli(["reply", "h1", "--checkout", own, "-m", "sync"]);
+		expect(r.code).toBe(0);
+		expect(writes(f)[0]).toBe("comment h1 -m sync");
 	});
 });

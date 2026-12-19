@@ -31,6 +31,8 @@
 //   accepted/<id>.json, all in one write, and then it is answered, so a reply that failed to post accepts nothing; run again,
 //   it records them without posting twice. Without -m the text is "Accepted as it is for publication of <branch> at
 //   <tip>: <keys>.". A person's call: refused in a loop's session (ROUNDHOUSE_MANAGED=1) (exit 2).
+//   --checkout <uuid> (the Project view passes its project's id): refused (exit 1, nothing posted) before kata is asked
+//   anything unless the checkout cwd is in holds that identity now (notProject in src/runtime/project-state.ts).
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand, bounded, commands } from "../runtime/command.ts";
@@ -44,7 +46,7 @@ import { loggedSpend, setBudget } from "../loop/budget.ts";
 import { requestClear } from "../loop/counters.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
 import { interactionRefusal, NOTHING_WAITS } from "../loop/interaction.ts";
-import { readStateDir, requireState } from "../runtime/project-state.ts";
+import { isUuid, notProject, readStateDir, requireState } from "../runtime/project-state.ts";
 import { proposalsDir } from "../publish/guarded.ts";
 import { atomicWrite, readJsonSafe } from "../runtime/files.ts";
 import { ACCEPT_KEY, acceptProblems, epicState } from "../publish/epic.ts";
@@ -67,7 +69,7 @@ export interface ReplyDeps {
 // platform and kill are how it wakes the running loop (signalLoop in src/loop/signals.ts).
 export async function main({ argv, cwd = process.cwd(), env: processEnv = process.env, run = runCommand, stdin = { isTTY: process.stdin.isTTY, text: () => Bun.stdin.text() }, stdout = console.log, stderr = console.error, platform = process.platform, kill = (pid: number, signal: string) => process.kill(pid, signal) }: ReplyDeps): Promise<number> {
 	const [command, ...rest] = argv;
-	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [-m <text>]";
+	const usage = command === "waiting" ? "usage: roundhouse waiting" : "usage: roundhouse reply <id> [--budget <usd>] [--hold <hold>] [--accept <key>]… [--checkout <uuid>] [-m <text>]";
 	// Your own reads and writes, whatever this terminal's KATA_* says.
 	const env: NodeJS.ProcessEnv = { ...processEnv };
 	delete env.KATA_TEAMMATE;
@@ -78,7 +80,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	let code = 0;
 	const fail: (text: string, c?: number) => never = (text, c = 1) => { stderr(text); code = c; throw FAILED; };
 
-	let id: string | null = null, message: string | null = null, budget: string | null = null, held: string | null = null;
+	let id: string | null = null, message: string | null = null, budget: string | null = null, held: string | null = null, checkout: string | null = null;
 	const accept: string[] = [];
 	try {
 		if (command === "reply") {
@@ -89,6 +91,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 				else if (flags[i] === "--budget" && budget === null && i + 1 < flags.length) budget = flags[i + 1];
 				else if (flags[i] === "--accept" && i + 1 < flags.length) accept.push(flags[i + 1]);
 				else if (flags[i] === "--hold" && held === null && i + 1 < flags.length && /^[0-9a-f]{16}$/.test(flags[i + 1])) held = flags[i + 1];
+				else if (flags[i] === "--checkout" && checkout === null && i + 1 < flags.length && isUuid(flags[i + 1])) checkout = flags[i + 1];
 				else fail(usage, 2);
 			}
 			if (!id || id.startsWith("-")) fail(usage, 2);
@@ -96,6 +99,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			const bad = accept.find((k) => !ACCEPT_KEY.test(k));
 			if (bad !== undefined) fail(`--accept takes a key a publication problem names (16 hex digits), not ${JSON.stringify(bad)}: nothing posted.`, 2);
 			if (accept.length && processEnv.ROUNDHOUSE_MANAGED === "1") fail("--accept is a person's call, not a loop session's: nothing posted.", 2);
+			if (checkout !== null) { const why = await notProject(run, cwd, env, checkout); if (why) fail(`${why} Nothing was posted.`); }
 		} else if (rest.length) fail(usage, 2);
 		if (command === "reply" && message === null && budget === null && !accept.length && stdin.isTTY) fail(usage, 2); // reading a terminal would only sit there, saying nothing
 		// waiting's kata calls run side by side: the block gives it 5 s (src/tower/tower.ts), and one after another

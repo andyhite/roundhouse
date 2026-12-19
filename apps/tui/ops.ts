@@ -3,8 +3,9 @@
 // you `run --issue|--epic`, `--run <id>`, `--boost`, `reply` and `approve`, each carrying the token its dialog was opened
 // on (a Run's revision and the loop's owner, the boost's plan, a question's hold, a proposal's digest), so the command's
 // own check refuses what changed since it was shown. Nothing here is OpenTUI.
-// - Every `issue` command carries `--project <id>`: the CLI refuses, nothing read or written, unless the checkout it runs in
-//   is that project now, so a path another project took since the view was read never gets its reads or edits.
+// - Every command carries the project's id (`issue --project <id>`, the others `--checkout <id>`): the CLI refuses, nothing
+//   read, written or claimed, unless the checkout it runs in is that project now, so a path another project took since the
+//   view was read never gets its reads, edits, Runs or decisions.
 // - checkoutFor says whether the view may name a checkout at all: only a fresh view of a followed project does.
 // - A read's JSON is narrowed (outside data is unknown until proven): an answer of the wrong shape is an error result,
 //   never a cast. Detail is `issue <id> --json`, Findings `issue <id> findings --json`.
@@ -194,17 +195,17 @@ export function issueOps({ run, cwd, project, env, bin, launch = launchDetached(
 		link: (op, blocker, dependent) => done([dependent, "blocked-by", op, blocker]),
 		publication: (id, rev, changes) => done([id, "publication", "--rev", rev, ...Object.entries(FLAGS).flatMap(([k, flag]) => { const v = changes[k as keyof typeof FLAGS]; return v === undefined ? [] : [flag, v]; })]),
 		runStart: (r) => launch([bin, "run", r.epic ? "--epic" : "--issue", r.issue, ...(r.epic ? ["--workers", String(r.workers)] : []),
-			...(r.generator ? ["--generator-model", r.generator] : []), ...(r.evaluator ? ["--evaluator-model", r.evaluator] : [])], { cwd, env }),
+			...(r.generator ? ["--generator-model", r.generator] : []), ...(r.evaluator ? ["--evaluator-model", r.evaluator] : []), "--checkout", project], { cwd, env }),
 		runControl: (id, op, revision, owner, workers) => cli(["--run", id, ...(op === "stop" ? ["--stop", "--confirm"] : op === "workers" ? ["--workers", String(workers)] : [`--${op}`]),
-			"--revision", String(revision), "--owner", owner]),
+			"--revision", String(revision), "--owner", owner, "--checkout", project]),
 		// the loop answers a boost in its next admission: the command waits up to a minute for it
 		boost: async (mode, expect, plan, owner, keep) => {
-			const r = await cli(["--boost", `--${mode}`, "--expect", expect, "--plan", plan, "--owner", owner], 90_000);
+			const r = await cli(["--boost", `--${mode}`, "--expect", expect, "--plan", plan, "--owner", owner, "--checkout", project], 90_000);
 			if (!r.ok || !keep) return r;
 			const saved = await cli(["projects", "set", keep.project, "--slots", String(keep.to)]);
 			return saved.ok ? r : { ok: true, message: `${r.message} The loop runs them, but the project's saved slots couldn't be changed (${saved.error}), so a restart goes back to its count.` };
 		},
-		reply: (id, text, hold) => cli(["reply", id, ...(hold ? ["--hold", hold] : []), "-m", text], 30_000),
-		approve: (id, digest, reject) => cli(["approve", id, ...(reject !== null ? ["--reject", "-m", reject] : []), ...(digest ? ["--patch", digest] : [])], 60_000),
+		reply: (id, text, hold) => cli(["reply", id, ...(hold ? ["--hold", hold] : []), "--checkout", project, "-m", text], 30_000),
+		approve: (id, digest, reject) => cli(["approve", id, ...(reject !== null ? ["--reject", "-m", reject] : []), ...(digest ? ["--patch", digest] : []), "--checkout", project], 60_000),
 	};
 }

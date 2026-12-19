@@ -80,7 +80,7 @@ describe("the commands the dialogs run", () => {
 	const world = (code = 0, out = "done", err = "") => {
 		const calls = [], launched = [];
 		const ops = issueOps({ run: async (cmd, o) => { calls.push({ cmd: cmd.slice(1), timeout: o?.timeout }); return { code, signal: null, out, err, timedOut: false }; },
-			cwd: "/repo", env: {}, bin: "rh", launch: async (cmd) => { launched.push(cmd.slice(1)); return { ok: true, message: "" }; } });
+			cwd: "/repo", project: "P1", env: {}, bin: "rh", launch: async (cmd) => { launched.push(cmd.slice(1)); return { ok: true, message: "" }; } });
 		return { ops, calls, launched };
 	};
 	test("each carries the token shown; a refusal is what the command said", async () => {
@@ -93,21 +93,21 @@ describe("the commands the dialogs run", () => {
 		await w.ops.approve("p1", "d1", "too wide");
 		await w.ops.runStart({ issue: "e1", epic: true, workers: 2, generator: "m-fast", evaluator: null });
 		expect(w.calls.map((c) => c.cmd)).toEqual([
-			["--run", "R1", "--pause", "--revision", "3", "--owner", "171"],
-			["--run", "R1", "--stop", "--confirm", "--revision", "3", "--owner", "none"],
-			["--run", "R1", "--workers", "5", "--revision", "4", "--owner", "171"],
-			["reply", "q1", "--hold", "h1", "-m", "Old"],
-			["approve", "p1", "--patch", "d1"],
-			["approve", "p1", "--reject", "-m", "too wide", "--patch", "d1"],
+			["--run", "R1", "--pause", "--revision", "3", "--owner", "171", "--checkout", "P1"],
+			["--run", "R1", "--stop", "--confirm", "--revision", "3", "--owner", "none", "--checkout", "P1"],
+			["--run", "R1", "--workers", "5", "--revision", "4", "--owner", "171", "--checkout", "P1"],
+			["reply", "q1", "--hold", "h1", "--checkout", "P1", "-m", "Old"],
+			["approve", "p1", "--patch", "d1", "--checkout", "P1"],
+			["approve", "p1", "--reject", "-m", "too wide", "--patch", "d1", "--checkout", "P1"],
 		]);
-		expect(w.launched).toEqual([["run", "--epic", "e1", "--workers", "2", "--generator-model", "m-fast"]]);
+		expect(w.launched).toEqual([["run", "--epic", "e1", "--workers", "2", "--generator-model", "m-fast", "--checkout", "P1"]]);
 		expect(await world(1, "", "No slots added: the plan changed.").ops.boost("batch", "b2", "p", "171", null)).toEqual({ ok: false, error: "No slots added: the plan changed." });
 	});
 
 	test("Keep slots also saves the project's count once the loop took them; a failed save is said, the slots stay", async () => {
 		const w = world();
 		expect(await w.ops.boost("keep", "b2,c3", "p", "171", { project: "id-1", to: 4 })).toEqual({ ok: true, message: "done" });
-		expect(w.calls.map((c) => c.cmd)).toEqual([["--boost", "--keep", "--expect", "b2,c3", "--plan", "p", "--owner", "171"], ["projects", "set", "id-1", "--slots", "4"]]);
+		expect(w.calls.map((c) => c.cmd)).toEqual([["--boost", "--keep", "--expect", "b2,c3", "--plan", "p", "--owner", "171", "--checkout", "P1"], ["projects", "set", "id-1", "--slots", "4"]]);
 		let n = 0;
 		const ops = issueOps({ run: async () => ({ code: n++ ? 1 : 0, signal: null, out: "Added 2.", err: n > 1 ? "no daemon" : "", timedOut: false }), cwd: "/", env: {}, bin: "rh" });
 		expect(await ops.boost("keep", "b2", "p", "171", { project: "id-1", to: 3 })).toEqual({ ok: true, message: expect.stringContaining("couldn't be changed (no daemon)") });

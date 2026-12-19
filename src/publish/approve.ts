@@ -13,7 +13,8 @@
 // roundhouse approve <id> --reject -m <why>: comments the reason on the issue, records the rejection and drops the proposal.
 // Either takes --patch <sha256>, the patch the human reviewed (roundhouse waiting's proposal.digest): a proposal whose
 // patch has changed since (a session proposed again) is refused, changing nothing and keeping it, so what is applied or
-// dropped is only what was shown.
+// dropped is only what was shown. --checkout <uuid> (the Project view passes its project's id) refuses, changing nothing,
+// unless the checkout it runs in holds that identity now (notProject in src/runtime/project-state.ts).
 // roundhouse approve <id> --show: prints the stored patch whole, as the block's truncated preview offers; changes nothing.
 // Both are the human's: under ROUNDHOUSE_MANAGED=1 (a loop's session) it refuses before reading anything (the bash
 // guard, bashRefusal in src/integrations/session-guard.ts, refuses it typed). Not a sandbox: it catches honest mistakes.
@@ -30,11 +31,11 @@ import { normalizeShow } from "../issues/status.ts";
 import type { Must } from "../loop/types.ts";
 import { kataProject } from "../projects/setup.ts";
 import { GUARDED, guardedPath, identityPath, proposalsDir } from "./guarded.ts";
-import { requireState } from "../runtime/project-state.ts";
+import { isUuid, notProject, requireState } from "../runtime/project-state.ts";
 import { isRecord, readJson } from "../runtime/files.ts";
 import { patchDigest } from "./patch.ts";
 
-const usage = "usage: roundhouse approve <id> [--now] [--patch <sha256>] | roundhouse approve <id> --reject -m <why> [--patch <sha256>] | roundhouse approve <id> --show";
+const usage = "usage: roundhouse approve <id> [--now] [--patch <sha256>] [--checkout <uuid>] | roundhouse approve <id> --reject -m <why> [--patch <sha256>] [--checkout <uuid>] | roundhouse approve <id> --show";
 const FAILED = Symbol("failed");
 
 // The hunk of patch that git reported failing ("patch failed: <file>:<line>", line being the hunk's old start), as its
@@ -126,7 +127,7 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 	let tmp: string | null = null;
 	try {
 		const [, id, ...rest] = argv;
-		let reject = false, now = false, show = false, why: string | null = null, expect: string | null = null, bad = false;
+		let reject = false, now = false, show = false, why: string | null = null, expect: string | null = null, checkout: string | null = null, bad = false;
 		for (let i = 0; i < rest.length; i++) {
 			const a = rest[i];
 			if (a === "--reject") reject = true;
@@ -134,11 +135,13 @@ export async function main({ argv, cwd = process.cwd(), env: processEnv = proces
 			else if (a === "--show") show = true;
 			else if (a === "-m" && i + 1 < rest.length) why = rest[++i];
 			else if (a === "--patch" && i + 1 < rest.length) expect = rest[++i];
+			else if (a === "--checkout" && checkout === null && isUuid(rest[i + 1])) checkout = rest[++i];
 			else bad = true;
 		}
 		if (!id || id.startsWith("-") || bad || (show && (reject || now || why !== null || expect !== null)) || (reject ? now || why === null : why !== null)) fail(usage, 2);
 		if (reject && !why?.trim()) fail("--reject needs a reason: -m <why>. Nothing changed.", 2);
 		if (processEnv.ROUNDHOUSE_MANAGED === "1") fail("roundhouse approve is the human's: it refuses in a loop's session (ROUNDHOUSE_MANAGED=1). Nothing changed.");
+		if (checkout !== null) { const not = await notProject(run, cwd, env, checkout); if (not) fail(`${not} Nothing changed.`); }
 		// git apply reads a patch's paths from where it runs: from a subfolder it would skip the root's files and exit 0.
 		cwd = await must(["git", "rev-parse", "--show-toplevel"]);
 		const common = await must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]);

@@ -4,7 +4,7 @@
 // `roundhouse issue …` commands the Tern block runs. What the keys decide is in test/apps/tui/state.test.js; here: what
 // only the real process shows. TUI_SHOTS=<dir> keeps a text capture of each state named below (narrow and wide).
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startDaemon } from "../../src/daemon/server.ts";
 import { proposalsDir } from "../../src/publish/guarded.ts";
@@ -76,7 +76,7 @@ async function world({ work = false } = {}) {
 	};
 	// drop: the issues the next read leaves out (a selection disappearing under the view); member: change the registry's
 	// entry for ballast, then refresh (a path another project took, a missing checkout, a relocation)
-	return { home, repo, kata, open, repoOf, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); },
+	return { home, repo, state, kata, open, repoOf, drop: async (...ids) => { gone = new Set(ids); await views.refresh(ID); },
 		member: async (o) => { projects[0] = { ...projects[0], ...o }; await views.refresh(ID); } };
 }
 
@@ -456,5 +456,88 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await n.send(KEY.esc);
 		await n.send("q");
 		expect(await n.exited).toBe(0);
+	}, 60_000);
+
+	test("a Run start, a Run's control, a reply and an approval are refused at the command once another project holds the path, with nothing claimed or written there and each dialog kept; relocated, they reach the project's own checks", async () => {
+		const w = await world({ work: true }), t = await w.open(140, 42);
+		await t.waitFor("3 of 3 regular slots busy · 1 manual worker");
+		await t.send("R"); // the Run dialog of win, opened while ballast's view still names its own checkout
+		await t.waitFor("Start an epic Run of win");
+		// another project, whose kata knows the same short ids, now sits where ballast's view says its checkout is
+		const other = join(w.home, "other");
+		mkdirSync(other);
+		const otherState = await w.repoOf(other, OTHER);
+		await w.member({ path: other });
+		const before = t.line(" issues");
+		await w.drop("chk");
+		await t.waitFor(() => t.line(" issues") !== before);
+		// the dialog's own text, whitespace dropped: the refusal wraps at the dialog's width
+		const dialog = () => {
+			const ls = t.screen().split("\n"), top = ls.findIndex((l) => l.indexOf("┌─ ") > 0), c = ls[top]?.indexOf("┌─ ") ?? -1, e = ls[top]?.indexOf("┐", c) ?? -1;
+			const end = ls.findIndex((l, i) => i > top && l[c] === "└");
+			return top < 0 ? "" : ls.slice(top, end).map((l) => l.slice(c + 1, e)).join("").replace(/\s/g, "");
+		};
+		const refused = async (draft) => { // the CLI's refusal, wrapped in the dialog, which stays with what was typed
+			await t.waitFor("then try again.");
+			expect(dialog()).toMatch(new RegExp(`otherisproject${OTHER}(now)?,not${ID}:itscheckoutmovedorwasreplaced\\.`));
+			if (draft) expect(dialog()).toContain(draft.replace(/\s/g, ""));
+		};
+		await t.send(KEY.enter);
+		await refused("Start an epic Run of win");
+		expect(dialog()).toContain("Nothingwasstartedorchanged.");
+		shot(t, "wide-swapped-run");
+		await t.send(KEY.esc);
+		// the Run's controls, a reply and an approval, each opened on what the view showed
+		await t.send("2");
+		await t.waitFor("Running · 1 session running · outside the regular slots");
+		await t.send("R");
+		await t.waitFor("Run of w3");
+		await t.send(KEY.enter);
+		await refused("Run of w3");
+		await t.send(KEY.esc);
+		await t.send("3");
+		await t.waitFor("Question · Restore windows after a crash");
+		await t.send("a");
+		await t.send("Newest wins");
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await refused("Newest wins");
+		expect(dialog()).toContain("Nothingwasposted.");
+		await t.send(KEY.esc);
+		await downTo(t, "Pick the focus order");
+		await t.send("a");
+		await t.waitFor("Approve applies patch aaaaaaaaaaaa");
+		await t.send(KEY.tab);
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await refused("Approve applies patch aaaaaaaaaaaa");
+		shot(t, "wide-swapped-approve");
+		// nothing reached the other project, nor ballast: no kata write, no Run, boost, reply, approval or main commit
+		expect(w.kata.read().writes).toEqual([]);
+		for (const dir of [otherState, w.state]) expect(readdirSync(dir).filter((n) => n !== "project.json" && n !== "proposals")).toEqual([]);
+		expect((await runCommand(["git", "rev-list", "--count", "main"], { cwd: other })).out.trim()).toBe("1");
+		expect(readdirSync(proposalsDir(w.state))).toEqual(["kn1.json"]);
+
+		// ballast's checkout moved; the registry points at it: the same dialog reaches ballast's own checks
+		const moved = join(w.home, "ballast-moved");
+		renameSync(w.repo, moved);
+		const shown = t.line(" issues");
+		await w.member({ path: moved });
+		await w.drop("chk", "perf"); // an issue leaving in the same read shows the view has the moved path
+		await t.waitFor(() => t.line(" issues") !== shown);
+		await t.send(KEY.enter);
+		await t.waitFor("proposal changed since the patch you reviewed");
+		await t.send(KEY.esc);
+		await t.send("1");
+		await t.send("R");
+		await t.waitFor("Start an epic Run of win");
+		await t.send(KEY.enter);
+		await t.waitFor("No Run started:"); // past the checkout, the loop's own check of win in ballast (the fake kata answers no ready list)
+		expect(dialog()).not.toContain("itscheckoutmovedorwasreplaced");
+		expect(existsSync(join(w.state, "scopes"))).toBe(false);
+		expect(w.kata.read().writes).toEqual([]);
+		await t.send(KEY.esc);
+		await t.send("q");
+		expect(await t.exited).toBe(0);
 	}, 60_000);
 });

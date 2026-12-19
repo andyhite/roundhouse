@@ -29,6 +29,10 @@ describe("args", () => {
 		expect(parseArgs(["run", "--session", "T", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"]).checkout).toBe("0b1c2d3e-4f50-4617-8899-aabbccddeeff");
 		expect(parseArgs(["run", "--session", "T", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff", "--launch", "1b1c2d3e-4f50-4617-8899-aabbccddeeff"]).launch).toBe("1b1c2d3e-4f50-4617-8899-aabbccddeeff");
 		expect(parseArgs(["run", "--session", "T"]).launch).toBeNull();
+		// a Run start, a Run's control and a boost may name the checkout they must run in (the Project view does)
+		expect(parseArgs(["run", "--issue", "a1", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"])).toMatchObject({ issue: "a1", host: "headless", checkout: "0b1c2d3e-4f50-4617-8899-aabbccddeeff" });
+		expect(parseArgs(["--run", "r1", "--pause", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"]).checkout).toBe("0b1c2d3e-4f50-4617-8899-aabbccddeeff");
+		expect(parseArgs(["--boost", "--batch", "--expect", "a1", "--plan", "0123456789abcdef", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"]).checkout).toBe("0b1c2d3e-4f50-4617-8899-aabbccddeeff");
 		expect(parseArgs(["--slots", "2"]).session).toBeNull();
 		refused([
 			[["run", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with --launch"],
@@ -41,7 +45,8 @@ describe("args", () => {
 			[["run", "--session", "T", "--issue", "a1", "--pause"], "run --pause starts the loop's own scheduling paused"],
 			[["--slots", "1", "run", "--session", "T"], "run comes first"],
 			[["run", "--session", "T", "--checkout", "nope"], '--checkout takes the checkout\'s uuid, not "nope".'],
-			[["--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with run"],
+			[["--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with run, --run <run id> or --boost"],
+			[["--pause", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--checkout goes with run, --run <run id> or --boost"],
 			[["run", "--session", "T", "--checkout", "0b1c2d3e-4f50-4617-8899-aabbccddeeff", "--launch", "7"], '--launch takes the daemon\'s launch id, a uuid, not "7".'],
 			[["run", "--session", "T", "--launch", "1b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--launch goes with --checkout"],
 			[["--launch", "1b1c2d3e-4f50-4617-8899-aabbccddeeff"], "--launch goes with run"],

@@ -50,7 +50,7 @@
 // may run in a session's pane, and a comment must never be signed with a loop role.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkoutOf, isUuid, projectState, readStateDir } from "../runtime/project-state.ts";
+import { checkoutOf, isUuid, notProject, projectState, readStateDir } from "../runtime/project-state.ts";
 import { runCommand, commands } from "../runtime/command.ts";
 import { markdownTree } from "./markdown.ts";
 import type { RunCommand } from "../runtime/command.ts";
@@ -224,15 +224,6 @@ async function planning(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv): P
 		return { defaults: readConfig(checkout.root, env).config, kept: (id) => (state.ok ? readPlan(state.dir, id) : null),
 			branchTaken: async (name) => (await run(["git", "rev-parse", "--verify", "-q", `refs/heads/${name}`], { cwd, env })).code === 0 };
 	} catch (e) { return { error: messageOf(e).split("\n")[0] }; }
-}
-
-// Why the checkout cwd is in isn't project want, or null when it is.
-async function notProject(run: RunCommand, cwd: string, env: NodeJS.ProcessEnv, want: string): Promise<string | null> {
-	const checkout = await checkoutOf(run, cwd, env);
-	if (!checkout) return `${cwd} isn't in a git repo, so it isn't project ${want}.`;
-	const s = await projectState(checkout, { env });
-	if (!s.ok) return `${s.root} can't be confirmed as project ${want}: ${s.why}. ${s.next}`;
-	return s.id === want ? null : `${s.root} is project ${s.id} now, not ${want}: its checkout moved or was replaced. Point ${want} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again.`;
 }
 
 export interface IssueDeps {

@@ -123,6 +123,26 @@ test("a Run is refused before anything is claimed or saved: unknown, owned, wait
 	expect(fx.lines("tern.log").filter((l) => l.startsWith("tern new"))).toEqual([]);
 }, 90_000);
 
+test("--checkout binds a Run start, a Run's control and a boost to the checkout's identity: another project at this path is refused before anything is read, claimed or saved; its own goes on", async () => {
+	const fx = await fixture();
+	const own = JSON.parse(readFileSync(join(fx.repo, ".roundhouse/state.json"), "utf8")).id, other = "33333333-3333-4333-8333-333333333333";
+	const swapped = ` is project ${own}, not ${other}: its checkout moved or was replaced. Nothing was started or changed. Point ${other} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again.`;
+	const loop = startLoop(fx, ["--issue", "g1", "--checkout", other]);
+	expect(await exited(fx, loop, "the swapped Run start's refusal")).toBe(1);
+	expect(loop.err).toContain(swapped);
+	const boost = ["--boost", "--batch", "--expect", "g1", "--plan", "0123456789abcdef"];
+	for (const args of [["--run", "r1", "--pause"], boost]) expect(await cli(fx, [...args, "--checkout", other])).toMatchObject({ code: 1, err: expect.stringContaining(swapped) });
+	expect(fx.count("kata.log", /./)).toBe(0); // kata never asked
+	expect(["scopes", "boosts", "start-error.json"].filter((n) => existsSync(join(statusDir(fx), n)))).toEqual([]);
+	expect(existsSync(fx.lockDir)).toBe(false);
+	// its own identity: each goes on to its own checks
+	const own1 = startLoop(fx, ["--issue", "zz", "--checkout", own]);
+	expect(await exited(fx, own1, "the unknown issue's refusal")).toBe(1);
+	expect(own1.err).toContain("No Run started: zz isn't an open issue");
+	expect(await cli(fx, ["--run", "r1", "--pause", "--checkout", own])).toMatchObject({ code: 1, err: expect.stringContaining("Run r1 not changed") });
+	expect(await cli(fx, [...boost, "--checkout", own])).toMatchObject({ code: 1, err: expect.stringContaining("No slots added: no loop is running.") });
+}, 90_000);
+
 test("a Run whose launch fails gives its claim back and stays active; one stopped during startup saves nothing and claims nothing", async () => {
 	const fx = await fixture();
 	writeFileSync(fx.f("refuse-new"), "");

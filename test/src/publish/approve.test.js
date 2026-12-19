@@ -262,6 +262,23 @@ describe("roundhouse approve", () => {
 		expect(records()).toMatchObject([{ id: "g1", decision: "approved" }]);
 	});
 
+	test("--checkout binds approve and reject to the checkout's identity: another project at this path is refused, changing nothing; its own applies", async () => {
+		const { fx, file, patch, main, records, before } = await proposed();
+		const own = JSON.parse(readFileSync(join(fx.repo, ".roundhouse/state.json"), "utf8")).id, other = "33333333-3333-4333-8333-333333333333";
+		for (const args of [["approve", "g1", "--now", "--patch", patchDigest(patch), "--checkout", other], ["approve", "g1", "--reject", "-m", "no", "--checkout", other]]) {
+			const r = await cli(fx, args);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain(` is project ${own} now, not ${other}: its checkout moved or was replaced. Point ${other} at where its checkout is now (roundhouse projects set <project> --path <dir>), then try again. Nothing changed.`);
+		}
+		expect((await cli(fx, ["approve", "g1", "--now", "--checkout", "nope"])).code).toBe(2);
+		expect(await main()).toBe(before);
+		expect(existsSync(file)).toBe(true);
+		expect(records()).toEqual([]);
+		expect(fx.issue().comments ?? []).toEqual([]);
+		expect((await cli(fx, ["approve", "g1", "--now", "--patch", patchDigest(patch), "--checkout", own])).code).toBe(0);
+		expect(records()).toMatchObject([{ id: "g1", decision: "approved" }]);
+	});
+
 	test("a proposal file with no patch text can be rejected to clear it, but not approved or shown", async () => {
 		const { fx, file } = await proposed();
 		writeFileSync(file, JSON.stringify({ id: "g1", branch: "g1-work", files: ["AGENTS.md"] }));
