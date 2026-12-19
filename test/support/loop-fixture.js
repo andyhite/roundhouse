@@ -523,16 +523,19 @@ export async function exited(fx, loop, what, ms = 25_000) {
 // A lifecycle test that only waits for the end (g1 closed) times out naming nothing, and a lone rerun passes: was the
 // machine slow, or did a session, the merge or the loop fail? landed() says which. Each look derives the phase from what
 // the fakes and the loop left (kata.json, omp-<id>.starts, merge-<id>.log, log.jsonl) and keeps when each phase began.
+// Closure and finalization are separate facts: "evaluator finalizing" needs the issue closed in kata, and "finalized"
+// needs that and the evaluator's finalized run, so neither stands in for the other.
 // A genuine failure fails at once, naming it: a session's program exited nonzero (the fake tern's exited-<block>), a
-// run was finalized with a nonzero exit, or the loop exited unasked. A timeout names the phase that stalled, how long it
-// sat there, the timeline and the load then and now (slack()), so slow-but-moving reads apart from stuck.
+// run was finalized with a nonzero exit, the evaluator's run was finalized with the issue still open, or the loop exited
+// unasked. A timeout names the phase that stalled, how long it sat there, the timeline and the load then and now
+// (slack()), so slow-but-moving reads apart from stuck, then what the loop was doing (stallDetail).
 const PHASES = ["intake", "generator claim", "generator launching", "generator running", "generator finalizing", "evaluator claim",
 	"evaluator launching", "evaluator running", "evaluator merging", "evaluator finalizing", "finalized"];
+const evaluatorFinalized = (fx, id) => fx.jsonl().some((r) => r.id === id && r.role === "evaluator");
 function landingPhase(fx, id) {
 	const i = JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues[id];
 	const work = i.metadata?.["work.status"], starts = fx.lines(`omp-${id}.starts`).length;
-	if (fx.jsonl().some((r) => r.id === id && r.role === "evaluator")) return "finalized";
-	if (i.status === "closed") return "evaluator finalizing";
+	if (i.status === "closed") return evaluatorFinalized(fx, id) ? "finalized" : "evaluator finalizing";
 	if (existsSync(fx.f(`merge-${id}.log`))) return "evaluator merging";
 	if (i.owner === "evaluator") return starts < 2 ? "evaluator launching" : "evaluator running";
 	if (i.owner === "generator") return starts < 1 ? "generator launching" : work === "building" ? "generator running" : "generator finalizing";
@@ -547,8 +550,22 @@ function landingFailure(fx, loop, id) {
 	if (bad) return `the session program in tab ${bad[0]} exited ${bad[1]}`;
 	const run = fx.jsonl().find((r) => r.id === id && r.exit !== 0);
 	if (run) return `the loop finalized the ${run.role}'s run with exit ${run.exit}`;
+	if (evaluatorFinalized(fx, id) && JSON.parse(readFileSync(fx.f("kata.json"), "utf8")).issues[id].status !== "closed") return `the loop finalized the evaluator's run but ${id} is still open in kata`;
 	if (loop.p.exitCode != null || loop.p.signalCode != null) return `the loop exited unasked (${loop.p.exitCode ?? loop.p.signalCode})`;
 	return null;
+}
+// What the loop was doing when a landing stalled: whether its timers still ran (its pause round, every 50 ms at the
+// fixture's time scale, appends to rounds.log: a loop awaiting a command keeps writing it, one whose thread is blocked
+// stops) and the processes under it, each with its state and age (the command it awaits, or one it blocks on).
+async function stallDetail(fx, loop) {
+	const rounds = fx.f("rounds.log");
+	const pulse = existsSync(rounds) ? `its last round ${((Date.now() - statSync(rounds).mtimeMs) / 1000).toFixed(1)} s ago (${fx.lines("rounds.log").length} logged)` : "no round logged";
+	if (windows) return `\nloop: ${pulse}`;
+	const rows = (await runCommand(["/bin/ps", "-axo", "pid=,ppid=,stat=,etime=,command="], { timeout: 10_000 })).out.split("\n")
+		.map((l) => l.trim().split(/\s+/)).map(([pid, ppid, stat, etime, ...cmd]) => ({ pid: Number(pid), ppid: Number(ppid), line: `${pid} ${stat} ${etime} ${cmd.join(" ").slice(0, 160)}` }));
+	const under = new Set([loop.p.pid]);
+	for (let grew = true; grew; ) { grew = false; for (const r of rows) if (under.has(r.ppid) && !under.has(r.pid)) { under.add(r.pid); grew = true; } }
+	return `\nloop: ${pulse}\nprocesses under it (pid stat elapsed command):\n${rows.filter((r) => under.has(r.pid)).map((r) => `  ${r.line}`).join("\n")}`;
 }
 export async function landed(fx, loop, what, target, ms = 20_000, id = "g1") {
 	const l = fx.landing ??= { t0: Date.now(), slack0: slack(), seen: [] };
@@ -561,13 +578,17 @@ export async function landed(fx, loop, what, target, ms = 20_000, id = "g1") {
 			+ `\ntimeline: ${l.seen.map(([p, t]) => `${p} @${secs(t)}`).join(", ")}`
 			+ `\nomp starts: ${fx.lines(`omp-${id}.starts`).length}; runs: ${JSON.stringify(fx.jsonl().map((r) => [r.id, r.role, r.exit]))}${merge}${fx.dump()}`;
 	};
+	let stalled = false;
 	await until(what, () => {
 		const phase = landingPhase(fx, id);
 		if (l.seen.at(-1)?.[0] !== phase) l.seen.push([phase, Date.now()]);
 		const failed = landingFailure(fx, loop, id);
 		if (failed) throw new Error(`${what}: ${report(failed)}`);
 		return PHASES.indexOf(phase) >= PHASES.indexOf(target);
-	}, ms, { every: 50, why: () => report(null) });
+	}, ms, { every: 50, why: () => { stalled = true; return report(null); } }).catch(async (e) => {
+		if (stalled) e.message += await stallDetail(fx, loop).catch((d) => `\n(what the loop was doing couldn't be read: ${d.message})`);
+		throw e;
+	});
 }
 
 // ── what the loop tests read and set (test/integration/cli.test.js, test/src/loop/loop-*.test.js) ──────────────────

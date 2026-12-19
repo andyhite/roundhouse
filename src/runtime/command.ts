@@ -119,19 +119,35 @@ export function onExit(p: ChildProcess, fn: (code: number | null, signal: NodeJS
 // Bun (1.4.5, macOS) can also lose a child's exit outright: the child stays a zombie it never reaps, with no status,
 // and neither exit nor close comes nor do its pipes report closing (3 of 18 runs of test/src/publish/verify.test.js six at a time).
 // Returns a look to call every 250 ms while pid shows no status: every 2 s it asks ps whether pid is a zombie, and one
-// that is on two looks running (bun had 2 s to reap it) is reaped here with waitpid(2); the look then returns its
+// that is on two answers running (bun had 2 s to reap it) is reaped here with waitpid(2); the look then returns its
 // { code, signal } as an exit event gives them, else null. Windows has no zombies: there the look is always null.
+// ps is asked without waiting on it: a synchronous ps froze the whole process while it ran, every timer with it (a
+// command's deadline too), so a ps that hung left a loop silent past its deadlines.
+// One question at a time, given up after ZOMBIE_ASK_MS; start: what spawns ps (a test's stand-in).
 export interface Reaped { code: number | null; signal: NodeJS.Signals | null }
-export function zombieWatch(pid: number, platform: NodeJS.Platform = process.platform): () => Reaped | null {
+export const ZOMBIE_ASK_MS = 5_000;
+export function zombieWatch(pid: number, platform: NodeJS.Platform = process.platform, start: SpawnFn = spawn): () => Reaped | null {
 	if (platform === "win32" || !pid) return () => null;
-	let looks = 0, zombie = 0;
+	let looks = 0, zombie = 0, asking = false, reaped: Reaped | null = null;
 	return () => {
-		if (++looks % 8) return null;
-		if (!isZombie(pid)) return (zombie = 0), null;
-		return zombie++ ? reap(pid) : null;
+		if (reaped || asking || ++looks % 8) return reaped;
+		asking = true;
+		void isZombie(pid, start).then((z) => { if (!z) zombie = 0; else if (zombie++) reaped = reap(pid); asking = false; });
+		return null;
 	};
 }
-const isZombie = (pid: number) => Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim().startsWith("Z");
+// Whether ps shows pid as a zombie; false when ps fails or doesn't answer within ZOMBIE_ASK_MS (it is killed then).
+// Settled on ps's stdout ending, not its exit event, which bun can lose as it can any child's.
+function isZombie(pid: number, start: SpawnFn): Promise<boolean> {
+	const { promise, resolve } = Promise.withResolvers<boolean>();
+	let out = "";
+	const p = start("ps", ["-o", "stat=", "-p", String(pid)], { stdio: ["ignore", "pipe", "ignore"] });
+	const timer = setTimeout(() => { p.kill("SIGKILL"); resolve(false); }, ZOMBIE_ASK_MS);
+	const done = (z: boolean) => { clearTimeout(timer); resolve(z); };
+	p.on("error", () => done(false));
+	p.stdout?.setEncoding("utf8").on("data", (t: string) => { out += t; }).on("end", () => done(out.trim().startsWith("Z")));
+	return promise;
+}
 let waitpid: ((pid: number, status: Int32Array, options: number) => number) | undefined;
 // waitpid(pid, WNOHANG): null when pid isn't ours to reap or hasn't exited.
 function reap(pid: number): Reaped | null {

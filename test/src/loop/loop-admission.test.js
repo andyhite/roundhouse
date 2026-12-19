@@ -902,6 +902,57 @@ describe("launch failures", () => {
 		expect(await exited(fx, loop, "the loop to drain")).toBe(0);
 	}, 30_000);
 
+	// The read-back of a just-claimed issue (the command roundhouse#p7zg's stalled loop was waiting on) answers past its
+	// deadline: the claim may be anyone's to settle, so the run is blocked for you, naming the read, with the claim and
+	// its record kept. Nothing is released, claimed again or launched, and the loop goes on with its rounds.
+	test("a just-claimed issue whose read-back times out blocks the run for you, keeping the claim, and nothing is claimed again or launched", async () => {
+		const fx = await fixture();
+		const real = fx.loopRun;
+		let claimed = false;
+		fx.loopRun = async (cmd, opts) => {
+			if (claimed && basename(cmd[0]) === "kata" && cmd[1] === "show" && cmd[2] === "g1") return { code: 124, out: "", err: "kata show g1 timed out after 60000ms; its outcome may be unknown.", signal: "SIGKILL", timedOut: true };
+			const r = await real(cmd, opts);
+			if (basename(cmd[0]) === "kata" && cmd.includes("work.attention") && cmd.includes("ok")) claimed = true; // next --claim's last write
+			return r;
+		};
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 to be blocked", () => loop.handle.state?.().pending.some((r) => r.id === "g1"));
+		const [rec] = loop.handle.state().pending;
+		expect(rec).toMatchObject({ id: "g1", role: "generator", state: "blocked" });
+		expect(rec.reason).toBe("couldn't read g1 after claiming it: kata show g1: kata show g1 timed out after 60000ms; its outcome may be unknown.");
+		expect(loop.out).toContain("g1 (generator) is blocked: couldn't read g1 after claiming it");
+		await fx.rounds("admit", 3); // the loop goes on admitting, and leaves g1 as it is
+		expect(fx.count("kata.log", /\bclaim g1 --if-unowned\b/)).toBe(1);
+		expect(fx.count("kata.log", /\bunassign g1\b/)).toBe(0);
+		expect(fx.issue()).toMatchObject({ owner: "generator", metadata: { "work.status": "building", "work.run": rec.token } });
+		expect(fx.count("tern.log", /^tern new /)).toBe(0);
+		expect(existsSync(fx.f("omp-g1.started"))).toBe(false);
+		expect(readRecord(fx, `${rec.runId}.json`)).toMatchObject({ state: "blocked", reason: rec.reason });
+		expect(loop.handle.state().running).toEqual([]);
+	}, 30_000);
+
+	test("a just-claimed issue whose read-back is slow but answers launches once", async () => {
+		const fx = await fixture();
+		const real = fx.loopRun;
+		let claimed = false, release;
+		const answered = new Promise((resolve) => { release = resolve; });
+		fx.loopRun = async (cmd, opts) => {
+			if (claimed && basename(cmd[0]) === "kata" && cmd[1] === "show" && cmd[2] === "g1") { claimed = false; await answered; } // the first read after the claim waits for the test
+			const r = await real(cmd, opts);
+			if (basename(cmd[0]) === "kata" && cmd.includes("work.attention") && cmd.includes("ok")) claimed = true;
+			return r;
+		};
+		const loop = startLoop(fx);
+		await waitFor(fx, "g1 claimed, its read-back waiting", () => loop.handle.state?.().running.some((r) => r.id === "g1" && r.state === "claimed"));
+		expect(fx.issue()).toMatchObject({ owner: "generator" });
+		release();
+		await waitFor(fx, "g1's session", () => existsSync(fx.f("omp-g1.started")));
+		expect(fx.count("kata.log", /\bclaim g1 --if-unowned\b/)).toBe(1);
+		expect(fx.count("tern.log", /^tern new /)).toBe(1);
+		expect(fx.count("kata.log", /\bunassign g1\b/)).toBe(0);
+		expect(loop.handle.state().pending).toEqual([]);
+	}, 30_000);
+
 	test("a launching record with no tab saved (killed between tern new and the save) is blocked naming the tab at its worktree", async () => {
 		const fx = await fixture();
 		const wt = join(fx.repo, ".worktrees/g1");

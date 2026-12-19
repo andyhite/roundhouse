@@ -5,7 +5,8 @@ import { PassThrough } from "node:stream";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { killTree, onExit, runCommand } from "../../../src/runtime/command.ts";
+import { spawn } from "node:child_process";
+import { killTree, onExit, runCommand, ZOMBIE_ASK_MS, zombieWatch } from "../../../src/runtime/command.ts";
 import { slack, until } from "../../support/loop-fixture.js";
 // The kill's own 2 s, not the harness's patience: the test's 5 s timeout bounds it.
 const gone = (child) => until(`pid ${child} killed`, () => { try { process.kill(child, 0); return false; } catch { return true; } }, 2000, { every: 20, scale: (t) => t });
@@ -82,6 +83,28 @@ test.skipIf(process.platform === "win32")("a command and onExit end on a child b
 	expect(termed).toMatchObject({ code: 143, signal: "SIGTERM", timedOut: false });
 	expect(seen).toEqual([3, null]);
 	expect(seenTerm).toEqual([null, "SIGTERM"]);
+}, 15_000);
+
+// The zombie probe's ps, asked about a running child, never answers (a sleeper stands in for it): every look still
+// returns at once, with one question outstanding, and that ps is killed ZOMBIE_ASK_MS later and asked again. Its
+// synchronous predecessor froze the process for as long as ps ran, a command's deadline with it (roundhouse#p7zg).
+test.skipIf(process.platform === "win32")("a zombie probe whose ps never answers blocks nothing, and is given up and asked again (no zombies on Windows, skipped there)", async () => {
+	const child = Bun.spawn(["sleep", "30"]);
+	const asked = [];
+	const hung = (file, args) => { const p = spawn("sleep", ["30"], { stdio: ["ignore", "pipe", "ignore"] }); asked.push({ file, args, pid: p.pid }); return p; };
+	try {
+		const look = zombieWatch(child.pid, process.platform, hung);
+		const t0 = performance.now();
+		for (let i = 0; i < 24; i++) expect(look()).toBeNull();
+		expect(performance.now() - t0).toBeLessThan(500);
+		expect(asked.map(({ file, args }) => [file, ...args])).toEqual([["ps", "-o", "stat=", "-p", String(child.pid)]]);
+		await until("the hung ps to be given up", () => { try { process.kill(asked[0].pid, 0); return false; } catch { return true; } }, ZOMBIE_ASK_MS + 2000, { every: 50, scale: (t) => t });
+		for (let i = 0; i < 8; i++) expect(look()).toBeNull();
+		expect(asked).toHaveLength(2);
+	} finally {
+		child.kill("SIGKILL");
+		for (const { pid } of asked) try { process.kill(pid, "SIGKILL"); } catch {}
+	}
 }, 15_000);
 
 // A bun child stream as seen under load: destroyed (and the child's status, or its close) before its last data is
