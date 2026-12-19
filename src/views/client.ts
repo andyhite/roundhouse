@@ -21,7 +21,7 @@ export interface State { instance: string; seq: number; projects: ProjectView[] 
 // why: snapshot (a first or fresh one: gap, slow, reconnect), change, generation (a snapshot from another daemon instance)
 export type Why = "snapshot" | "change" | "generation";
 
-const asView = (v: unknown): v is ProjectView => isRecord(v) && typeof v.id === "string" && typeof v.revision === "number" && typeof v.basis === "string" && isRecord(v.actions) && isRecord(v.settings);
+const asView = (v: unknown): v is ProjectView => isRecord(v) && typeof v.id === "string" && typeof v.revision === "number" && isRecord(v.actions) && isRecord(v.settings);
 function asSnapshot(v: unknown): (State & { sub: string }) | null {
 	if (!isRecord(v) || typeof v.sub !== "string" || typeof v.instance !== "string" || typeof v.seq !== "number" || !Array.isArray(v.projects) || !v.projects.every(asView)) return null;
 	return { sub: v.sub, instance: v.instance, seq: v.seq, projects: v.projects };

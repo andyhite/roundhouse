@@ -102,9 +102,9 @@ describe("shared views", () => {
 		const s1 = await subscribe(one.conn, { scope: "dashboard" }, () => {}), s2 = await subscribe(two.conn, { scope: "dashboard" }, () => {});
 		expect(strip(s1.state())).toEqual(strip(s2.state()));
 		expect(s1.state().projects.map((p) => [p.settings.name, p.state, p.actions.start.enabled, p.actions.drain])).toEqual([
-			["alpha", "fresh", true, { enabled: false, why: "its loop isn't running" }], ["beta", "fresh", true, { enabled: false, why: "its loop isn't running" }]]);
+			["alpha", "fresh", true, { enabled: false, why: "its loop isn't running", basis: expect.any(String) }], ["beta", "fresh", true, { enabled: false, why: "its loop isn't running", basis: expect.any(String) }]]);
 		// another client starts alpha's loop through the views: both see it, with the receipt, at once
-		const basis = s1.state().projects[0].basis;
+		const basis = s1.state().projects[0].actions.start.basis;
 		const r = await one.conn.call("views.act", { id: A, action: "start", basis, op: "op-1" });
 		expect(r.receipt).toMatchObject({ op: "op-1", action: "start", outcome: "started", client: "cli" });
 		const alpha = (s) => s.state().projects.find((p) => p.id === A);
@@ -171,7 +171,7 @@ describe("shared views", () => {
 		const readsBefore = w.reads.length;
 		await v.refresh(A);
 		const gone = s.state().projects[0];
-		expect([gone.state, gone.problem, gone.actions.start]).toEqual(["missing", w.members[0].why, { enabled: false, why: w.members[0].why }]);
+		expect([gone.state, gone.problem, gone.actions.start]).toEqual(["missing", w.members[0].why, { enabled: false, why: w.members[0].why, basis: expect.any(String) }]);
 		expect(gone.summary).not.toBeNull(); // the last read, still shown
 		expect(w.reads.length).toBe(readsBefore); // nothing read from where it isn't
 		Object.assign(w.members[0], { status: "ok", why: null });
@@ -215,25 +215,83 @@ describe("shared views", () => {
 		const w = world(), v = w.make();
 		await v.start(); await flush();
 		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
-		const old = s.state().projects[0].basis;
+		const old = s.state().projects[0].actions;
 		// another client starts it: the old view's basis is stale
-		await c.conn.call("views.act", { id: A, action: "start", basis: old });
-		expect(await kindOf(c.conn.call("views.act", { id: A, action: "drain", basis: old }))).toBe("stale");
+		await c.conn.call("views.act", { id: A, action: "start", basis: old.start.basis });
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "drain", basis: old.drain.basis }))).toBe("stale");
 		// a view from another daemon instance, same loop state
 		const other = world({ instance: "inst-2" }), ov = other.make();
 		Object.assign(other.loops[A], structuredClone(w.loops[A]));
 		await ov.start(); await flush();
-		const foreign = (await subscribe(wire(ov).conn, { scope: "dashboard" }, () => {})).state().projects[0].basis;
+		const foreign = (await subscribe(wire(ov).conn, { scope: "dashboard" }, () => {})).state().projects[0].actions.drain.basis;
 		expect(await kindOf(c.conn.call("views.act", { id: A, action: "drain", basis: foreign }))).toBe("stale");
+		// another action's basis authorizes nothing else
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "detach", basis: s.state().projects[0].actions.drain.basis }))).toBe("stale");
 		// a current view, but start isn't enabled: refused, with its why
-		const now = s.state().projects[0].basis;
-		expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: now }))).toBe("refused");
+		const now = s.state().projects[0].actions;
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: now.start.basis }))).toBe("refused");
 		// a reader can't act at all
-		expect(await kindOf(wire(v, { role: "reader" }).conn.call("views.act", { id: A, action: "drain", basis: now }))).toBe("refused");
+		expect(await kindOf(wire(v, { role: "reader" }).conn.call("views.act", { id: A, action: "drain", basis: now.drain.basis }))).toBe("refused");
 		expect(w.acts.map((a) => a.kind)).toEqual(["start"]);
-		// the current one acts, with the loop revision it showed
-		await c.conn.call("views.act", { id: A, action: "drain", basis: now });
-		expect(w.acts.at(-1)).toMatchObject({ kind: "drain", revision: 1 });
+		// the current one acts, with the loop revision it showed and the owner it reaches
+		await c.conn.call("views.act", { id: A, action: "drain", basis: now.drain.basis });
+		expect(w.acts.at(-1)).toMatchObject({ kind: "drain", revision: 1, expect: { owner: null } });
+	});
+
+	test("a start's basis binds the checkout and launch settings it would run with; what is only shown binds nothing", async () => {
+		const w = world(), v = w.make();
+		await v.start(); await flush();
+		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		const was = s.state().projects[0].actions;
+		// a display name, a repo read: same bases
+		w.members[0].shown = "alpha (renamed)";
+		w.repos[A] = { dir: `/x/${A}`, name: A, listed: true, status: null, error: null, waiting: [{ id: "a1", title: "Q", question: { author: "generator", at: new Date(1_000_000).toISOString(), body: "?" } }] };
+		await v.refresh(A);
+		expect(s.state().projects[0].settings.name).toBe("alpha (renamed)");
+		expect(s.state().projects[0].actions).toEqual(was);
+		// slots, host, session name or the checkout's path: start (and for the path, restart) is stale, drain isn't
+		for (const [k, val] of [["slots", 5], ["host", "headless"], ["name", "other"], ["path", "/y/alpha"]]) {
+			const before = { ...w.members[0] };
+			w.members[0][k] = val;
+			await v.refresh(A);
+			const now = s.state().projects[0].actions;
+			expect([k, now.start.basis === was.start.basis, now.restart.basis === was.restart.basis, now.drain.basis === was.drain.basis]).toEqual([k, false, k !== "path", true]);
+			expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: was.start.basis }))).toBe("stale");
+			Object.assign(w.members[0], before);
+		}
+		expect(w.acts).toEqual([]);
+		// unchanged: it acts, carrying what it was decided on for the supervisor to check again
+		await v.refresh(A);
+		await c.conn.call("views.act", { id: A, action: "start", basis: was.start.basis });
+		expect(w.acts).toMatchObject([{ kind: "start", revision: 0, expect: { owner: null, checkout: "/x/alpha", launch: { host: "tern", slots: 2, name: null } } }]);
+	});
+
+	test("a loop replaced with the same revision makes the old view's actions stale", async () => {
+		const w = world(), v = w.make();
+		Object.assign(w.loops[A], { desired: { revision: 1, run: true, mode: "continuous", paused: false }, observed: { stale: false, act: "running", alive: true, owner: "o:first" } });
+		await v.start(); await flush();
+		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		const old = s.state().projects[0].actions.drain.basis;
+		w.loops[A].observed.owner = "o:second"; // crashed and relaunched: revision, alive and act as they were
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "drain", basis: old }))).toBe("stale");
+		expect(w.acts).toEqual([]);
+	});
+
+	test("a failed registry or loops read refuses an action as unavailable instead of deciding on the cached view", async () => {
+		const w = world();
+		let failing = null;
+		const v = w.make({ loops: async () => { if (failing === "loops") throw new Error("supervisor busy"); return w.deps.loops(); }, list: async () => { if (failing === "list") throw new Error("registry locked"); return w.deps.list(); } });
+		await v.start(); await flush();
+		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
+		const basis = s.state().projects[0].actions.start.basis;
+		for (const f of ["loops", "list"]) {
+			failing = f;
+			expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis }))).toBe("unavailable");
+		}
+		expect(w.acts).toEqual([]);
+		failing = null;
+		await c.conn.call("views.act", { id: A, action: "start", basis });
+		expect(w.acts.map((a) => a.kind)).toEqual(["start"]);
 	});
 
 	test("a refusal from the supervisor is a receipt too, and changes nothing", async () => {
@@ -241,7 +299,7 @@ describe("shared views", () => {
 		const v = w.make({ act: async () => { throw new MethodError(rpcError("unsupported", "the headless host isn't available yet")); } });
 		await v.start(); await flush();
 		const c = wire(v), s = await subscribe(c.conn, { scope: "dashboard" }, () => {});
-		expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: s.state().projects[0].basis }))).toBe("unsupported");
+		expect(await kindOf(c.conn.call("views.act", { id: A, action: "start", basis: s.state().projects[0].actions.start.basis }))).toBe("unsupported");
 		expect(s.state().projects[0].receipts).toMatchObject([{ action: "start", outcome: "unsupported", message: "the headless host isn't available yet" }]);
 		expect(s.state().projects[0].loop.desired.run).toBe(false);
 	});
@@ -271,7 +329,7 @@ describe("shared views", () => {
 		expect(seen).toEqual([["snapshot", "inst-1", ["alpha", "beta"]], ["snapshot", "inst-1", ["alpha", "beta"]], ["generation", "inst-2", ["alpha"]]]);
 		expect(downs).toEqual(["unavailable", "unavailable"]);
 		// a basis from the old generation is stale on the new daemon
-		const oldBasis = (await subscribe(wire(v1).conn, { scope: "dashboard" }, () => {})).state().projects[0].basis;
+		const oldBasis = (await subscribe(wire(v1).conn, { scope: "dashboard" }, () => {})).state().projects[0].actions.start.basis;
 		expect(await kindOf(wire(v2).conn.call("views.act", { id: A, action: "start", basis: oldBasis }))).toBe("stale"); // the watch closed its own on abort
 	});
 

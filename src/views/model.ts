@@ -5,14 +5,17 @@
 //   shell, shellIssues and shellNeeds (src/tower/tower-view.ts) for the project's read alone;
 // - settings are the registry member (src/projects/registry.ts), loop the supervisor's desired and observed state;
 // - actions are the loop actions with whether each is enabled now and why not, decided here (actionsOf), once for every
-//   client; receipts are the outcomes of the last actions taken through a view.
+//   client, each with its basis; receipts are the outcomes of the last actions taken through a view.
 // A view never carries a session's transcript (its tool steps: stripTranscripts); those are read on demand for one
-// project (transcriptOf). basis is what an action is decided from (the daemon instance, the checkout's location, the
-// loop's revision and what was observed): an action names the basis of the view it was taken from, and one whose basis
-// isn't the current one is a stale view's, never applied. Pure: the reads come in.
+// project (transcriptOf). An action's basis is what it is decided from (basisOf: the daemon instance, the checkout's
+// location, the loop's revision and what was observed, the owner generation it reaches and, for a start or restart, the
+// checkout and launch settings it runs with: expectOf): an action names the basis its view showed for it, and one whose
+// basis isn't the current one is a stale view's, never applied. What a view only shows (its repo read, receipts, a
+// project's display name) is in no basis. Pure: the reads come in.
 import { createHash } from "node:crypto";
 import { isRecord } from "../runtime/files.ts";
 import type { Listed } from "../projects/registry.ts";
+import type { Expect } from "../daemon/supervisor.ts";
 import type { Repo } from "../tower/facts.ts";
 import type { ShellIssues } from "../tower/issues.ts";
 import { issuesKey } from "../tower/issues.ts";
@@ -26,12 +29,13 @@ export type Scope = { kind: "dashboard" } | { kind: "project"; id: string };
 // fresh: read now; stale: the last read is shown (this one failed); missing: the checkout isn't where its state says
 // (the last read, if any, is shown); reading: not read yet since the daemon started.
 export type ViewState = "fresh" | "stale" | "missing" | "reading";
-export interface ActionState { enabled: boolean; why: string | null }
+export interface ActionState { enabled: boolean; why: string | null; basis: string }
+type Decision = Omit<ActionState, "basis">;
 export interface Receipt { op: string | null; action: Action; outcome: string; message: string | null; client: string; at: number }
 // The loop's part as loops.list answers it (src/daemon/supervisor.ts): desired (no op) and observed, null without an entry.
 export interface Loop { desired: Record<string, unknown> | null; observed: Record<string, unknown> | null }
 export interface ProjectView {
-	id: string; revision: number; basis: string; at: number; state: ViewState; problem: string | null;
+	id: string; revision: number; at: number; state: ViewState; problem: string | null;
 	settings: { name: string; path: string | null; order: number; slots: number | null; host: string | null; location: string };
 	loop: Loop; actions: Record<Action, ActionState>; receipts: Receipt[];
 	summary: ShellProject | null; needs: ShellNeedRow[];
@@ -55,11 +59,11 @@ export function transcriptOf(repo: Repo | null, session: string): unknown {
 	return isRecord(r) ? { session, issue: typeof r.id === "string" ? r.id : null, role: typeof r.role === "string" ? r.role : null, steps: r.steps ?? null } : null;
 }
 
-const off = (why: string): ActionState => ({ enabled: false, why });
-const on: ActionState = { enabled: true, why: null };
+const off = (why: string): Decision => ({ enabled: false, why });
+const on: Decision = { enabled: true, why: null };
 // What each loop action can do now. Nothing is enabled until the daemon has reconciled the loop since it started (its
 // owner unknown), and nothing but a stop while the checkout isn't where its state says.
-export function actionsOf(loop: Loop, location: { ok: boolean; why: string | null }): Record<Action, ActionState> {
+export function actionsOf(loop: Loop, location: { ok: boolean; why: string | null }): Record<Action, Decision> {
 	const d = loop.desired, o = loop.observed;
 	if (o?.stale === true) { const no = off("the daemon hasn't reconciled this project's loop yet"); return { start: no, pause: no, resume: no, drain: no, detach: no, restart: no }; }
 	const wanted = d?.run === true, alive = o?.alive === true;
@@ -75,9 +79,18 @@ export function actionsOf(loop: Loop, location: { ok: boolean; why: string | nul
 }
 
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
-// What an action on id is decided from: a view whose basis differs from this can't authorize one.
-export const basisOf = (instance: string, id: string, location: string, loop: Loop) =>
-	digest([instance, id, location, loop.desired?.revision ?? null, loop.desired?.run ?? null, loop.observed?.stale ?? null, loop.observed?.alive ?? null, loop.observed?.act ?? null]);
+// What action reaches and runs with, which the supervisor checks again when it acts: the owner generation and, for a
+// start, the checkout and launch settings (a restart: the checkout it relaunches in).
+export function expectOf(f: Facts, action: Action): Expect {
+	const m = f.member, owner = typeof f.loop.observed?.owner === "string" ? f.loop.observed.owner : null;
+	if (action === "start") return { owner, checkout: m.path, launch: { host: m.host, slots: m.slots, name: m.name } };
+	return action === "restart" ? { owner, checkout: m.path } : { owner };
+}
+// What action on f's project is decided from: a view whose basis for it differs from this can't authorize it.
+export const basisOf = (f: Facts, action: Action) => {
+	const { desired: d, observed: o } = f.loop;
+	return digest([f.instance, f.member.id, f.member.status, action, d?.revision ?? null, d?.run ?? null, o?.stale ?? null, o?.alive ?? null, o?.act ?? null, expectOf(f, action)]);
+};
 
 // The facts a view is made from. repo: the last read (transcripts stripped), null before the first; readError: why
 // this read failed (the last one is shown, stale).
@@ -92,13 +105,18 @@ export function projectView(f: Facts, revision: number, now: number, home: strin
 	const problem = !located ? m.why ?? `its checkout is ${m.status}` : f.readError ?? repo?.error ?? null;
 	const t = repo ? towerView([repo], now, {}, {}, null, null, home) : null;
 	return {
-		id: m.id, revision, basis: basisOf(f.instance, m.id, m.status, loop), at: now, state, problem,
+		id: m.id, revision, at: now, state, problem,
 		settings: { name: m.shown, path: m.path, order: f.order, slots: m.slots, host: m.host, location: m.status },
-		loop, actions: actionsOf(loop, { ok: located, why: m.why }), receipts: f.receipts,
+		loop, actions: withBasis(f, actionsOf(loop, { ok: located, why: m.why })), receipts: f.receipts,
 		summary: t?.shell.projects[0] ?? null, needs: t?.shell.needs ?? [],
 		issues: repo && t ? t.shellIssues[issuesKey(repo.dir)] ?? null : null, decisions: t?.shellNeeds ?? null,
 	};
 }
+const withBasis = (f: Facts, states: Record<Action, Decision>): Record<Action, ActionState> => {
+	const out = {} as Record<Action, ActionState>;
+	for (const a of ACTIONS) out[a] = { ...states[a], basis: basisOf(f, a) };
+	return out;
+};
 
 // What a subscription of scope sees of a view: the Dashboard has no project's details.
 export function scoped(view: ProjectView, scope: Scope): ProjectView {

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { LAUNCH_GRACE, OPS_KEEP, makeSupervisor } from "../../../src/daemon/supervisor.ts";
+import { makeViews } from "../../../src/views/service.ts";
 import { startDaemon } from "../../../src/daemon/server.ts";
 import { connect } from "../../../src/daemon/client.ts";
 import { identify } from "../../support/identity.js";
@@ -871,5 +872,94 @@ describe("daemon restart, stop and stale data", () => {
 		await expect(s.act("start", { id: a.id, ...w.client() })).rejects.toThrow();
 		expect(readFileSync(join(w.home, "loops.json"), "utf8")).toBe("{torn");
 		expect(s.refuseStop(false)?.data.kind).toBe("refused");
+	});
+});
+
+// The shared views (src/views/service.ts) over this supervisor, the registry listed as the daemon lists it: an action
+// taken from a view is checked again by the supervisor, at the action, against the live owner, record and registry.
+describe("actions from a view", () => {
+	const views = async (w, s, over = {}) => {
+		const reg = () => JSON.parse(readFileSync(join(w.home, "registry.json"), "utf8"));
+		const checkout = (id) => JSON.parse(readFileSync(join(w.home, "projects", id, "project.json"), "utf8")).checkout;
+		const v = makeViews({
+			instance: "i1", env: w.env, now: w.now, timer: () => () => {},
+			list: async () => ({ revision: 1, projects: reg().projects.map((m) => ({ ...m, shown: m.name, path: checkout(m.id), status: "ok", why: null, intent: null })) }),
+			loops: s.list, act: s.act, read: async (dir, id) => ({ dir, name: id, listed: true, status: null, error: null, waiting: [] }), ...over,
+		});
+		await v.start();
+		return v;
+	};
+	const act = (v, p) => v.methods["views.act"].run(p, { hello: { client: "tern" } });
+	const basisOf = (v, id, action) => v.view(id).actions[action].basis;
+	// a running loop; then its crash and the supervisor's relaunch holding the lock, the loop's revision unchanged
+	const running = async (w, s, a) => {
+		await s.act("start", { id: a.id, ...w.client() });
+		await s.reconcile(a.id);
+		w.takeLock(a, w.launches[0].pid);
+		await w.advance(s, 61_000, a.id);
+	};
+	const replace = async (w, s, a) => {
+		const revision = w.loops()[a.id].revision;
+		w.exitLoop(a, w.launches[0].pid, 1);
+		await s.reconcile(a.id);
+		await w.advance(s, 1000, a.id);
+		expect(w.launches).toHaveLength(2);
+		w.takeLock(a, w.launches[1].pid);
+		await s.reconcile(a.id);
+		expect(w.loops()[a.id].revision).toBe(revision);
+		expect((await s.list()).loops[0].observed).toMatchObject({ alive: true, act: "running" });
+	};
+
+	test("a loop replaced after the view was taken, revision unchanged: the old view's drain is stale, the replacement gets no signal; a fresh view's reaches it", async () => {
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		await running(w, s, a);
+		const v = await views(w, s);
+		const old = basisOf(v, a.id, "drain");
+		await replace(w, s, a);
+		expect(await kind(act(v, { id: a.id, action: "drain", basis: old }))).toBe("stale");
+		expect(w.signals).toEqual([]);
+		expect(w.loops()[a.id]).toMatchObject({ run: true, effects: [] });
+		await v.refresh(a.id);
+		expect((await act(v, { id: a.id, action: "drain", basis: basisOf(v, a.id, "drain") })).receipt.outcome).toBe("draining");
+		expect(w.signals).toEqual([{ pid: w.launches[1].pid + w.CHILD, name: "SIGTERM", wanted: false }]);
+	});
+
+	test("a loop replaced between the view's refresh and the action: the supervisor refuses it as stale and signals nothing", async () => {
+		for (const action of ["drain", "detach", "restart", "pause"]) {
+			const w = world(), a = w.project("alpha"), s = w.sup();
+			await running(w, s, a);
+			const v = await views(w, s, { act: async (k, ask) => { await replace(w, s, a); return s.act(k, ask); } });
+			const before = w.loops()[a.id];
+			expect([action, await kind(act(v, { id: a.id, action, basis: basisOf(v, a.id, action) }))]).toEqual([action, "stale"]);
+			expect(w.signals).toEqual([]);
+			expect(w.loops()[a.id]).toMatchObject({ run: true, paused: false, revision: before.revision, effects: [] });
+			expect(existsSync(join(a.st, "paused"))).toBe(false);
+			expect(w.launches).toHaveLength(2);
+		}
+	});
+
+	test("a start whose slots, host, session name or checkout changed between the view's refresh and the action launches nothing", async () => {
+		const changes = {
+			slots: (w) => member(w, { slots: 5 }), host: (w) => member(w, { host: "headless" }), name: (w) => member(w, { name: "other" }),
+			checkout: (w, a) => { const moved = join(w.root, "alpha-moved"); renameSync(a.dir, moved); const f = join(a.st, "project.json"); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), checkout: moved })); },
+		};
+		const member = (w, patch) => { const f = join(w.home, "registry.json"), r = JSON.parse(readFileSync(f, "utf8")); Object.assign(r.projects[0], patch); writeFileSync(f, JSON.stringify(r)); };
+		for (const [k, change] of Object.entries(changes)) {
+			const w = world(), a = w.project("alpha"), s = w.sup();
+			const v = await views(w, s, { act: async (verb, ask) => { change(w, a); return s.act(verb, ask); } });
+			expect([k, await kind(act(v, { id: a.id, action: "start", basis: basisOf(v, a.id, "start"), op: "o1" }))]).toEqual([k, "stale"]);
+			await s.reconcile(a.id);
+			expect(w.launches).toHaveLength(0);
+			expect(w.loops()[a.id]).toBeUndefined();
+		}
+		// nothing changed: it starts, and its op receipt answers a retry of the same action
+		const w = world(), a = w.project("alpha"), s = w.sup();
+		const v = await views(w, s);
+		const ask = { id: a.id, op: "o1", revision: 0, client: "tern", expect: { owner: null, checkout: a.dir, launch: { host: "tern", slots: null, name: "alpha" } } };
+		const r = await act(v, { id: a.id, action: "start", basis: basisOf(v, a.id, "start"), op: "o1" });
+		expect(r.result).toMatchObject({ did: "started", revision: 1 });
+		expect(await s.act("start", ask)).toEqual(r.result);
+		await s.reconcile(a.id);
+		expect(w.launches.map((l) => l.cwd)).toEqual([a.dir]);
 	});
 });

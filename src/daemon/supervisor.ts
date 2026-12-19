@@ -34,7 +34,11 @@
 // a daemon restart; the id on any other action is refused. Receipts are kept in loops.json, the newest OPS_KEEP; a retry
 // whose receipt has gone meets its revision check (stale) instead of running again, which is why an op needs a revision.
 // Its result is the state after delivery: desired.effects lists any effect still owed.
-import { randomUUID } from "node:crypto";
+// An action taken from a view (views.act) also carries what the view showed (expect): the owner generation (a hash of
+// the live owner's lock token, else of the pending launch's id: observed.owner, never the token) and, for a start or
+// restart, the checkout and launch settings it would run with. They are checked in the checkout's queue against the live
+// owner, the state record and the registry, at the action: a difference is stale, and nothing is saved or sent.
+import { createHash, randomUUID } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -43,7 +47,7 @@ import { fileLock } from "../runtime/file-lock.ts";
 import { lockOwner, ownerAlive, type LockOwner } from "../runtime/owner-lock.ts";
 import { pidAlive } from "../runtime/process.ts";
 import { stateDir } from "../runtime/platform.ts";
-import { isUuid, launchCheckout, projectsDir, type Flock } from "../runtime/project-state.ts";
+import { isUuid, launchCheckout, projectsDir, recordAt, type Flock } from "../runtime/project-state.ts";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { TOOL } from "../runtime/tool-root.ts";
 import { loopRunning, signalLoop } from "../loop/signals.ts";
@@ -60,13 +64,19 @@ const BACKSTOP = 10_000; // a round for every wanted loop, as the Tern plugin's:
 const STDERR_KEEP = 4000;
 
 export interface Exit { status: number | null; ms: number; stderr: string; timedOut: boolean }
-export interface Observed { reconciled: boolean; alive: boolean; pid: number | null; act: string | null; error: string | null; at: number | null; child: number | null; exit: Exit | null; keep: Record<string, number> }
+export interface Observed { reconciled: boolean; alive: boolean; pid: number | null; owner: string | null; act: string | null; error: string | null; at: number | null; child: number | null; exit: Exit | null; keep: Record<string, number> }
 
 // A launched loop: its pid, and its exit status once it ends (null: unknown).
 export interface Launched { pid: number; exited: Promise<number | null> }
 export type Spawn = (argv: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stderr: string }) => Launched;
 // An action as a client asked it (validated); client: the hello's, whose interface picks a start's default host.
-export interface Ask { id: string; op?: string; revision?: number; mode?: Mode; host?: Host; paused?: boolean; client: string }
+export interface Ask { id: string; op?: string; revision?: number; mode?: Mode; host?: Host; paused?: boolean; client: string; expect?: Expect }
+// What a view's action was decided on (see the header); a field left out isn't checked.
+export interface Expect { owner: string | null; checkout?: string | null; launch?: { host: Host | null; slots: number | null; name: string | null } }
+// Which loop an action reaches: the live owner, else the launch that may yet take the lock. A hash: the token is the lock's.
+export const generation = (owner: LockOwner | null, launch: Launch | null) =>
+	owner ? `o:${createHash("sha256").update(String(owner.token)).digest("hex").slice(0, 16)}` : launch?.id ? `l:${createHash("sha256").update(launch.id).digest("hex").slice(0, 16)}` : null;
+
 export interface SupervisorDeps {
 	env?: NodeJS.ProcessEnv;
 	platform?: NodeJS.Platform;
@@ -130,7 +140,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 	const observed = new Map<string, Observed>();
 	const obs = (id: string): Observed => {
 		let o = observed.get(id);
-		if (!o) observed.set(id, o = { reconciled: false, alive: false, pid: null, act: null, error: null, at: null, child: null, exit: null, keep: {} });
+		if (!o) observed.set(id, o = { reconciled: false, alive: false, pid: null, owner: null, act: null, error: null, at: null, child: null, exit: null, keep: {} });
 		return o;
 	};
 	const chains = new Map<string, Promise<unknown>>();
@@ -190,7 +200,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		const o = obs(id), d = read().loops[id], st = stateOf(id), t = now();
 		const { owner, pid } = ownerOf(id);
 		Object.assign(o, { alive: owner !== null, pid, at: t, error: null });
-		if (!d) { o.act = owner ? "running" : null; o.reconciled = true; return; }
+		if (!d) { Object.assign(o, { owner: generation(owner, null), act: owner ? "running" : null, reconciled: true }); return; }
 		const patch: Partial<Desired> = {};
 		const launch = d.launch;
 		const launchLive = launch !== null && (o.child !== null || (launch.pid !== null ? alive(launch.pid) : t - launch.at < LAUNCH_GRACE));
@@ -199,6 +209,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		// with another loop holding the lock (by its launch id not ours), ours may still take it once that one goes
 		const coming = owner ? launchLive && typeof launch?.id === "string" && !launchOwns(launch, owner) : uncertain || o.child !== null;
 		if (launch && !coming) patch.launch = null;
+		o.owner = generation(owner, coming ? launch : null);
 		const owed = d.effects.length ? await deliver(id, d.effects, owner, coming) : d.effects;
 		if (d.effects.length) patch.effects = owed;
 		const held = owner ? owed.filter((e) => e.token === null && typeof e.launch?.id !== "string").map((e) => e.kind) : [];
@@ -251,12 +262,14 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 			return;
 		}
 		await save(id, { launch: { at, pid: null, id: launchId }, since: at }); // intent first: a crash from here on is reconciled, not repeated
+		o.owner = generation(null, { at, pid: null, id: launchId });
 		const argv = [...roundhouse, "run", ...(d.host === "headless" ? ["--host", "headless"] : ["--session", d.session]), "--checkout", id, "--launch", launchId, ...(d.mode === "runs" ? ["--runs"] : ["--slots", String(d.slots), ...(d.paused ? ["--pause"] : [])])];
 		const stderrFile = join(st, "loop.stderr");
 		let child: Launched;
 		try { child = spawn(argv, { cwd: where.path, env, stderr: stderrFile }); } catch (e) {
 			o.exit = { status: 127, ms: 0, stderr: message(e), timedOut: false };
 			await save(id, { launch: null });
+			o.owner = null;
 			wake(id, 0);
 			return;
 		}
@@ -283,7 +296,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (!o.reconciled) try { await reconcile(id); } catch (e) { throw new MethodError(rpcError("unavailable", `can't reconcile ${id}'s loop yet: ${message(e)}`, "Try again in a moment; until its loop's owner is known, nothing is changed.")); }
 		const store = read(), was = store.loops[id];
 		// the action as asked, every input that decides what it does: a receipt answers only this action again
-		const key = JSON.stringify([kind, id, ask.client, ask.revision ?? null, ask.mode ?? null, ask.host ?? null, ask.paused ?? null]);
+		const key = JSON.stringify([kind, id, ask.client, ask.revision ?? null, ask.mode ?? null, ask.host ?? null, ask.paused ?? null, ...(ask.expect ? [ask.expect] : [])]);
 		const had = ask.op === undefined ? undefined : store.ops.find((r) => r.op === ask.op);
 		if (had) {
 			if (had.key === key) return had.result;
@@ -292,11 +305,20 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		if (ask.revision !== undefined && (was?.revision ?? 0) !== ask.revision) throw new MethodError(rpcError("stale", `${id}'s loop is at revision ${was?.revision ?? 0}, not ${ask.revision}`, "List the loops again and retry with the new revision."));
 		const { owner, pid } = ownerOf(id);
 		const starting = !owner && (o.child !== null || was?.launch != null); // a launch hasn't taken the lock yet
+		const x = ask.expect;
+		const member = kind === "start" || x?.launch ? readRegistry(env, platform).projects.find((m) => m.id === id) : undefined;
+		if (x) {
+			const rec = x.checkout !== undefined ? recordAt(stateOf(id), id) : null;
+			const why = x.owner !== generation(owner, was?.launch ?? null) ? "its loop's owner changed"
+				: x.checkout !== undefined && (rec && "checkout" in rec ? rec.checkout : null) !== x.checkout ? "its checkout moved"
+				: x.launch && member && (member.host !== x.launch.host || member.slots !== x.launch.slots || member.name !== x.launch.name) ? "its host, slots or session name changed"
+				: null;
+			if (why) throw new MethodError(rpcError("stale", `the view this ${kind} of ${id} was decided on isn't current: ${why}`, "Take a fresh view and decide again; nothing was changed."));
+		}
 		// what this action owes the loop: the live owner, or the pending launch's loop once it has the lock
 		const owe = (k: EffectKind): Effect[] => owner ? [{ kind: k, token: String(owner.token), launch: null }] : was?.launch ? [{ kind: k, token: null, launch: was.launch }] : [];
 		let next: Desired | null = null, did: string;
 		if (kind === "start") {
-			const member = readRegistry(env, platform).projects.find((m) => m.id === id);
 			if (!member) throw refused(`${id} isn't a registered project`, "Add it with projects.add first.");
 			const host = ask.host ?? member.host ?? (ask.client === "tern" ? "tern" : "headless");
 			const mode = ask.mode ?? "continuous";
@@ -362,7 +384,7 @@ export function makeSupervisor(deps: SupervisorDeps = {}) {
 		try { s = read(); } catch (e) { throw refused(message(e), "Restore it from a backup or move it aside; the daemon never writes over a loops file it can't read."); }
 		return { loops: Object.entries(s.loops).map(([id, d]) => {
 			const o = obs(id);
-			return { id, desired: d, observed: { stale: !o.reconciled, act: o.act, alive: o.alive, pid: o.pid, error: o.error, at: o.at, child: o.child } };
+			return { id, desired: d, observed: { stale: !o.reconciled, act: o.act, alive: o.alive, pid: o.pid, owner: o.owner, error: o.error, at: o.at, child: o.child } };
 		}) };
 	};
 

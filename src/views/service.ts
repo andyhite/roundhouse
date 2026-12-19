@@ -15,10 +15,13 @@
 //   instance tells it the daemon was replaced. A subscription ends with its connection.
 // - A Project subscription gets that project's details (issues, decisions); a Dashboard one gets every project without
 //   them. Transcripts are in no view: views.detail reads one session's for one project, on demand.
-// - views.act { id, action, basis, op? } takes a loop action only from a current view: basis must be the project's now
-//   (the same daemon instance, location, loop revision and observed owner) and the action enabled in it, else it is
-//   stale or refused and nothing is done. It runs as loops.<action> with the loop revision the view showed, and its
-//   outcome (did, or the refusal's kind) is kept as a receipt on the view, the last RECEIPTS of them, for every client.
+// - views.act { id, action, basis, op? } takes a loop action only from a current view: basis must be the one the
+//   project's view shows for that action now (src/views/model.ts basisOf), decided after a sync that read both the
+//   registry and the supervisor (a failed one is unavailable: nothing is decided on cached facts), and the action enabled
+//   in it, else it is stale or refused and nothing is done. It runs as loops.<action> with the loop revision the view
+//   showed and what the view was decided on (expectOf: the owner generation, a start's checkout and launch settings),
+//   which the supervisor checks again at the action. Its outcome (did, or the refusal's kind) is kept as a receipt on
+//   the view, the last RECEIPTS of them, for every client.
 //   views.subscribe { scope: "dashboard" } | { scope: "project", id }      → snapshot { sub, instance, seq, scope, projects }
 //   views.snapshot { sub } → a fresh snapshot   views.unsubscribe { sub } → { sub }   views.detail { id, session } → { id, transcript }
 //   views.act { id, action, basis, op? }                                   → { id, receipt, result }
@@ -34,7 +37,8 @@ import type { Listed } from "../projects/registry.ts";
 import { pathNorm, readRepos } from "../tower/collect.ts";
 import type { KataIssue } from "../issues/status.ts";
 import type { Repo } from "../tower/facts.ts";
-import { ACTIONS, factsDigest, inScope, projectView, scoped, stripTranscripts, transcriptOf, type Action, type Facts, type Loop, type ProjectView, type Receipt, type Scope } from "./model.ts";
+import { ACTIONS, expectOf, factsDigest, inScope, projectView, scoped, stripTranscripts, transcriptOf, type Action, type Facts, type Loop, type ProjectView, type Receipt, type Scope } from "./model.ts";
+import type { Expect } from "../daemon/supervisor.ts";
 
 export const POLL = 10_000; // as the Tern plugin's poll: what no file shows (Kata, a dead pid) is this late at most
 const DEBOUNCE = 100;
@@ -47,7 +51,7 @@ export interface ViewsDeps {
 	instance: string;
 	list: () => Promise<{ revision: number; projects: Listed[] }>; // the registry, located (listProjects)
 	loops: () => Promise<{ loops: { id: string; desired: unknown; observed: unknown }[] }>; // the supervisor's list
-	act: (kind: Action, ask: { id: string; op?: string; revision?: number; client: string }) => Promise<unknown>; // the supervisor's
+	act: (kind: Action, ask: { id: string; op?: string; revision?: number; client: string; expect: Expect }) => Promise<unknown>; // the supervisor's
 	read: (path: string, id: string) => Promise<Repo>; // one project's repo, as tower reads it
 	watch?: (dir: string, changed: () => void) => () => void; // a state dir's changes; returns its stop
 	now?: () => number;
@@ -117,9 +121,11 @@ export function makeViews(deps: ViewsDeps) {
 	};
 
 	let syncing: Promise<void> | null = null, resync = false;
-	// Membership, settings, location and loop state for every project; new ones are read.
+	// Membership, settings, location and loop state for every project; new ones are read. A failed loops read keeps the
+	// last loop state shown and throws once the rest is applied.
 	const syncOnce = async () => {
-		const [reg, loops] = await Promise.all([deps.list(), deps.loops().catch((e) => { log(`views: loops: ${message(e)}`); return null; })]);
+		let loopsError: unknown = null;
+		const [reg, loops] = await Promise.all([deps.list(), deps.loops().catch((e) => { loopsError = e; return null; })]);
 		const byId = new Map((loops?.loops ?? []).map((l) => [l.id, l]));
 		const ids = reg.projects.map((m) => m.id);
 		for (const id of order) if (!ids.includes(id)) drop(id);
@@ -139,6 +145,7 @@ export function makeViews(deps: ViewsDeps) {
 			watchState(e);
 		});
 		for (const id of fresh) void refresh(id, false);
+		if (loopsError !== null) throw new Error(`loops: ${message(loopsError)}`);
 	};
 	// One sync at a time; one asked while one runs runs once more after it.
 	const sync = (): Promise<void> => {
@@ -223,16 +230,18 @@ export function makeViews(deps: ViewsDeps) {
 			if (!action) throw bad(`action must be one of ${ACTIONS.join(", ")}`);
 			if (typeof p.basis !== "string") throw bad("basis must be the view's basis");
 			if (p.op !== undefined && (typeof p.op !== "string" || !/^[\x21-\x7e]{1,128}$/.test(p.op))) throw bad("op must be an id of 1 to 128 printable characters");
-			await refresh(id); // decide on the project as it is now, not as last polled
+			// decide on the project as it is now: registry and loops both read, not as last polled
+			try { await sync(); } catch (err) { throw new MethodError(rpcError("unavailable", `can't read ${id}'s registry entry and loop now: ${message(err)}`, "Try again in a moment; nothing was changed.")); }
 			const e = entries.get(id);
 			if (!e) throw new MethodError(rpcError("refused", `${id} isn't a registered project any more`, "List the projects again."));
 			const view = e.view;
-			if (p.basis !== view.basis) throw new MethodError(rpcError("stale", `the view of ${view.settings.name} this action was taken from isn't current (the daemon, its checkout or its loop changed since)`, "Take the fresh snapshot (views.snapshot) and decide again."));
+			if (p.basis !== view.actions[action].basis) throw new MethodError(rpcError("stale", `the view of ${view.settings.name} this ${action} was taken from isn't current (the daemon, its checkout, its loop or what the ${action} would run with changed since)`, "Take the fresh snapshot (views.snapshot) and decide again."));
 			if (!view.actions[action].enabled) throw new MethodError(rpcError("refused", `can't ${action} ${view.settings.name}: ${view.actions[action].why}`, null));
 			const revision = typeof view.loop.desired?.revision === "number" ? view.loop.desired.revision : 0;
+			const expect = expectOf(e.facts, action);
 			let result: unknown = null, receipt: Receipt;
 			try {
-				result = await deps.act(action, { id, op: typeof p.op === "string" ? p.op : undefined, revision, client: s.hello.client });
+				result = await deps.act(action, { id, op: typeof p.op === "string" ? p.op : undefined, revision, client: s.hello.client, expect });
 				receipt = { op: typeof p.op === "string" ? p.op : null, action, outcome: isRecord(result) && typeof result.did === "string" ? result.did : "done", message: null, client: s.hello.client, at: now() };
 			} catch (err) {
 				const kind = err instanceof MethodError ? err.error.data.kind : "internal";
