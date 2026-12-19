@@ -1204,9 +1204,10 @@ test("the Project browser draws its Tree, View dialog, List, two-line rows with 
 			shot(name("comments"));
 			// Cancel: the next width starts with no target
 			await clickUntil(() => press(under(".rhq-replying .rhq-link")[0], "the reply's Cancel"), `the reply cancelled at the ${width} width`, () => under(".rhq-replying").length === 0, 10_000, { why: pwhy });
-			await clickUntil(() => press(tab("History")), `n601's history at the ${width} width`, () => under(".rhq-attempt").length === 6, 10_000, { why: pwhy });
+			// the attempts and the summary above them in one read: under load a read can land on a frame between the two
+			await clickUntil(() => press(tab("History")), `n601's history at the ${width} width`,
+				() => under(".rhq-attempt").length === 6 && under(".rhq-sum").some((n) => n.text.includes("+ 1 unknown")), 10_000, { why: pwhy });
 			settle();
-			if (!under(".rhq-sum").some((n) => n.text.includes("+ 1 unknown"))) seen.push(`${name("history")}: the unknown cost isn't said apart`);
 			whole(name("history"));
 			shot(name("history"));
 			await clickUntil(() => press(tab("Issue")), `n601's Issue again at the ${width} width`, () => under("[aria-label='Criteria'] .rhq-attempt-head").length === 3, 10_000, { why: pwhy });
