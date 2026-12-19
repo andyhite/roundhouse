@@ -7,7 +7,7 @@
 // src/integrations/omp-rpc.ts.
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, type symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Config, Tier } from "../config/load.ts";
 import { presetRoles, readOmpModels, resolveModel, selectorRole } from "../config/models.ts";
 import { LAUNCH_VAR } from "../loop/host.ts";
@@ -17,7 +17,7 @@ import { runEnvFile, sessionPath } from "../loop/sessions.ts";
 import { messageOf, type Run } from "../loop/types.ts";
 import type { UsageRecord } from "./omp-usage.ts";
 import { atomicWrite } from "../runtime/files.ts";
-import { MANAGED_EXTENSION, PROMPTS } from "../runtime/tool-root.ts";
+import { MANAGED_EXTENSION, PROMPTS, SESSION_PROMPT, releaseOf, sessionPrompt } from "../runtime/tool-root.ts";
 import { linkTool } from "./links.ts";
 import { ompAgentDir, ompProbe, ompSessionsDir } from "./omp.ts";
 import { ompSteps, ompUsage, runUsage } from "./omp-usage.ts";
@@ -40,15 +40,21 @@ export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier,
 	return {
 		kind: "omp", adoptsLegacy: true,
 		// The prompts every session starts with (/roundhouse-next) are user-level links only init makes: on another machine or
-		// a teammate's clone nothing made them, so the loop links each one a project doesn't override, as init does.
+		// a teammate's clone nothing made them, so the loop links each one a project doesn't override, as init does. An
+		// installed release also links its own session prompt under its version (prompts/roundhouse/, sessionPrompt), which
+		// its sessions run: the shared link follows whichever loop started last, so it can't pin two releases' sessions.
 		install(root) {
 			const said: string[] = [];
+			const link = (file: string, dest: string) => {
+				let did: string;
+				try { did = linkTool(join(tool, PROMPTS, file), dest, { platform, env, symlink }); } catch (e) { throw new Error(`Couldn't link the prompt ${file}: ${messageOf(e)}`); }
+				if (!did.startsWith("kept ")) said.push(`${did[0].toUpperCase()}${did.slice(1)} (the prompt ${basename(dest, ".md")} sessions run)`);
+			};
 			for (const file of readdirSync(join(tool, PROMPTS)).filter((n) => n.endsWith(".md")).sort()) {
 				if (existsSync(join(root, ".omp/commands", file))) continue;
-				let did: string;
-				try { did = linkTool(join(tool, PROMPTS, file), join(ompAgentDir(env), "prompts", file), { platform, env, symlink }); } catch (e) { throw new Error(`Couldn't link the prompt ${file}: ${messageOf(e)}`); }
-				if (!did.startsWith("kept ")) said.push(`${did[0].toUpperCase()}${did.slice(1)} (the prompt ${file.slice(0, -3)} sessions run)`);
+				link(file, join(ompAgentDir(env), "prompts", file));
 			}
+			if (releaseOf(tool) && !existsSync(join(root, ".omp/commands", `${SESSION_PROMPT}.md`))) link(`${SESSION_PROMPT}.md`, join(ompAgentDir(env), "prompts/roundhouse", `${sessionPrompt(tool)}.md`));
 			return said;
 		},
 		probe: (selector) => ompProbe(selector, 60_000, run),
@@ -101,8 +107,10 @@ export function makeOmpHarness({ config, env, platform, tool, dir, subagentTier,
 			// (tern/host/reopen.luau) drops it when the session Tern restores is this one.
 			rec.ompSession = randomUUID();
 			// The prompt's third argument is the kata project, so its commit rule's example names the real Refs: <project>#<id>;
-			// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before).
-			const prompt = `/roundhouse-next ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`;
+			// a fourth, rejected, tells a generator the issue was sent back (claimed from rejected: work.status_before). A
+			// project's own .omp/commands/roundhouse-next.md replaces the release's (install links none then).
+			const name = existsSync(join(rec.wt, ".omp/commands", `${SESSION_PROMPT}.md`)) ? SESSION_PROMPT : sessionPrompt(tool);
+			const prompt = `/${name} ${role} ${id}${project ? ` ${project}${sentBack ? " rejected" : ""}` : ""}`;
 			const program = ["omp", ...(rec.preset ? ["--preset", rec.preset] : []), ...(rec.model ? ["--model", rec.model] : []), "--config", rec.configFile, ...(config.mcpServers ? ["--only-mcp", config.mcpServers.join(",")] : []), "-e", join(tool, MANAGED_EXTENSION)];
 			// Headless (docs/standalone/worker-safety.md): omp --mode rpc-ui under the attempt's owner, which sends the prompt
 			// once and names the session itself: --session-id on the first launch, --resume when a person reopens it.

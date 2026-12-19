@@ -3,6 +3,7 @@
 // Bun imports modules by their real path, so a checkout reached through a symlink (an installed copy) resolves to itself.
 import { resolve, join, sep } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
+import { isRecord } from "./files.ts";
 
 export const TOOL = resolve(import.meta.dir, "../..");
 // The slash commands linked into omp's user-level prompts (roundhouse init, the loop, doctor), every *.md here.
@@ -26,6 +27,24 @@ export const toolVersion = (tool: string): string | null => {
 		return p && typeof p === "object" && "version" in p && typeof p.version === "string" ? p.version : null;
 	} catch { return null; }
 };
+
+// An installed release (src/release/) carries RELEASE_FILE at its root: { version, platform, bun, sha256 }. A development
+// checkout has none.
+export const RELEASE_FILE = "RELEASE.json";
+export interface Release { version: string; platform: string; bun: string; sha256?: string }
+export const releaseOf = (tool: string): Release | null => {
+	try {
+		const r: unknown = JSON.parse(readFileSync(join(tool, RELEASE_FILE), "utf8"));
+		return isRecord(r) && typeof r.version === "string" && typeof r.platform === "string" && typeof r.bun === "string"
+			? { version: r.version, platform: r.platform, bun: r.bun, ...(typeof r.sha256 === "string" && { sha256: r.sha256 }) } : null;
+	} catch { return null; }
+};
+
+// The prompt a managed session starts on (the loop's `/<name> <role> <id> …`). A checkout's sessions run the shared
+// user-level /roundhouse-next; an installed release's run their own release's, linked under its version (the omp
+// harness links it), because one shared link can't be two releases' at once while loops of both run.
+export const SESSION_PROMPT = "roundhouse-next";
+export const sessionPrompt = (tool: string): string => { const r = releaseOf(tool); return r ? `${SESSION_PROMPT}@${r.version}` : SESSION_PROMPT; };
 
 // One digest of the tool's own files (names and contents): a loop records the one it started with (owner.json
 // hash), and `roundhouse tower` tells an installed update from it. Only what the loop runs counts (TOOL_DIRS, every

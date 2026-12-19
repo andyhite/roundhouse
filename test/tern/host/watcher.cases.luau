@@ -741,6 +741,8 @@ case("reopen drops a loop omp's --session-id and prompt only when Tern restores 
 	local env = "env ROUNDHOUSE_SESSION=r1 /b/omp --config /s/runs/r1.config.yml"
 	local real = `{env} --session-id {id} '/roundhouse-next generator r1 roundhouse rejected'`
 	eq(reopen(ev(real, own)), env, "its own session: the prompt dropped too, the env kept")
+	local pinned = `{env} --session-id {id} '/roundhouse-next@1.2.0 evaluator r1 roundhouse'`
+	eq(reopen(ev(pinned, own)), env, "an installed release's pinned prompt: dropped too")
 	eq(reopen(ev(real, "/h/.omp/agent/sessions/--r--/x_11111111-2222-3333-4444-555555555555.jsonl")), nil, "another session: left as it was")
 	eq(reopen(ev(`{env} --session-id {id} '/other prompt'`, own)), `{env} '/other prompt'`, "a prompt that isn't the loop's")
 end)

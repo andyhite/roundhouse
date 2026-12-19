@@ -156,3 +156,22 @@ The prompt links already fall back to junctions or copies on Windows (`place` in
 - A Bun shipped inside the release (`runtime/bun`): not rehearsed; the rehearsal pins the installed Bun's path.
 - GC pins in the rehearsal are pid files; the real record (each loop's and worker's release) belongs to S24.
 - Linux and Intel macOS: build only, nothing run.
+
+## S24: what is implemented
+
+`roundhouse release` and `roundhouse install` ([CLI](../cli.md#roundhouse-install), `src/release/`) implement the layout
+above with the release's own Bun inside it (`runtime/bun`) and an Ed25519-signed `release.json` index verified before any
+digest in it is used. The trusted key list (`TRUSTED_KEYS` in `src/release/release.ts`) is empty until a release key
+exists; until then an install names its key with `--trust-key`. Differences from the rehearsal:
+
+- The launcher resolves `current` once with `pwd -P` and runs `<release>/runtime/bun <release>/bin/roundhouse`, so its Bun
+  and its CLI can't come from two releases.
+- Session prompts: an installed release's sessions run `/roundhouse-next@<version>`, linked by the omp harness under
+  `~/.omp/agent/prompts/roundhouse/`, so two loops on two releases each run their own prompt. A checkout keeps
+  `/roundhouse-next`. Sessions' PATH also carries the loop's Bun folder, so `bin/roundhouse` runs on the pinned Bun.
+- Live releases are found from process command lines (every process a release starts names its real path), not pid
+  files; `install gc` keeps them with current and previous. Not on Windows.
+- `test/integration/release.test.js` builds three releases, installs them under a HOME with spaces and runs the launcher
+  and a symlink to it with `PATH=/usr/bin:/bin`, the daemon and CLI with the native OpenTUI package removed, a switch
+  under a running daemon and gc. Windows is covered in-process only (`.cmd` text, pointer-file switch); Linux and Intel
+  macOS are not run. Tern plugin linking is S25; update, rollback and the remote index are S26.

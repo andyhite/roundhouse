@@ -1544,7 +1544,7 @@ describe("a session's tab program", () => {
 			await waitFor(fx, "g1's session", () => existsSync(fx.f("omp-g1.argv")));
 			const cmd = fx.lines("cmd-101"), omp = cmd.indexOf("omp");
 			const envFile = runEnvFile(readRecord(fx, fx.records()[0]).configFile), vars = JSON.parse(readFileSync(envFile, "utf8"));
-			expect(vars.PATH).toBe(`${join(tool, "bin")}${platform === "win32" ? ";" : ":"}${fx.env.PATH}`);
+			expect(vars.PATH).toBe([join(tool, "bin"), dirname(process.execPath), fx.env.PATH].join(platform === "win32" ? ";" : ":"));
 			expect(cmd.slice(0, omp)).toEqual(platform === "win32"
 				? [process.execPath, join(tool, "src/runtime/launch.ts"), envFile]
 				: ["env", ...Object.entries(vars).map(([k, v]) => `${k}=${v}`)]);

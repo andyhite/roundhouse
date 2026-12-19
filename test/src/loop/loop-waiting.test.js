@@ -425,7 +425,7 @@ describe("waiting and reply from another terminal", () => {
 		const cmd = fx.lines(`cmd-${JSON.parse(r.out).block}`), tool = join(import.meta.dir, "../../..");
 		expect(cmd.slice(0, 2)).toEqual([process.execPath, join(tool, "src/runtime/launch.ts")]);
 		expect(cmd.slice(3)).toEqual(["omp", "--tools", "read,bash,glob,grep,find", "/roundhouse-unblock g1"]);
-		expect(JSON.parse(readFileSync(cmd[2], "utf8"))).toEqual({ PATH: `${join(tool, "bin")};${fx.env.PATH}` });
+		expect(JSON.parse(readFileSync(cmd[2], "utf8"))).toEqual({ PATH: `${join(tool, "bin")};${dirname(process.execPath)};${fx.env.PATH}` });
 		rmSync(dirname(cmd[2]), { recursive: true });
 	}, 30_000);
 });

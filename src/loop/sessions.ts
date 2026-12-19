@@ -1,5 +1,5 @@
 // Launching a session: its tab's name and program, its PATH and the env file it reads.
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BIN } from "../runtime/tool-root.ts";
 
 // A run's saved env, beside its --config overlay (<run>.config.yml → <run>.env, JSON; neither ends in .json, so neither is
@@ -7,9 +7,10 @@ import { BIN } from "../runtime/tool-root.ts";
 // it (restoredEnv). Null for an overlay that isn't a run's.
 export const runEnvFile = (config: string): string | null => (config.endsWith(".config.yml") ? `${config.slice(0, -".config.yml".length)}.env` : null);
 
-// A session's PATH: the tool's bin first, so its `roundhouse` is this tool's, then path, joined with platform's
-// separator (`;` on Windows, `:` elsewhere).
-export const sessionPath = (platform: NodeJS.Platform, tool: string, path = ""): string => `${join(tool, BIN)}${platform === "win32" ? ";" : ":"}${path}`;
+// A session's PATH: the tool's bin first, so its `roundhouse` is this tool's, then the folder of the Bun this process
+// runs on (an installed release's own runtime/, which no login shell puts on PATH), so the launchers' `bun` is that one,
+// then path, joined with platform's separator (`;` on Windows, `:` elsewhere).
+export const sessionPath = (platform: NodeJS.Platform, tool: string, path = "", runtime = dirname(process.execPath)): string => [join(tool, BIN), runtime, path].join(platform === "win32" ? ";" : ":");
 
 // A tab's program: argv (omp …) with vars set. On macOS and Linux `env K=V … argv`, which execs omp, so the tab's
 // program is omp itself and Tern lists it as an agent (the block's rows, Tern's banner and the needs-you count follow

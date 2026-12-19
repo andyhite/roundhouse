@@ -71,6 +71,10 @@ $bin = Join-Path (tern plugin dir) 'roundhouse\bin'
 
 Open a new terminal for it to take effect; `roundhouse --version` prints the version.
 
+### Standalone installation (staged, not yet published)
+
+No release is published yet. A release directory that `roundhouse release build` made installs with `roundhouse install <dir> --trust-key <its public key>`: into `~/.local/share/roundhouse/`, with its own Bun, and a launcher at `~/.local/bin/roundhouse` that runs it with no checkout, Tern or Bun on PATH. `roundhouse install status` shows the running and installed releases. [`roundhouse install`](cli.md#roundhouse-install) has the details; to remove it, `rm -rf ~/.local/share/roundhouse ~/.local/bin/roundhouse` once nothing runs from it.
+
 ## Update
 
 ```sh

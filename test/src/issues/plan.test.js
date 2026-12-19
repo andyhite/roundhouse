@@ -4,7 +4,7 @@
 // answering a block id; the issues are the world's fake kata (fake-kata.json in the repo). What the agent does is the prompt's.
 import { expect } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { main } from "../../../src/issues/plan.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
@@ -32,7 +32,7 @@ test("a mirror runs omp in this terminal, in the checkout, with every tool, on /
 	const r = await f.cli("m1");
 	expect([r.code, r.err, r.out]).toEqual([0, "", ""]);
 	expect(f.ran.map(({ cmd, cwd }) => [cmd, cwd])).toEqual([[[join(f.w.bin, "omp"), "/roundhouse-plan m1"], f.r.dir]]); // no --tools: it files issues
-	expect(f.ran[0].env.PATH).toBe(`${join(TOOL_DIR, "bin")}:${f.w.env.PATH}`);
+	expect(f.ran[0].env.PATH).toBe(`${join(TOOL_DIR, "bin")}:${dirname(process.execPath)}:${f.w.env.PATH}`);
 	expect(f.w.calls.some(({ cmd }) => cmd[0] === "tern")).toBe(false);
 	expect(f.writes()).toEqual([]);
 });
@@ -49,7 +49,7 @@ test("with --tern a mirror opens one omp tab in the checkout on /roundhouse-plan
 	expect(f.tabs()).toHaveLength(1);
 	const [tab] = f.tabs();
 	expect(tab.slice(0, 8)).toEqual(["tern", "new", "tab", "--cwd", f.r.dir, "--json", "--", "env"]);
-	expect(tab[8]).toBe(`PATH=${join(TOOL_DIR, "bin")}:${f.w.env.PATH}`); // the agent's `roundhouse reply` is this tool's own
+	expect(tab[8]).toBe(`PATH=${join(TOOL_DIR, "bin")}:${dirname(process.execPath)}:${f.w.env.PATH}`); // the agent's `roundhouse reply` is this tool's own
 	expect(tab.slice(9)).toEqual(["omp", "/roundhouse-plan m1"]);
 	expect(tab.some((a) => a.startsWith("ROUNDHOUSE_") || a.startsWith("KATA_"))).toBe(false); // not a loop session
 	expect([f.ran, f.writes()]).toEqual([[], []]);

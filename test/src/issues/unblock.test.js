@@ -5,7 +5,7 @@
 // (fake-kata.json in the repo). What the agent does and that the loop is left alone are test/src/loop/loop-*.test.js's.
 import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { main } from "../../../src/issues/unblock.ts";
 import { concurrent as test } from "../../support/loop-fixture.js";
 import { answer, repoWorld, TOOL_DIR } from "../../support/repo-world.js";
@@ -48,7 +48,7 @@ test("a named issue runs omp in this terminal, in the checkout, read-only, on /r
 	const [{ cmd, cwd, env }] = f.ran;
 	expect(cmd).toEqual([join(f.w.bin, "omp"), "--tools", "read,bash,glob,grep,find", "/roundhouse-unblock h1"]);
 	expect(cwd).toBe(f.r.dir);
-	expect(env.PATH).toBe(`${join(TOOL_DIR, "bin")}:${f.w.env.PATH}`); // the agent's `roundhouse reply` is this tool's own
+	expect(env.PATH).toBe(`${join(TOOL_DIR, "bin")}:${dirname(process.execPath)}:${f.w.env.PATH}`); // the agent's `roundhouse reply` is this tool's own
 	expect(Object.keys(env).filter((k) => k.startsWith("ROUNDHOUSE_"))).toEqual([]); // not a loop session, even from one
 	expect(env.KEEP).toBe("k"); // the rest of the caller's environment
 	expect(f.w.calls.some(({ cmd: c }) => c[0] === "tern")).toBe(false);
@@ -69,7 +69,7 @@ test("without a terminal it exits 2 naming --tern before reading anything; with 
 	const [tab] = f.tabs();
 	expect(f.tabs()).toHaveLength(1);
 	expect(tab.slice(0, 8)).toEqual(["tern", "new", "tab", "--cwd", f.r.dir, "--json", "--", "env"]);
-	expect(tab[8]).toBe(`PATH=${join(TOOL_DIR, "bin")}:${f.w.env.PATH}`); // the tab's `roundhouse reply` is this tool's own
+	expect(tab[8]).toBe(`PATH=${join(TOOL_DIR, "bin")}:${dirname(process.execPath)}:${f.w.env.PATH}`); // the tab's `roundhouse reply` is this tool's own
 	expect(tab.slice(9)).toEqual(["omp", "--tools", "read,bash,glob,grep,find", "/roundhouse-unblock h1"]);
 	expect(tab.some((a) => a.startsWith("ROUNDHOUSE_") || a.startsWith("KATA_"))).toBe(false); // not a loop session
 	expect([f.ran, f.writes()]).toEqual([[], []]);
