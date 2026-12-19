@@ -40,10 +40,10 @@ import { follow, type Feed } from "./feeds.ts";
 import { blocks, items, pubChanges, pubEditor, TABS, type Block } from "./inspector.ts";
 import { checkoutFor, type Attempt, type Detail, type Findings, type Ops, type Result } from "./ops.ts";
 import {
-	arrive, beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, widthOf,
+	arrive, beside, controlsOf, DESTS, draftOf, FLOOR, fits, focus, liveDraft, mayQuit, needDraft, overlay, press, reconcile, selected, selectedKey, settled, settledAgent, steerDraft, top, UNBOUND_ANSWER, widthOf,
 	type AgentEdit, type Ctx, type Effect, type Foreground, type Nav, type Overlay, type Page, type ProjectCtx, type ProjectPage, type Region, type Scroll, type Sight, type Width,
 } from "./state.ts";
-import { fit, freeText, right } from "./text.ts";
+import { fit, freeText, oneLine, right } from "./text.ts";
 import { guideNow, liveKey, liveNow, needBlocks, needLines, needNow, questionLines, queueLines, runBlocks, runNow, runStarts, type QLine } from "./work.ts";
 import type { LiveAsk } from "../../src/views/model.ts";
 
@@ -879,7 +879,7 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				break;
 			}
 			case "live": {
-				const l = liveNow(v?.asking, d.need), dr = draftOf(nav, page.id, needDraft(d.need));
+				const l = liveNow(v?.asking, d.need), dr = draftOf(nav, page.id, liveDraft(d)), earlier = d.earlier ? nav.drafts[d.earlier] ?? null : null;
 				head = `Answer ${d.issue}'s agent`;
 				add(fit(name(d.issue), iw), { fg: C.muted });
 				if (!l) add("Its agent no longer asks anything.", { fg: C.warn });
@@ -900,6 +900,11 @@ export function runApp(r: CliRenderer, nav0: Nav, feeds: Map<string, Feed>, conn
 				fieldBox.add(wrapped(`${freeText(dr.text)}${d.focus === 0 ? "█" : ""}`));
 				out.push(fieldBox);
 				button("Send", d.focus === 1, { marginTop: 1 });
+				if (earlier) {
+					button("Use your earlier answer", d.focus === 2);
+					add(`Kept from a question it asked before: ${fit(oneLine(earlier.text), iw - 40)}`, { fg: C.muted });
+				}
+				if (l && l.ask === d.ask && !l.generation) add(UNBOUND_ANSWER, { fg: C.warn });
 				add("It goes to this very question, never to one asked since, and interrupts nothing.", { fg: C.muted });
 				add("Tab moves · Enter in the field is a new line · Esc closes and keeps the draft", { fg: C.muted });
 				break;

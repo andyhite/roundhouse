@@ -14,8 +14,8 @@
 // boost's plan, a request's hold and digest, a live question's ask id) and its effect carries it, so the command refuses what changed since.
 // u, U and P on Needs you hand the terminal to a guided omp (Unblock with agent, Walk me through all, Plan with agent):
 // a foreground effect the app runs with its renderer suspended, leaving this state as it was.
-// Drafts (a comment and the comment it replies to; an answer to a request) are kept per project and issue or request on
-// the Nav, across selection changes, pages, dialogs closed and refusals, until a post of that very revision succeeds.
+// Drafts (a comment and the comment it replies to; an answer to a request; a live question's answer, per ask and omp run)
+// are kept per project and issue or request on the Nav, across selection changes, pages, dialogs closed and refusals, until a post of that very revision succeeds.
 // Each submission has its own number: its answer acts only on the dialog still waiting on that number, never on one
 // opened since.
 // The session overlay (nav.session) sits over either page: one agent session of a project, opened with i on a session
@@ -56,8 +56,9 @@ export type Dialog = { busy: number | null; error: string | null } & (
 	| { kind: "boost"; plan: string; expect: string; owner: string; add: number; to: number; mode: "batch" | "keep"; field: number }
 	// a request waiting on you (its Needs you row id), on the question, hold and patch shown; focus: its control (controlsOf)
 	| { kind: "answer"; need: string; issue: string; asks: string | null; hold: string | null; digest: string | null; focus: number }
-	// a live agent question (its row `live <run>`), on the ask id and omp run shown; focus: the field (0) or Send (1)
-	| { kind: "live"; need: string; run: string; ask: string; generation: string | null; issue: string; focus: number });
+	// a live agent question (its row `live <run>`), on the ask id and omp run shown; focus: the field (0), Send (1) or Use your
+	// earlier answer (2); earlier: the drafts key of an answer typed to another ask of this session, kept apart, offered to reuse
+	| { kind: "live"; need: string; run: string; ask: string; generation: string | null; issue: string; earlier: string | null; focus: number });
 // goal: what the page was opened to show, until its view is read (arrive)
 export interface ProjectPage extends Common {
 	kind: "project"; id: string; inspector: boolean; dest: Dest; goal: Goal | null;
@@ -112,6 +113,17 @@ export const draftKey = (projectId: string, issue: string) => `${projectId}\t${i
 export const draftOf = (nav: Nav, projectId: string, issue: string): Draft => nav.drafts[draftKey(projectId, issue)] ?? { text: "", reply: null, rev: 0 };
 export const needDraft = (need: string) => `need:${need}`; // an answer's draft, keyed by its request beside the issues' own
 export const steerDraft = (attempt: string) => `steer:${attempt}`; // a steer's draft, keyed by its attempt
+// A live question's answer, keyed by the session (run), the ask and the omp run (generation) it was typed to: an answer to
+// one ask never becomes the draft of another, nor of the same ask id asked again after a relaunch.
+export const liveDraft = (l: { run: string; ask: string; generation: string | null }) => `live:${l.run}\t${l.ask}\t${l.generation ?? ""}`;
+// The newest answer kept for another ask of this session (its drafts key), offered for reuse, never as the current draft.
+function earlierLive(nav: Nav, project: string, l: { run: string; ask: string; generation: string | null }): string | null {
+	const pre = draftKey(project, `live:${l.run}\t`), now = draftKey(project, liveDraft(l));
+	let best: string | null = null;
+	for (const [k, v] of Object.entries(nav.drafts)) if (k.startsWith(pre) && k !== now && v.text.trim() && (best === null || v.rev > (nav.drafts[best]?.rev ?? 0))) best = k;
+	return best;
+}
+export const UNBOUND_ANSWER = "Its omp hasn't said which run it is (its generation) yet, so an answer can't be bound to this very question: nothing is sent. Try again once the view shows it.";
 
 // The regions a page shows at a width, in Tab order. A Project's Tree and List, its Queue and its Needs you sit beside
 // the inspector from 100 columns; narrower, and in Board and Graph (which take the whole width), the list shows alone
@@ -198,7 +210,7 @@ export type Edit =
 	| { kind: "boost"; sent: number; project: string; mode: "batch" | "keep"; expect: string; plan: string; owner: string; to: number }
 	| { kind: "reply"; sent: number; project: string; need: string; issue: string; text: string; hold: string | null; rev: number }
 	| { kind: "approve"; sent: number; project: string; need: string; issue: string; digest: string | null; reject: string | null; rev: number }
-	| { kind: "answer"; sent: number; project: string; need: string; issue: string; run: string; ask: string; generation: string | null; text: string; rev: number };
+	| { kind: "answer"; sent: number; project: string; need: string; issue: string; run: string; ask: string; generation: string; text: string; rev: number };
 // An edit of the session overlay, settled by settledAgent.
 export type AgentEdit =
 	| { kind: "steer"; sent: number; project: string; attempt: string; issue: string; generation: string; text: string; rev: number }
@@ -481,7 +493,7 @@ function projectKey(nav: Nav, page: ProjectPage, region: Region, key: Key, ctx: 
 	const need = page.dest === "needs" ? selectedKey(page, "needs", ctx.keys("needs")) : null;
 	if (need && (s === "a" || (region === "detail" && key.name === "return"))) {
 		const l = pc.live(need);
-		if (l) return { nav: dialog({ kind: "live", need, ...l, focus: 0, ...fresh }) };
+		if (l) return { nav: dialog({ kind: "live", need, ...l, earlier: earlierLive(nav, page.id, l), focus: 0, ...fresh }) };
 		const n = pc.need(need);
 		if (!n) return { nav: put({ ...page, notice: "Nothing here is answered from this view: it says what it waits on." }) };
 		return { nav: dialog({ kind: "answer", need, issue: n.issue, asks: n.asks, hold: n.hold, digest: n.digest, focus: 0, ...fresh }) };
@@ -697,10 +709,12 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 			if (!reply.trim()) return setD({ error: "Type a reply first." });
 			return send({ kind: "reply", ...base, text: reply, hold: d.hold });
 		}
-		case "live": { // the field, then Send; Enter sends to the ask shown, never to one asked since
-			const dk = draftKey(project, needDraft(d.need)), draft = draftOf(nav, project, needDraft(d.need));
-			if (key.name === "tab" || (d.focus === 1 && (key.name === "up" || key.name === "down"))) return setD({ focus: d.focus ? 0 : 1 });
-			if (d.focus === 0) {
+		case "live": { // the field, Send, then Use your earlier answer while one is kept; Enter sends to the ask shown, never to one asked since
+			const dk = draftKey(project, liveDraft(d)), draft = draftOf(nav, project, liveDraft(d)), earlier = d.earlier ? nav.drafts[d.earlier] ?? null : null;
+			const n = earlier ? 3 : 2, at = Math.min(d.focus, n - 1);
+			if (key.name === "tab") return setD({ focus: (at + (key.shift ? n - 1 : 1)) % n });
+			if (at > 0 && (key.name === "up" || key.name === "down")) return setD({ focus: clamp(at + (key.name === "up" ? -1 : 1), n) });
+			if (at === 0) {
 				const edit = (t: string): Outcome => ({ nav: { ...put({ ...page, dialog: { ...d, error: null } }), seq: sent, drafts: { ...nav.drafts, [dk]: { ...draft, text: t, rev: sent } } } });
 				if (key.name === "return") return edit(`${draft.text}\n`);
 				if (key.name === "backspace") return edit(chopped(draft.text));
@@ -708,9 +722,18 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 				return { nav };
 			}
 			if (key.name !== "return") return { nav };
+			if (at === 2 && earlier && d.earlier) { // moved into the field, after what is typed there; sending it is still Send's
+				const { [d.earlier]: _moved, ...rest } = nav.drafts;
+				const t = draft.text.trim() ? `${draft.text}\n${earlier.text}` : earlier.text;
+				return { nav: { ...put({ ...page, dialog: { ...d, earlier: null, focus: 0, error: null } }), seq: sent, drafts: { ...rest, [dk]: { ...draft, text: t, rev: sent } } } };
+			}
 			const l = pc.live(d.need);
 			if (!l) return setD({ error: "Its agent no longer asks anything: nothing is sent." });
-			if (l.ask !== d.ask || l.generation !== d.generation) return setD({ ask: l.ask, generation: l.generation, error: "Its agent asks something else now than when you opened this: read its new question; Enter now answers that one." });
+			if (l.ask !== d.ask || l.generation !== d.generation) { // the answer typed so far stays with its ask; the new one starts empty
+				const kept = draft.text.trim() ? dk : d.earlier;
+				return setD({ ask: l.ask, generation: l.generation, earlier: kept, focus: 0, error: `Its agent asks something else now than when you opened this: nothing was sent. Read its new question${kept ? "; your answer to the one before is kept apart (Use your earlier answer puts it in the field)" : ""}.` });
+			}
+			if (!d.generation) return setD({ error: UNBOUND_ANSWER });
 			if (!draft.text.trim()) return setD({ error: "Type an answer first." });
 			return send({ kind: "answer", sent, project, need: d.need, issue: d.issue, run: d.run, ask: d.ask, generation: d.generation, text: draft.text, rev: draft.rev });
 		}
@@ -722,7 +745,7 @@ function projectModal(nav: Nav, page: ProjectPage, key: Key, pc: ProjectCtx, put
 // (Esc, Back, a page reopened) the answer is a notice that names the edit, so it never reads as the dialog open now.
 export function settled(nav: Nav, effect: Edit, result: { ok: true; message: string } | { ok: false; error: string }): Nav {
 	let drafts = nav.drafts;
-	const dk = effect.kind === "comment" ? draftKey(effect.project, effect.issue) : effect.kind === "reply" || effect.kind === "approve" || effect.kind === "answer" ? draftKey(effect.project, needDraft(effect.need)) : null;
+	const dk = effect.kind === "comment" ? draftKey(effect.project, effect.issue) : effect.kind === "reply" || effect.kind === "approve" ? draftKey(effect.project, needDraft(effect.need)) : effect.kind === "answer" ? draftKey(effect.project, liveDraft(effect)) : null;
 	if (dk && result.ok && "rev" in effect && drafts[dk]?.rev === effect.rev) {
 		const { [dk]: _gone, ...rest } = drafts;
 		drafts = rest;

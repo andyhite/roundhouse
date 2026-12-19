@@ -804,7 +804,7 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		expect(await t.exited).toBe(0);
 	}, 60_000);
 
-	test("a live agent question: an answer to the ask shown is sent once; one asked since is refused at the command with the draft kept, then answered after a reread", async () => {
+	test("a live agent question: an answer to the ask shown is sent once; one asked since is refused at the command with the draft kept; after a reread a repeated Enter sends nothing, and the old answer reaches the new ask only through Use your earlier answer, then Send", async () => {
 		const w = await world({ work: true, guided: true }), t = await w.open(140, 42);
 		await t.waitFor("Needs you 5");
 		await t.send("3");
@@ -833,7 +833,17 @@ describe("roundhouse project: browse, inspect and edit issues", () => {
 		await t.send(KEY.enter);
 		await t.waitFor("Its agent asks something else now than");
 		await t.waitFor((s) => s.split("Answer w2's agent")[1]?.includes("Rotate the keys now or later?")); // the sheet shows the ask the answer goes to
+		await t.waitFor("Use your earlier answer"); // the old answer kept apart; the field is the new ask's, empty
+		await t.send(KEY.enter); // a second Enter: a new line in the empty field, nothing sent
+		await t.send(KEY.tab);
+		await t.send(KEY.enter);
+		await t.waitFor("Type an answer first.");
 		expect(w.answers()).toEqual([]);
+		await t.send(KEY.tab);
+		await t.waitFor("▌[ Use your earlier answer ]");
+		await t.send(KEY.enter);
+		await t.waitFor((s) => !s.includes("Use your earlier answer")); // moved into the field
+		await t.send(KEY.tab);
 		await t.send(KEY.enter);
 		await t.waitFor("Answered w2's agent.");
 		expect(w.answers()).toMatchObject([{ ask: "ask-2", text: "Use single-use tokens", generation: "g1" }]);

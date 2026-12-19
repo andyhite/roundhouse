@@ -185,8 +185,8 @@ export interface Ops {
 	agentSteer(attempt: string, generation: string, text: string): Promise<Result>;
 	agentPermit(attempt: string, request: string, choice: ApprovalScope, generation: string): Promise<Result>;
 	agentOpen(attempt: string): Promise<Result>;
-	// a live agent question's answer, to the ask id and omp run shown
-	answer(run: string, ask: string, generation: string | null, text: string): Promise<Result>;
+	// a live agent question's answer, to the ask id and omp run shown (always bound: the TUI sends none while it is unknown)
+	answer(run: string, ask: string, generation: string, text: string): Promise<Result>;
 	// Unblock with agent (target null: every one waiting on a reply) or Plan with agent, on this terminal
 	guided(command: "unblock" | "plan", target: string | null): Promise<Handed>;
 }
@@ -288,7 +288,7 @@ export function issueOps({ run, cwd, project, env, roundhouse, launch = launchDe
 		agentPermit: (attempt, request, choice, generation) => cli(["agent", "permission", attempt, "--request", request, `--${choice}`, "--generation", generation, "--checkout", project], 30_000),
 		agentOpen: (attempt) => cli(["agent", "open", attempt, "--checkout", project], 30_000),
 		// answer waits up to about 12 s for omp's receipt
-		answer: (id, ask, generation, text) => cli(["answer", id, "--ask", ask, ...(generation ? ["--generation", generation] : []), "--checkout", project, "-m", text], 30_000),
+		answer: (id, ask, generation, text) => cli(["answer", id, "--ask", ask, "--generation", generation, "--checkout", project, "-m", text], 30_000),
 		guided: (command, target) => hand([...roundhouse, command, target ?? "--all", "--checkout", project], { cwd, env }),
 	};
 }

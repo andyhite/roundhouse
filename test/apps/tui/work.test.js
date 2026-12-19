@@ -126,7 +126,6 @@ describe("the commands the dialogs run", () => {
 		await w.ops.approve("p1", "d1", null);
 		await w.ops.approve("p1", "d1", "too wide");
 		await w.ops.answer("r5", "ask-1", "g1", "Use tokens");
-		await w.ops.answer("r6", "ask-2", null, "Yes");
 		w.ops.runStart({ issue: "e1", epic: true, workers: 2, generator: "m-fast", evaluator: null, owner: "171" });
 		w.ops.runStart({ issue: "b2", epic: false, workers: 1, generator: null, evaluator: null, owner: null });
 		expect(w.calls.map((c) => c.cmd)).toEqual([
@@ -137,7 +136,6 @@ describe("the commands the dialogs run", () => {
 			["approve", "p1", "--patch", "d1", "--checkout", "P1"],
 			["approve", "p1", "--reject", "-m", "too wide", "--patch", "d1", "--checkout", "P1"],
 			["answer", "r5", "--ask", "ask-1", "--generation", "g1", "--checkout", "P1", "-m", "Use tokens"],
-			["answer", "r6", "--ask", "ask-2", "--checkout", "P1", "-m", "Yes"],
 		]);
 		expect(w.launched).toEqual([["run", "--epic", "e1", "--workers", "2", "--generator-model", "m-fast", "--owner", "171", "--checkout", "P1"], ["run", "--issue", "b2", "--checkout", "P1"]]);
 		expect(await world(1, "", "No slots added: the plan changed.").ops.boost("batch", "b2", "p", "171", null)).toEqual({ ok: false, error: "No slots added: the plan changed." });

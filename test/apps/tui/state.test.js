@@ -2,7 +2,7 @@
 // selection by key, Back), the width classes and floor, fitting text by display width, and the Project page's edits,
 // Runs, boost and answers: the effect each dialog sends carries the token it was opened on, and a refusal keeps it.
 import { describe, expect, test } from "bun:test";
-import { arrive, dashboard, draftOf, fits, focus, needDraft, press, project, reconcile, selected, selectedKey, settled, start, top, widthOf } from "../../../apps/tui/state.ts";
+import { arrive, dashboard, draftOf, fits, focus, liveDraft, needDraft, press, project, reconcile, selected, selectedKey, settled, start, top, UNBOUND_ANSWER, widthOf } from "../../../apps/tui/state.ts";
 import { fit, right } from "../../../apps/tui/text.ts";
 
 const rows = { projects: ["a", "b", "c"], needs: ["b\tq1"], issues: ["i1", "i2", "i3"], detail: [] };
@@ -493,29 +493,73 @@ describe("Project page: Queue, Runs and Needs you", () => {
 		expect([top(nav).dialog, top(nav).notice]).toEqual([null, expect.stringContaining("Nothing here is answered")]);
 	});
 
-	test("a live agent question: Send carries the ask and omp run shown; one asked since re-arms without sending; a refusal keeps the draft; it leaving closes the dialog, the draft kept", () => {
-		const p = wctx(), need = needDraft("live r5");
+	test("a live agent question: Send carries the ask and omp run shown; a refusal keeps the draft; one asked since starts empty, a repeated Enter sends nothing, and the old answer goes only through Use your earlier answer, then Send", () => {
+		const p = wctx(), ask1 = liveDraft(LIVE["live r5"]), ask2 = liveDraft({ ...LIVE["live r5"], ask: "ask-2" });
 		let nav = go(start(project("P")), ["3", "down", "down", "down", "a"], p);
-		expect(top(nav).dialog).toMatchObject({ kind: "live", need: "live r5", run: "r5", ask: "ask-1", generation: "g1", issue: "i2", focus: 0 });
+		expect(top(nav).dialog).toMatchObject({ kind: "live", need: "live r5", run: "r5", ask: "ask-1", generation: "g1", issue: "i2", earlier: null, focus: 0 });
 		nav = go(nav, ["tab"], p);
 		expect([press(nav, { name: "return" }, p.at(nav)).effect, top(press(nav, { name: "return" }, p.at(nav)).nav).dialog.error]).toEqual([undefined, "Type an answer first."]);
 		nav = go(nav, ["tab"], p);
 		nav = typeIn(nav, "Use tokens", p);
 		nav = go(nav, ["tab"], p);
 		let out = press(nav, { name: "return" }, p.at(nav));
-		expect(out.effect).toEqual({ kind: "answer", sent: out.effect.sent, project: "P", need: "live r5", issue: "i2", run: "r5", ask: "ask-1", generation: "g1", text: "Use tokens", rev: draftOf(nav, "P", need).rev });
+		expect(out.effect).toEqual({ kind: "answer", sent: out.effect.sent, project: "P", need: "live r5", issue: "i2", run: "r5", ask: "ask-1", generation: "g1", text: "Use tokens", rev: draftOf(nav, "P", ask1).rev });
+		expect(press(out.nav, { name: "return" }, p.at(out.nav)).effect).toBeUndefined(); // busy: once only
 		nav = settled(out.nav, out.effect, { ok: false, error: "i2's agent asks something else now: read its new question first. Nothing was sent." });
-		expect([top(nav).dialog.error, top(nav).dialog.busy, draftOf(nav, "P", need).text]).toEqual([expect.stringContaining("Nothing was sent"), null, "Use tokens"]);
+		expect([top(nav).dialog.error, top(nav).dialog.busy, draftOf(nav, "P", ask1).text]).toEqual([expect.stringContaining("Nothing was sent"), null, "Use tokens"]);
 		const asked = wctx({ live: (id) => (id === "live r5" ? { ...LIVE[id], ask: "ask-2" } : null) });
 		out = press(nav, { name: "return" }, asked.at(nav));
-		expect([out.effect, top(out.nav).dialog.ask, top(out.nav).dialog.error]).toEqual([undefined, "ask-2", expect.stringContaining("asks something else now than when you opened this")]);
-		out = press(out.nav, { name: "return" }, asked.at(out.nav));
-		expect(out.effect).toMatchObject({ kind: "answer", ask: "ask-2", text: "Use tokens" });
+		expect([out.effect, top(out.nav).dialog.ask, top(out.nav).dialog.focus, top(out.nav).dialog.earlier, top(out.nav).dialog.error])
+			.toEqual([undefined, "ask-2", 0, `P\t${ask1}`, expect.stringContaining("asks something else now than when you opened this")]);
+		expect([draftOf(out.nav, "P", ask2).text, draftOf(out.nav, "P", ask1).text]).toEqual(["", "Use tokens"]); // the old answer kept apart
+		nav = go(out.nav, ["return", "tab", "return"], asked); // Enter again (a new line in the empty field), then Send
+		expect(top(nav).dialog.error).toBe("Type an answer first.");
+		nav = go(nav, ["tab"], asked);
+		expect(top(nav).dialog.focus).toBe(2); // Use your earlier answer, offered only while one is kept
+		nav = go(nav, ["return"], asked);
+		expect([top(nav).dialog.focus, top(nav).dialog.earlier, draftOf(nav, "P", ask2).text, nav.drafts[`P\t${ask1}`]]).toEqual([0, null, "Use tokens", undefined]);
+		out = press(go(nav, ["tab"], asked), { name: "return" }, asked.at(go(nav, ["tab"], asked)));
+		expect(out.effect).toMatchObject({ kind: "answer", ask: "ask-2", generation: "g1", text: "Use tokens" });
 		nav = settled(out.nav, out.effect, { ok: true, message: "Answered i2's agent." });
-		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", need).text]).toEqual([null, "Answered i2's agent.", ""]);
-		nav = typeIn(go(nav, ["a"], p), "Later", p);
+		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", ask2).text]).toEqual([null, "Answered i2's agent.", ""]);
+		nav = typeIn(go(nav, ["a"], asked), "Later", asked);
 		nav = reconcile(nav, (_p, kind) => kind !== "need"); // answered in its tab
-		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", need).text]).toEqual([null, expect.stringContaining("no longer asks anything"), "Later"]);
+		expect([top(nav).dialog, top(nav).notice, draftOf(nav, "P", ask2).text]).toEqual([null, expect.stringContaining("no longer asks anything"), "Later"]);
+	});
+
+	test("a live ask id asked again after a relaunch (a new generation) is a new question: the old draft is offered, never sent as its answer", () => {
+		const p = wctx(), relaunched = wctx({ live: (id) => (id === "live r5" ? { ...LIVE[id], generation: "g2" } : null) });
+		let nav = typeIn(go(start(project("P")), ["3", "down", "down", "down", "a"], p), "Old", p);
+		nav = go(nav, ["tab"], p);
+		let out = press(nav, { name: "return" }, relaunched.at(nav));
+		expect([out.effect, top(out.nav).dialog.generation, top(out.nav).dialog.earlier]).toEqual([undefined, "g2", `P\t${liveDraft(LIVE["live r5"])}`]);
+		nav = go(out.nav, ["escape", "a"], relaunched); // reopened: the earlier answer is offered, the field empty
+		expect([top(nav).dialog.generation, top(nav).dialog.earlier, draftOf(nav, "P", liveDraft({ ...LIVE["live r5"], generation: "g2" })).text]).toEqual(["g2", `P\t${liveDraft(LIVE["live r5"])}`, ""]);
+		out = press(go(nav, ["tab"], relaunched), { name: "return" }, relaunched.at(go(nav, ["tab"], relaunched)));
+		expect([out.effect, top(out.nav).dialog.error]).toEqual([undefined, "Type an answer first."]);
+	});
+
+	test("a live question whose generation is unknown is never sent unbound", () => {
+		const unbound = wctx({ live: (id) => (id === "live r5" ? { ...LIVE[id], generation: null } : null) });
+		let nav = typeIn(go(start(project("P")), ["3", "down", "down", "down", "a"], unbound), "Yes", unbound);
+		nav = go(nav, ["tab"], unbound);
+		const out = press(nav, { name: "return" }, unbound.at(nav));
+		expect([out.effect, top(out.nav).dialog.error, draftOf(out.nav, "P", liveDraft({ ...LIVE["live r5"], generation: null })).text]).toEqual([undefined, UNBOUND_ANSWER, "Yes"]);
+	});
+
+	test("a late receipt for an earlier ask clears only that ask's answer, never the one typed to the ask after it", () => {
+		const p = wctx(), asked = wctx({ live: (id) => (id === "live r5" ? { ...LIVE[id], ask: "ask-2" } : null) });
+		const ask1 = liveDraft(LIVE["live r5"]), ask2 = liveDraft({ ...LIVE["live r5"], ask: "ask-2" });
+		let nav = go(typeIn(go(start(project("P")), ["3", "down", "down", "down", "a"], p), "First", p), ["tab"], p);
+		const first = press(nav, { name: "return" }, p.at(nav));
+		nav = go(first.nav, ["escape", "a"], asked); // its receipt not in yet; ask-2 asked since
+		expect([top(nav).dialog.ask, top(nav).dialog.earlier, draftOf(nav, "P", ask2).text]).toEqual(["ask-2", `P\t${ask1}`, ""]);
+		nav = typeIn(nav, "Second", asked);
+		const late = settled(nav, first.effect, { ok: false, error: "Nothing was sent." });
+		expect([top(late).dialog.ask, top(late).notice, draftOf(late, "P", ask1).text, draftOf(late, "P", ask2).text])
+			.toEqual(["ask-2", expect.stringContaining("(your draft is kept)"), "First", "Second"]);
+		nav = settled(nav, first.effect, { ok: true, message: "Answered i2's agent." });
+		expect([top(nav).dialog.ask, top(nav).dialog.busy, draftOf(nav, "P", ask1).text, draftOf(nav, "P", ask2).text]).toEqual(["ask-2", null, "", "Second"]);
 	});
 
 	test("u, U and P hand the terminal to the guided command of the selected request, the page left as it is; a row that offers none says why", () => {
