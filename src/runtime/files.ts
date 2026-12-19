@@ -1,16 +1,16 @@
 // Files: atomic writes, JSON reads, append-once JSONL and git's info/exclude.
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Readers see the old file or the whole new one, never half of it. The fsync makes the data durable
 // before the rename, so a power loss can't leave an empty file under the real name; a failed write
-// removes its temp file and leaves the target as it was.
-export function atomicWrite(path: string, text: string | Uint8Array): void {
+// removes its temp file and leaves the target as it was. mode, when given, is set before the rename.
+export function atomicWrite(path: string, text: string | Uint8Array, mode?: number): void {
 	const tmp = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
 	const fd = openSync(tmp, "w");
 	try {
-		try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+		try { writeFileSync(fd, text); if (mode !== undefined) fchmodSync(fd, mode); fsyncSync(fd); } finally { closeSync(fd); }
 		renameSync(tmp, path);
 	} catch (e) {
 		rmSync(tmp, { force: true });

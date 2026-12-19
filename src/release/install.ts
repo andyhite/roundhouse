@@ -5,16 +5,16 @@
 //                  each --trust-key you name) before reading it, then this platform's tarball against the digest it
 //                  lists; unpack it into releases/.staging.<pid>, smoke-test the release's own Bun and --version with no
 //                  PATH of yours, promote it to releases/<version> (immutable: the same version with other contents is
-//                  refused), point previous at the old current and current at it, and write the launcher. Any refusal
-//                  leaves current as it was. The launcher is checked first (launcherPlan): install refuses, changing
+//                  refused), write the launcher (executable once in place), then point previous at the old current and
+//                  current at it. Any refusal or failure leaves current as it was. The launcher is checked first (launcherPlan): install refuses, changing
 //                  nothing, rather than replace a link, a folder or a file it didn't write. Exit 75 while another install
 //                  or gc holds the installation's lock.
 //   status         the running release (this process's) beside the installed ones, and which releases live processes
 //                  run (their command lines name a release's real path); read-only.
 //   gc             remove every release that is neither current, previous nor run by a live process. Not on Windows.
 // main(deps) returns the exit code, printing through stdout/stderr.
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, type Stats } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, type Stats } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import type { KeyObject } from "node:crypto";
 import { runCommand, type RunCommand } from "../runtime/command.ts";
 import { atomicWrite, errCode } from "../runtime/files.ts";
@@ -45,6 +45,9 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		return 0;
 	}
 	if (sub === "gc" && (argv.length > 2 || platform === "win32")) { stderr(platform === "win32" ? "roundhouse install gc: not supported on Windows yet; nothing removed" : USAGE); return 2; }
+	// Refused before the root is even made: a .cmd launcher can't quote this root, so no release under it could run.
+	const text = launcherText(root, platform);
+	if (text === null) { stderr(`roundhouse install: refused: ${root} holds % or ", which a .cmd launcher can't quote; nothing changed`); return 1; }
 	mkdirSync(root, { recursive: true });
 	const lock = await fileLock(join(root, "install.lock"), Bun.which, platform);
 	if (!("release" in lock)) { stderr(lock.code === 75 ? "roundhouse install: another install or gc is running on this installation; nothing changed" : `roundhouse install: couldn't lock ${root}: ${"error" in lock ? lock.error : lock.code}`); return lock.code === 75 ? 75 : 1; }
@@ -54,16 +57,15 @@ export async function main({ argv, cwd = process.cwd(), env = process.env, run =
 		for (let i = 1; i < argv.length; i++) { if (argv[i] === "--trust-key" && argv[i + 1]) keyFiles.push(argv[++i] ?? ""); else rest.push(argv[i] ?? ""); }
 		if (rest.length !== 1 || rest[0]?.startsWith("-")) { stderr(USAGE); return 2; }
 		const keys: KeyObject[] = [...trusted, ...keyFiles.map((f) => readFileSync(resolve(cwd, f), "utf8"))].map(publicKey);
-		return await install(resolve(cwd, rest[0] ?? ""), { root, keys, env, run, platform, arch, pid, stdout, stderr });
+		return await install(resolve(cwd, rest[0] ?? ""), { root, text, keys, env, run, platform, arch, pid, stdout, stderr });
 	} catch (e) { stderr(`roundhouse install: ${messageOf(e)}; current unchanged`); return 1; } finally { lock.release(); }
 }
 
-interface Ctx { root: string; keys: KeyObject[]; env: NodeJS.ProcessEnv; run: RunCommand; platform: NodeJS.Platform; arch: string; pid: number; stdout: (s: string) => void; stderr: (s: string) => void }
+interface Ctx { root: string; text: string; keys: KeyObject[]; env: NodeJS.ProcessEnv; run: RunCommand; platform: NodeJS.Platform; arch: string; pid: number; stdout: (s: string) => void; stderr: (s: string) => void }
 
-async function install(dir: string, { root, keys, env, run, platform, arch, pid, stdout, stderr }: Ctx): Promise<number> {
+async function install(dir: string, { root, text, keys, env, run, platform, arch, pid, stdout, stderr }: Ctx): Promise<number> {
 	const refuse = (why: string) => { stderr(`roundhouse install: refused: ${why}; nothing changed`); return 1; };
-	const launcher = launcherPath(env, platform, root), text = launcherText(root, platform);
-	if (text === null) return refuse(`${root} holds % or ", which a .cmd launcher can't quote`);
+	const launcher = launcherPath(env, platform, root);
 	const plan = launcherPlan(launcher, text, platform);
 	if (typeof plan !== "string") return refuse(plan.refuse);
 	if (!existsSync(join(dir, INDEX)) || !existsSync(join(dir, SIGNATURE))) return refuse(`${dir} has no ${INDEX} and ${SIGNATURE}`);
@@ -98,12 +100,18 @@ async function install(dir: string, { root, keys, env, run, platform, arch, pid,
 			renameSync(stage, final);
 		} finally { rmSync(stage, { recursive: true, force: true }); }
 	}
+	// The launcher goes in before the switch: its text names only the root, so it runs the old current as well as the new,
+	// and a failure writing it (or switching) leaves current as it was and runnable. Its mode is set on the temp file
+	// before the rename, so it is never in place without being executable.
+	if (plan === "write") { mkdirSync(dirname(launcher), { recursive: true }); atomicWrite(launcher, text, 0o755); }
+	// A launcher write killed before its rename leaves its temp file beside it; it goes once its pid is gone.
+	const bin = dirname(launcher), tmp = new RegExp(`^${basename(launcher).replaceAll(".", "\\.")}\\.(\\d+)\\.[0-9a-f]{6}\\.tmp$`);
+	for (const n of existsSync(bin) ? readdirSync(bin) : []) { const p = tmp.exec(n)?.[1]; if (p && !pidAlive(Number(p))) rmSync(join(bin, n), { force: true }); }
 	const cur = pointer(root, "current", platform);
 	if (cur !== index.version) {
 		if (cur) point(root, "previous", cur, platform);
 		point(root, "current", index.version, platform);
 	}
-	if (plan === "write") { mkdirSync(dirname(launcher), { recursive: true }); atomicWrite(launcher, text); chmodSync(launcher, 0o755); }
 	const prev = pointer(root, "previous", platform);
 	stdout(`installed roundhouse ${index.version} for ${target} (Bun ${artifact.bun}): current ${index.version}, previous ${prev ?? "none"}; launcher ${launcher}`);
 	if (!(env.PATH ?? "").split(platform === "win32" ? ";" : ":").includes(dirname(launcher))) stdout(`${dirname(launcher)} isn't on your PATH: add it to run roundhouse from any shell.`);
@@ -111,8 +119,8 @@ async function install(dir: string, { root, keys, env, run, platform, arch, pid,
 }
 
 // What install may do with the launcher's path, decided before it changes anything: write it (nothing there, or a
-// launcher some install wrote, LAUNCHER_MARK), keep it (already this text), or refuse. It never replaces a symlink (a
-// developer's link to a checkout, a dangling one), a folder, a file without the mark, or one it can't read.
+// launcher some install wrote, LAUNCHER_MARK), keep it (already this text, executable), or refuse. It never replaces a
+// symlink (a developer's link to a checkout, a dangling one), a folder, a file without the mark, or one it can't read.
 export function launcherPlan(launcher: string, text: string, platform: NodeJS.Platform): "write" | "keep" | { refuse: string } {
 	const aside = `move it aside${platform === "win32" ? "" : " (or set XDG_BIN_HOME to another folder)"} and install again`;
 	let st: Stats;
@@ -125,7 +133,9 @@ export function launcherPlan(launcher: string, text: string, platform: NodeJS.Pl
 	if (!st.isFile()) return { refuse: `${launcher} isn't a file, so not the launcher roundhouse install writes; ${aside}` };
 	let old: string;
 	try { old = readFileSync(launcher, "utf8"); } catch (e) { return { refuse: `couldn't read ${launcher} to check it is roundhouse's launcher (${messageOf(e)}); make it readable, or ${aside}` }; }
-	if (old === text) return "keep";
+	// The same text without its 0755 is an install stopped between its write and its chmod (before the mode moved into the
+	// atomic write): rewritten, so a retry repairs it.
+	if (old === text) return platform === "win32" || (st.mode & 0o755) === 0o755 ? "keep" : "write";
 	return old.includes(LAUNCHER_MARK) ? "write" : { refuse: `${launcher} is a file roundhouse install didn't write; ${aside}` };
 }
 

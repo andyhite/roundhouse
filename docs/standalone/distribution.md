@@ -166,6 +166,9 @@ exists; until then an install names its key with `--trust-key`. Differences from
 
 - The launcher resolves `current` once with `pwd -P` and runs `<release>/runtime/bun <release>/bin/roundhouse`, so its Bun
   and its CLI can't come from two releases.
+- Activation: the launcher is written (its mode set before its rename) before `previous` and `current` switch, so a
+  failed write or switch leaves the old release current and runnable, and a retry rewrites an identical launcher that
+  isn't executable. A root a `.cmd` launcher can't quote is refused before anything is made.
 - Session prompts: an installed release's sessions run `/roundhouse-next@<version>`, linked by the omp harness under
   `~/.omp/agent/prompts/roundhouse/`, so two loops on two releases each run their own prompt. A checkout keeps
   `/roundhouse-next`. Sessions' PATH also carries the loop's Bun folder, so `bin/roundhouse` runs on the pinned Bun.
