@@ -248,7 +248,7 @@ describe("foreground run", () => {
 });
 
 describe("dispatch", () => {
-	test("singular project is reserved; non-TUI commands never load OpenTUI", () => {
+	test("singular project is the Project view, never an old setup call; refused views and non-TUI commands never load OpenTUI", () => {
 		const root = realpathSync(mkdtempSync(join(process.platform === "win32" ? process.env.TEMP : "/tmp", "rhd-")));
 		cleanup.push(() => rmSync(root, { recursive: true, force: true }));
 		const guard = join(root, "guard.js");
@@ -256,8 +256,12 @@ describe("dispatch", () => {
 		const main = join(import.meta.dir, "../../../apps/cli/main.ts");
 		const env = { HOME: root, XDG_STATE_HOME: root, PATH: process.env.PATH };
 		const run = (...args) => Bun.spawnSync([process.execPath, "--preload", guard, main, ...args], { cwd: root, env });
-		const reserved = run("project", "candidates");
-		expect([reserved.exitCode, reserved.stderr.toString()]).toEqual([2, expect.stringContaining("`project` is reserved for the Project view")]);
+		const old = run("project", "setup", root, "--check", "true");
+		expect([old.exitCode, old.stderr.toString()]).toEqual([2, expect.stringContaining("it is `roundhouse projects setup` now")]);
+		for (const args of [["dashboard"], ["project", "alpha"]]) { // no terminal here: refused before anything loads
+			const r = run(...args);
+			expect([args, r.exitCode, r.stderr.toString()]).toEqual([args, 2, expect.stringContaining("the terminal views need a terminal")]);
+		}
 		for (const args of [["projects", "--help"], ["start", "--help"], ["stop", "--help"], ["--help"]]) {
 			const r = run(...args);
 			expect([args, r.exitCode, r.stderr.toString()]).toEqual([args, 0, ""]);

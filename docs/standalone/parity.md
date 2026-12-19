@@ -1,6 +1,6 @@
 # Standalone parity matrix
 
-The “today” columns describe the [S01 baseline](README.md#cutover-baseline). Proposed commands and both OpenTUI views are design targets, not installed features. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
+The “today” columns describe the [S01 baseline](README.md#cutover-baseline). Proposed commands are design targets, not installed features. Both OpenTUI views exist (S19: `roundhouse dashboard`, `roundhouse project [name]`, with navigation and stale banners); their operations (S20–S23) are still targets. Sources: [block.md](../block.md), [cli.md](../cli.md), [redesign](../redesign/README.md).
 
 **Rule:** every operational action has a CLI path. Clients use the same daemon. Native layout and focus are [Tern extras](#native-only-tern-extras).
 

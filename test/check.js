@@ -43,6 +43,13 @@ const groups = precheck ? [{ name: "one bun test", label: "bun test", args }, ty
 	typecheck,
 	{ name: `the other files on ${parallel} workers`, label: "workers", args: [`--parallel=${parallel}`, "--path-ignore-patterns", "**/tern-plugin-smoke.test.js"] },
 ];
+// The locked packages first (bun.lock: the typecheck's TypeScript, the terminal views' OpenTUI and the PTY tests'
+// terminal emulator), before any runner starts: the typecheck installs them too, but beside tests that already need them.
+// A no-op once installed. Skipped where there is no lockfile (check.test.js's scratch suites).
+if (existsSync(join(root, "bun.lock"))) {
+	const install = Bun.spawnSync([process.execPath, "install", "--frozen-lockfile"], { cwd: root, stdout: "ignore", stderr: "pipe" });
+	if (install.exitCode) { console.error(`check: bun install --frozen-lockfile failed\n${install.stderr.toString()}`); process.exit(1); }
+}
 // core.fsmonitor off for every git the tests and what they start run, whatever the user's ~/.gitconfig says:
 // on, a git status in a test's temp repo starts a `git fsmonitor--daemon` that outlives the repo by hours.
 // AGENT, CLAUDECODE and REPL_ID off for bun test: when it sees one it hides every "(pass)" line, the only place it
