@@ -1,17 +1,24 @@
 --!strict
 -- How the window half reaches the Roundhouse block (`roundhouse.loops`), a Project block (`roundhouse.project`) and a
--- session's tab: kv reads that survive a torn kv.json, a pane's tab shown, a request handed to an open block, the one
--- Roundhouse block per window every palette command, route and surface press (surfaces.luau) goes to, and a Project
--- block opened beside a pane. main.luau and surfaces.luau require it; it requires nothing.
+-- session's tab: kv reads (fresh, or kept through a torn kv.json for what is only drawn), a pane's tab shown, a request
+-- handed to an open block, the one Roundhouse block per window every palette command, route and surface press
+-- (surfaces.luau) goes to, and a Project block opened beside a pane. main.luau and surfaces.luau require it; it requires
+-- nothing.
 local M = {}
 
 M.BLOCK = "roundhouse.loops"
 M.PROJECT = "roundhouse.project"
 
--- A torn kv.json raises; the read then answers the key's last value read whole (it retries on the next call): nil would
--- read as unset, and turn the sidebar off or flip a toggle on a read that only failed.
-local lastRead: { [string]: any } = {}
+-- A torn kv.json raises; get then answers nil (it retries on the next call). Anything that authorizes an action, names
+-- an agent or a claim reads with get: a value from an earlier read may since have been cancelled or outgrown.
 function M.get(key: string): any
+	local ok, value = pcall(tern.kv.get, key)
+	return if ok then value else nil
+end
+local lastRead: { [string]: any } = {}
+-- get for presentation only (the sidebar's switches and rows): a torn read answers the key's last value read whole, as
+-- nil would read as unset and turn the sidebar off or flip a toggle on a read that only failed.
+function M.kept(key: string): any
 	local ok, value = pcall(tern.kv.get, key)
 	if ok then
 		lastRead[key] = value

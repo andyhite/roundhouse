@@ -427,3 +427,36 @@ case("discuss: two windows' claims, interleaved, both hold through reloads befor
 	same(claims(w), { "a-2", "b-1", "b-2" }, "only pending Sends keep a claim")
 	eq(#b.asks, 2, "b-2 sent")
 end)
+
+case("discuss: a torn kv read authorizes nothing from an earlier read: a cancelled Send isn't sent, a newer claim stays", function(w)
+	sendScene(w)
+	pend(w, "m-0", SEND)
+	pend(w, "m-1", SEND)
+	discuss(w, "m-0") -- a read of `discuss` that still held m-1
+	eq(#w.asks, 1, "m-0 sent")
+	-- the host answers m-0 and cancels m-1; another window claims b-1, recorded since
+	local all = w.kv.get("discuss")
+	all["m-0"], all["m-1"] = nil, nil
+	w.kv.set("discuss", all)
+	pend(w, "b-1", { block = 41, mount = "41-1-000002", dir = KITE, issue = "n601", pane = 25, cwd = KITE .. "/src", text = "From B" })
+	w.files[CLAIMS .. "/b-1"] = ""
+	local kv = w.tern.kv
+	local real = rawget(kv, "get")
+	rawset(kv, "get", function()
+		error("EOF while parsing a list at line 1 column 14", 0)
+	end)
+	discuss(w, "m-1")
+	discuss(w, "m-0")
+	eq(#w.asks, 1, "nothing sent on a torn read")
+	has(w.toasts[#w.toasts].text, "isn't pending", "refused as not pending")
+	same(claims(w), { "b-1", "m-0" }, "no claim swept or written")
+	-- the read recovers: the cancelled Send stays refused, a new one goes once, the pending claim survives the sweep
+	rawset(kv, "get", real)
+	discuss(w, "m-1")
+	eq(#w.asks, 1, "the cancelled Send refused")
+	pend(w, "m-2", SEND)
+	discuss(w, "m-2")
+	discuss(w, "m-2")
+	same(w.asks, { { pane = 21, text = SEND.text }, { pane = 21, text = SEND.text } }, "m-2 sent once")
+	same(claims(w), { "b-1", "m-2" }, "b-1 still pending keeps its claim; m-0's spent one swept")
+end)

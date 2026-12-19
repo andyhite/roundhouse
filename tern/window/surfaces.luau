@@ -27,7 +27,7 @@
 --   dashboard, which acts on it as its own buttons do (it checks the loop still offers it, and Stop asks in its own
 --   sheet), so nothing here confirms or stops a loop.
 local Block = require("./block")
-local get, set, focus, toBlock = Block.get, Block.set, Block.focus, Block.toBlock
+local get, set, focus, toBlock = Block.kept, Block.set, Block.focus, Block.toBlock -- kept: surfaces only draw kv
 
 local PANEL, IND, POP = "roundhouse", "roundhouse-indicator", "roundhouse-popover"
 -- Scaled down with the host's periods by the tests (ROUNDHOUSE_TIME_SCALE).
