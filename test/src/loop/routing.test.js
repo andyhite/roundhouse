@@ -37,8 +37,9 @@ describe("routing", () => {
 		let next = () => tier("light", 1);
 		const s = await serve(() => next());
 		const warned = [];
-		const timeoutMs = Math.round(patient(150)); // a warm round trip through the gateway child, on a loaded machine
-		const route = makeRouter({ tiers }, "typesafe/j", s.gateway, (l) => warned.push(l), { timeoutMs });
+		const timeoutMs = Math.round(patient(150)); // the timeout step's: a warm round trip through the gateway child, on a loaded machine
+		const opts = { timeoutMs: 20_000 }; // every other step must get its answer, so the load can't turn one into a timeout
+		const route = makeRouter({ tiers }, "typesafe/j", s.gateway, (l) => warned.push(l), opts);
 		const starts = () => (readFileSync(join(s.dir, "gateway.log"), "utf8").match(/^start /gm) ?? []).length;
 		try {
 			await checkJudges(s.gateway); // the gateway is up (its start has no budget here): timeoutMs covers only round trips
@@ -48,7 +49,9 @@ describe("routing", () => {
 			expect(await route({}, 0)).toEqual(failed);
 			expect(await route({}, 1)).toEqual({ tier: "heavy", tierP: null, model: "p/heavy" }); // raised as a judged tier is
 			next = () => Bun.sleep(timeoutMs * 4).then(() => tier("light"));
+			opts.timeoutMs = timeoutMs;
 			expect(await route({}, 0)).toEqual(failed);
+			opts.timeoutMs = 20_000;
 			next = () => tier("enormous");
 			expect(await route({}, 0)).toEqual(failed);
 			expect(warned).toEqual([expect.stringContaining("The routing judge typesafe/j failed (HTTP 401: bad key)")]);
